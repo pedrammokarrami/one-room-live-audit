@@ -453,7 +453,7 @@ const support = {
    ========================================================= */
 const finance = {
   focus(ctx, root) {
-    const K = ctx.K; const C = rugColors(ctx.identity);
+    const K = ctx.K, mats = ctx.mats; const C = rugColors(ctx.identity);
     K.rug(root, ctx.opt({ x: 0, z: -0.3, w: 8.8, d: 5.5, colors: C, style: 'bands', seed: 71 }));
     heroWall(ctx, root, { x: -2.1, z: -6.78, y: 3.15, w: 6.6, h: 3.0, freestanding: true, back: 'walnut', success: 'Finance wall advanced — capital plan and close status refreshed.' });
     sideWall(ctx, root, { x: 3.35, z: -6.45, y: 2.68, w: 2.2, h: 1.74, ry: -0.24, freestanding: true, back: 'walnut', spec: { kind: 'ops', title: 'Operations Grid', subtitle: 'RESOURCE PLAN' } });
