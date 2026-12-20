@@ -330,6 +330,7 @@ function removeActiveLayout() {
 function activateInitialLayout(identity, deptId) {
   removeActiveLayout();
   activeLayout = createLayout(identity, deptId);
+  activeInteractions = activeLayout.interactions;
   teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 4.2), 0);
 }
 
@@ -480,6 +481,7 @@ function updateTransition(dt) {
       removeActiveLayout();
       applyIdentityVisuals(tr.targetIdentity);
       activeLayout = createLayout(tr.targetIdentity, tr.targetDeptId);
+      activeInteractions = activeLayout.interactions;
       teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
       setLayoutScaleY(activeLayout, 0.001);
     }
@@ -518,7 +520,7 @@ function forceEndTransition() {
   if (!state.transitioning) return;
   if (cam.mode === 'transition' && cam.transition && !cam.transition.swapped) {
     const tr = cam.transition;
-    removeActiveLayout(); applyIdentityVisuals(tr.targetIdentity); activeLayout = createLayout(tr.targetIdentity, tr.targetDeptId); teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
+    removeActiveLayout(); applyIdentityVisuals(tr.targetIdentity); activeLayout = createLayout(tr.targetIdentity, tr.targetDeptId); activeInteractions = activeLayout.interactions; teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
   }
   finishTransition();
 }
@@ -868,6 +870,7 @@ function instantSwitch(identityId, deptId = 'all') {
   state.identityId = identity.id; state.deptId = target;
   ui.setIdentity(identity, target);
   activeLayout = createLayout(identity, target);
+  activeInteractions = activeLayout.interactions;
   teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
   cam.mode = 'orbit';
   resetOrbit(activeLayout);
