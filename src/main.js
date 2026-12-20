@@ -267,7 +267,7 @@ function createLayout(identity, deptId) {
   return {
     identity, identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id, mode: built.mode, dept: built.dept || null,
     furnRoot, npcRoot, colliders: built.colliders, interactions, screens: built.screens, lights: built.lights,
-    spawn: built.spawn, characters: built.characters
+    spawn: built.spawn, view: built.view || null, characters: built.characters
   };
 }
 
