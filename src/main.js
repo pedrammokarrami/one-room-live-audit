@@ -101,14 +101,14 @@ async function init() {
 
   arch = buildArchitecture(scene, mats, renderer);
   if (IS_MOBILE) {
-    // The sun + HDR image lighting + screens carry the mood on mobile. Skipping the
-    // extra area and cove lights roughly doubles frame rate and deepens contrast.
+    // RectAreaLights are the most expensive lights on mobile GPUs; keep the
+    // sun, HDR image lighting, screens and a lifted hemisphere/ambient fill.
     arch.lights.sun.shadow.mapSize.set(1024, 1024);
     arch.lights.sun.shadow.radius = 1.5;
     arch.lights.rectN.visible = false;
     arch.lights.rectE.visible = false;
-    arch.lights.entryFill.visible = false;
     arch.lights.cove.forEach(l => { l.visible = false; });
+    arch.lights.entryFill.visible = false;
   }
 
   ui.setLoading(0.23, 'Lighting the sky');
@@ -225,6 +225,13 @@ function applyIdentityVisuals(identity) {
   if (arch) {
     arch.applyArchPreset(identity.arch);
     arch.applyLighting(identity.lighting);
+    // Mobile skips the costly area/cove fixtures, so lift the cheap hemisphere
+    // and ambient fills to keep shaded areas readable without losing contrast.
+    if (IS_MOBILE) {
+      const c = identity.lighting;
+      arch.lights.hemi.intensity = c.hemiIntensity * 1.7;
+      arch.lights.ambient.intensity = c.ambient * 2.1;
+    }
   }
   if (characters && characters.available && characters.main) characters.setMainIdentity(identity);
 }
