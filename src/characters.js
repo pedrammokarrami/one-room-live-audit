@@ -103,14 +103,14 @@ export class CharacterSystem {
     };
 
     if (kind === 'Idle') {
-      armsDown(1.02, 0.2);
+      armsDown(1.12, 0.22);
       rot('Spine2', AX, 0.012 * Math.sin(P)); rot('Spine2', AZ, 0.009 * Math.sin(P)); upd();
       rot('RightArm', AX, 0.018 * Math.sin(P + 0.4)); rot('LeftArm', AX, -0.018 * Math.sin(P + 0.4)); upd();
       rot('Head', AY, 0.085 * Math.sin(P)); rot('Head', AX, -0.012 + 0.014 * Math.sin(2 * P)); upd();
       pos.x += 0.007 * Math.sin(P); pos.y += 0.003 * Math.sin(2 * P);
     } else if (kind === 'Walk') {
       const s = Math.sin(P);
-      armsDown(1.04, 0.34);
+      armsDown(1.1, 0.34);
       rot('RightArm', AX, -0.36 * s); rot('LeftArm', AX, 0.36 * s); upd();
       rot('RightForeArm', AX, -0.26 * Math.max(0, -s)); rot('LeftForeArm', AX, -0.26 * Math.max(0, s)); upd();
       rot('LeftUpLeg', AX, -0.62 * s); rot('RightUpLeg', AX, 0.62 * s); upd();
@@ -120,7 +120,7 @@ export class CharacterSystem {
       pos.x += 0.012 * s; pos.y += -0.018 * Math.cos(2 * P);
     } else if (kind === 'Run') {
       const s = Math.sin(P);
-      armsDown(1.04, 0.3);
+      armsDown(1.1, 0.3);
       rot('Spine', AX, 0.07); rot('Spine2', AX, 0.09); upd();
       rot('RightArm', AX, -0.62 * s - 0.22); rot('LeftArm', AX, 0.62 * s - 0.22); upd();
       rot('RightForeArm', AX, -0.92 + 0.12 * s); rot('LeftForeArm', AX, -0.92 - 0.12 * s); upd();
@@ -130,16 +130,16 @@ export class CharacterSystem {
       pos.x += 0.01 * s; pos.y += -0.045 * Math.cos(2 * P) + 0.02;
     } else if (kind === 'Type') {
       const wig = Math.sin(P * 9), wigL = Math.sin(P * 9 + 1.4);
-      armsDown(1.04, 0.14);
+      armsDown(1.1, 0.14);
       rot('Spine2', AX, 0.06); upd();
-      rot('RightArm', AX, -0.4 + wig * 0.022); rot('LeftArm', AX, -0.4 + wigL * 0.022); upd();
-      rot('RightForeArm', AZ, -0.5); rot('LeftForeArm', AZ, 0.5); upd();
-      rot('RightForeArm', AX, -1.02 + wig * 0.04); rot('LeftForeArm', AX, -1.02 + wigL * 0.04); upd();
-      rot('RightHand', AX, -0.1 + wig * 0.06); rot('LeftHand', AX, -0.1 + wigL * 0.06); upd();
+      rot('RightArm', AX, -0.3 + wig * 0.018); rot('LeftArm', AX, -0.3 + wigL * 0.018); upd();
+      rot('RightForeArm', AZ, -0.45); rot('LeftForeArm', AZ, 0.45); upd();
+      rot('RightForeArm', AX, -0.78 + wig * 0.035); rot('LeftForeArm', AX, -0.78 + wigL * 0.035); upd();
+      rot('RightHand', AX, -0.08 + wig * 0.05); rot('LeftHand', AX, -0.08 + wigL * 0.05); upd();
       rot('Head', AX, 0.12); rot('Head', AY, 0.04 * Math.sin(P * 2)); upd();
     } else if (kind === 'Talk') {
       const g1 = Math.sin(P * 2), g2 = Math.sin(P * 3 + 0.7);
-      armsDown(1.02, 0.24);
+      armsDown(1.1, 0.24);
       rot('Spine2', AX, 0.015 * g1); rot('Spine2', AY, 0.06 * Math.sin(P)); upd();
       rot('RightArm', AZ, -0.1 + 0.06 * g1); rot('LeftArm', AZ, 0.06); upd();
       rot('RightArm', AX, -0.12 + 0.16 * g1); rot('LeftArm', AX, -0.05 + 0.07 * g2); upd();
@@ -147,7 +147,7 @@ export class CharacterSystem {
       rot('RightForeArm', AX, -0.36 + 0.22 * g1); rot('LeftForeArm', AX, -0.26 + 0.1 * g2); upd();
       rot('RightHand', AX, 0.15 * g1); rot('Head', AY, 0.2 * Math.sin(P)); rot('Head', AX, 0.035 * Math.sin(P * 2)); upd();
     } else if (kind === 'Listen') {
-      armsDown(1.02, 0.28);
+      armsDown(1.08, 0.28);
       rot('Spine2', AX, 0.035); upd();
       rot('RightArm', AX, -0.1); rot('LeftArm', AX, -0.1); upd();
       rot('RightForeArm', AZ, -0.42); rot('LeftForeArm', AZ, 0.42); upd();
@@ -155,7 +155,7 @@ export class CharacterSystem {
       rot('RightHand', AX, 0.08); rot('LeftHand', AX, 0.08); upd();
       rot('Head', AY, 0.12 * Math.sin(P)); rot('Head', AX, 0.02 + Math.max(0, Math.sin(P * 2)) * 0.07); upd();
     } else if (kind === 'Present') {
-      armsDown(1.02, 0.2);
+      armsDown(1.08, 0.2);
       rot('Spine2', AX, 0.035); upd();
       rot('LeftArm', AX, -0.12); rot('LeftForeArm', AX, -0.55); upd();
       rot('RightArm', AZ, -0.25 - 0.06 * Math.sin(P * 2)); upd();
@@ -164,7 +164,7 @@ export class CharacterSystem {
       rot('RightHand', AX, 0.15 * Math.sin(P * 3 + 0.8)); upd();
       rot('Head', AY, 0.18 * Math.sin(P)); rot('Spine2', AY, 0.05 * Math.sin(P * 2)); upd();
     } else {
-      armsDown(1.02, 0.2);
+      armsDown(1.1, 0.2);
     }
     if (B.Hips) { B.Hips.position.set(pos.x, pos.y, pos.z); scene.updateMatrixWorld(true); }
   }

@@ -320,10 +320,10 @@ export function rugTexture(colors = ['#cdbba3', '#3b3a36', '#b78a5e'], seed = 1,
   } else if (style === 'check') {
     const cols = 12, rows = 9; const cw = W / cols, ch = H / rows;
     for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-      ctx.globalAlpha = ((x + y) % 2 === 0) ? 0.13 : 0.03;
+      ctx.globalAlpha = ((x + y) % 2 === 0) ? 0.3 : 0.06;
       ctx.fillStyle = colors[1]; ctx.fillRect(x * cw, y * ch, cw, ch);
     }
-    ctx.globalAlpha = 0.3; ctx.strokeStyle = colors[2]; ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.4; ctx.strokeStyle = colors[2]; ctx.lineWidth = 2;
     for (let x = 0; x <= W; x += cw) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
     for (let y = 0; y <= H; y += ch) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
   } else {
@@ -331,14 +331,14 @@ export function rugTexture(colors = ['#cdbba3', '#3b3a36', '#b78a5e'], seed = 1,
     const bands = 8;
     for (let i = 0; i < bands; i++) {
       const pad = 18 + i * 22;
-      ctx.globalAlpha = 0.24 + (i % 2) * 0.3;
+      ctx.globalAlpha = 0.46 + (i % 2) * 0.32;
       ctx.strokeStyle = i % 2 ? colors[1] : colors[2];
       ctx.lineWidth = 7 + (i % 3) * 4;
       ctx.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
     }
-    ctx.globalAlpha = 0.22; ctx.fillStyle = colors[1];
+    ctx.globalAlpha = 0.38; ctx.fillStyle = colors[1];
     ctx.fillRect(W * 0.36, 0, W * 0.08, H); ctx.fillRect(W * 0.56, 0, W * 0.03, H);
-    ctx.globalAlpha = 0.5; ctx.fillStyle = colors[2];
+    ctx.globalAlpha = 0.68; ctx.fillStyle = colors[2];
     ctx.fillRect(W * 0.47, H * 0.2, W * 0.06, H * 0.6);
   }
   ctx.globalAlpha = 1;

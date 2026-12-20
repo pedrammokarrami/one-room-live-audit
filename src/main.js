@@ -7,6 +7,7 @@ import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createMaterials } from './materials.js';
 import { buildArchitecture } from './architecture.js';
 import { ScreenManager } from './screens.js';
@@ -241,6 +242,8 @@ function createLayout(identity, deptId) {
   if (characters && characters.available) characters.spawnNPCs(npcRoot, built.characters, identity, { castLimit, maxNpc });
   screenManager.setActive(built.screens);
   furnRoot.updateMatrixWorld(true);
+  const merged = mergeLayoutGeometry(furnRoot);
+  if (merged.mergedCount) dbg.warnings.push('merged ' + merged.removedCount + ' static meshes into ' + merged.mergedCount + ' batches');
   const interactions = collectInteractions(furnRoot);
   return {
     identity, identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id, mode: built.mode, dept: built.dept || null,
@@ -249,9 +252,55 @@ function createLayout(identity, deptId) {
   };
 }
 
+function mergeLayoutGeometry(root) {
+  root.updateMatrixWorld(true);
+  const protectedSet = new Set();
+  root.traverse(o => {
+    if (o.userData && o.userData.interaction) o.traverse(c => protectedSet.add(c));
+  });
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const buckets = new Map();
+  root.traverse(o => {
+    if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) return;
+    if (protectedSet.has(o) || o.children.length > 0 || Array.isArray(o.material)) return;
+    const mat = o.material;
+    if (!mat || mat.transparent || o.renderOrder !== 0) return;
+    const g = o.geometry;
+    if (!g || !g.attributes || !g.attributes.position) return;
+    if (g.morphAttributes && Object.keys(g.morphAttributes).length > 0) return;
+    const key = mat.uuid + '|' + (o.castShadow ? 1 : 0) + (o.receiveShadow ? 1 : 0) + (g.index ? 1 : 0);
+    let b = buckets.get(key);
+    if (!b) { b = { mat, cast: !!o.castShadow, recv: !!o.receiveShadow, meshes: [] }; buckets.set(key, b); }
+    b.meshes.push(o);
+  });
+  let mergedCount = 0, removedCount = 0;
+  const mtx = new THREE.Matrix4();
+  for (const b of buckets.values()) {
+    if (b.meshes.length < 2) continue;
+    const geos = [];
+    for (const m of b.meshes) {
+      const g = m.geometry.clone();
+      mtx.multiplyMatrices(invRoot, m.matrixWorld);
+      g.applyMatrix4(mtx);
+      geos.push(g);
+    }
+    const merged = mergeGeometries(geos, false);
+    if (!merged) { for (const g of geos) g.dispose(); continue; }
+    const mesh = new THREE.Mesh(merged, b.mat);
+    mesh.name = 'MergedStatic'; mesh.castShadow = b.cast; mesh.receiveShadow = b.recv; mesh.frustumCulled = true;
+    mesh.userData.merged = true; root.add(mesh); mergedCount++;
+    for (const m of b.meshes) if (m.parent) { m.parent.remove(m); removedCount++; }
+    for (const g of geos) g.dispose();
+  }
+  return { mergedCount, removedCount };
+}
+
 function removeActiveLayout() {
   if (activeLayout) {
-    if (activeLayout.furnRoot && activeLayout.furnRoot.parent) activeLayout.furnRoot.parent.remove(activeLayout.furnRoot);
+    if (activeLayout.furnRoot) {
+      activeLayout.furnRoot.traverse(o => { if (o.userData && o.userData.merged && o.geometry) o.geometry.dispose(); });
+      if (activeLayout.furnRoot.parent) activeLayout.furnRoot.parent.remove(activeLayout.furnRoot);
+    }
     if (activeLayout.npcRoot && activeLayout.npcRoot.parent) activeLayout.npcRoot.parent.remove(activeLayout.npcRoot);
     activeLayout = null;
   }
@@ -744,6 +793,7 @@ function tick(ts) {
 
 function renderAll() {
   if (composer) composer.render(); else renderer.render(scene, camera);
+  dbg.drawCalls = renderer.info.render.calls;
   renderer.setRenderTarget(null);
   if (arch) arch.renderOverlay(renderer, camera);
 }

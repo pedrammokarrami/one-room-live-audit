@@ -5,36 +5,36 @@
 
 const LIGHT = {
   startup: {
-    exposure: 0.86, sunColor: '#ffcf9e', sunIntensity: 2.9, sunPos: [11, 15, -24], sunDir: [0.31, 0.31, -0.9],
-    hemiSky: '#b9d2ff', hemiGround: '#5a3e2a', hemiIntensity: 0.3, ambientColor: '#ffe6cf', ambient: 0.06,
-    rectColor: '#ffd3a4', rectN: 5.2, rectE: 3.0, coveColor: '#ffc78f', coveIntensity: 15,
+    exposure: 0.78, sunColor: '#ffcf9e', sunIntensity: 2.25, sunPos: [11, 15, -24], sunDir: [0.31, 0.31, -0.9],
+    hemiSky: '#b9d2ff', hemiGround: '#5a3e2a', hemiIntensity: 0.24, ambientColor: '#ffe6cf', ambient: 0.05,
+    rectColor: '#ffd3a4', rectN: 4.2, rectE: 2.4, coveColor: '#ffc78f', coveIntensity: 12,
     skyTop: '#17345f', skyHorizon: '#ffae78', skyBottom: '#3e3632', skySun: '#ffd4a2', skyCloud: '#f4cdb4', cloudAmt: 0.55,
     fogColor: '#c99070', fogDensity: 0.0046, cityLight: 1.05, cityTint: '#bfb7ae', cityGlow: '#ffdfb4',
-    envIntensity: 0.68, shaftColor: '#ffd3a1', shaftOpacity: 0.07, dustColor: '#ffe2be', dustOpacity: 0.4
+    envIntensity: 0.52, shaftColor: '#ffd3a1', shaftOpacity: 0.06, dustColor: '#ffe2be', dustOpacity: 0.36
   },
   techlab: {
-    exposure: 0.88, sunColor: '#d7ebff', sunIntensity: 2.6, sunPos: [14, 18, -18], sunDir: [0.38, 0.42, -0.82],
-    hemiSky: '#bcd7f5', hemiGround: '#2c333a', hemiIntensity: 0.36, ambientColor: '#dbe9ff', ambient: 0.065,
-    rectColor: '#c4e5ff', rectN: 5.2, rectE: 3.4, coveColor: '#cfe6ff', coveIntensity: 14,
+    exposure: 0.82, sunColor: '#d7ebff', sunIntensity: 2.1, sunPos: [14, 18, -18], sunDir: [0.38, 0.42, -0.82],
+    hemiSky: '#bcd7f5', hemiGround: '#2c333a', hemiIntensity: 0.3, ambientColor: '#dbe9ff', ambient: 0.055,
+    rectColor: '#c4e5ff', rectN: 4.4, rectE: 2.8, coveColor: '#cfe6ff', coveIntensity: 12,
     skyTop: '#0d2440', skyHorizon: '#6a9bc4', skyBottom: '#1f2c3b', skySun: '#d7ecff', skyCloud: '#b9cfe4', cloudAmt: 0.42,
     fogColor: '#5c7a98', fogDensity: 0.0042, cityLight: 0.28, cityTint: '#b7cadc', cityGlow: '#d9efff',
-    envIntensity: 0.68, shaftColor: '#bfe2ff', shaftOpacity: 0.055, dustColor: '#d8efff', dustOpacity: 0.32
+    envIntensity: 0.56, shaftColor: '#bfe2ff', shaftOpacity: 0.05, dustColor: '#d8efff', dustOpacity: 0.3
   },
   psychology: {
-    exposure: 0.86, sunColor: '#ffe0b5', sunIntensity: 2.6, sunPos: [-8, 13, -22], sunDir: [-0.3, 0.34, -0.89],
-    hemiSky: '#e8e3d6', hemiGround: '#6b5a48', hemiIntensity: 0.38, ambientColor: '#fff2df', ambient: 0.075,
-    rectColor: '#ffe1bf', rectN: 4.8, rectE: 2.9, coveColor: '#ffd5a6', coveIntensity: 14,
+    exposure: 0.8, sunColor: '#ffe0b5', sunIntensity: 2.15, sunPos: [-8, 13, -22], sunDir: [-0.3, 0.34, -0.89],
+    hemiSky: '#e8e3d6', hemiGround: '#6b5a48', hemiIntensity: 0.3, ambientColor: '#fff2df', ambient: 0.06,
+    rectColor: '#ffe1bf', rectN: 4.2, rectE: 2.5, coveColor: '#ffd5a6', coveIntensity: 12,
     skyTop: '#657a90', skyHorizon: '#f1c79c', skyBottom: '#6a5d50', skySun: '#ffe0b8', skyCloud: '#ead7c3', cloudAmt: 0.76,
     fogColor: '#c9b49d', fogDensity: 0.0040, cityLight: 0.42, cityTint: '#cfc4b6', cityGlow: '#ffe4c0',
-    envIntensity: 0.7, shaftColor: '#ffe0b8', shaftOpacity: 0.06, dustColor: '#fff0d8', dustOpacity: 0.45
+    envIntensity: 0.56, shaftColor: '#ffe0b8', shaftOpacity: 0.055, dustColor: '#fff0d8', dustOpacity: 0.42
   },
   hq: {
-    exposure: 0.9, sunColor: '#ffc98e', sunIntensity: 2.3, sunPos: [9, 12, -25], sunDir: [0.3, 0.2, -0.93],
-    hemiSky: '#3e4b6b', hemiGround: '#241b16', hemiIntensity: 0.3, ambientColor: '#ffd9b5', ambient: 0.05,
-    rectColor: '#ffd2a0', rectN: 4.4, rectE: 2.8, coveColor: '#ffc58a', coveIntensity: 16,
+    exposure: 0.84, sunColor: '#ffc98e', sunIntensity: 2.0, sunPos: [9, 12, -25], sunDir: [0.3, 0.2, -0.93],
+    hemiSky: '#3e4b6b', hemiGround: '#241b16', hemiIntensity: 0.26, ambientColor: '#ffd9b5', ambient: 0.045,
+    rectColor: '#ffd2a0', rectN: 4.0, rectE: 2.4, coveColor: '#ffc58a', coveIntensity: 14,
     skyTop: '#070f22', skyHorizon: '#d47a55', skyBottom: '#18161c', skySun: '#ffb37b', skyCloud: '#8a6a74', cloudAmt: 0.35,
     fogColor: '#3c3440', fogDensity: 0.0052, cityLight: 1.5, cityTint: '#9da5b5', cityGlow: '#ffd6a0',
-    envIntensity: 0.78, shaftColor: '#ffbe8a', shaftOpacity: 0.06, dustColor: '#ffd6ac', dustOpacity: 0.38
+    envIntensity: 0.6, shaftColor: '#ffbe8a', shaftOpacity: 0.055, dustColor: '#ffd6ac', dustOpacity: 0.35
   }
 };
 

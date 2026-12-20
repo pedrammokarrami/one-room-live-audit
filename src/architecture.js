@@ -90,9 +90,9 @@ export function buildArchitecture(scene, mats, renderer) {
   addBox(ROOM.W - 1.6, 0.006, 0.035, null, 0, 0.005, ROOM.MAX_Z - 0.8, { material: inlayMat, cast: false });
   addBox(0.035, 0.006, ROOM.D - 1.6, null, ROOM.MIN_X + 0.8, 0.005, 0, { material: inlayMat, cast: false });
   addBox(0.035, 0.006, ROOM.D - 1.6, null, ROOM.MAX_X - 0.8, 0.005, 0, { material: inlayMat, cast: false });
-  // subtle central stone runner strip
-  addBox(0.42, 0.004, 7.2, 'wallAccent', 0, 0.004, 3.4, { cast: false });
-  addBox(3.8, 0.004, 0.42, 'wallAccent', 0, 0.004, 7.0, { cast: false });
+  // slim brass inlay lines crossing the floor
+  addBox(0.055, 0.004, 7.2, 'brass', 0, 0.004, 3.4, { material: inlayMat, cast: false });
+  addBox(3.8, 0.004, 0.055, 'brass', 0, 0.004, 7.0, { material: inlayMat, cast: false });
 
   /* ---------- Ceiling & bulkheads ---------- */
   addBox(ROOM.W, 0.2, ROOM.D, 'ceiling', 0, ROOM.H + 0.1, 0, { cast: false, receive: false });

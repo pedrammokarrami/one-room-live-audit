@@ -130,11 +130,14 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .icon-btn.round { width: 38px; padding: 0; justify-content: center; font-size: 14px; text-transform: none; letter-spacing: 0; }
 
 .chapter {
-  position: absolute; top: calc(92px + var(--safe-top)); left: 26px;
+  position: absolute; top: calc(96px + var(--safe-top)); left: 22px;
   display: flex; align-items: flex-start; gap: 13px;
-  padding-left: 12px;
-  max-width: 330px;
-  text-shadow: 0 2px 22px rgba(0, 0, 0, 0.7);
+  padding: 13px 36px 13px 15px;
+  max-width: 350px;
+  border-radius: 4px 18px 18px 4px;
+  background: linear-gradient(90deg, rgba(8, 10, 14, 0.62) 0%, rgba(8, 10, 14, 0.36) 64%, rgba(8, 10, 14, 0) 100%);
+  -webkit-backdrop-filter: blur(9px) saturate(1.1); backdrop-filter: blur(9px) saturate(1.1);
+  text-shadow: 0 2px 22px rgba(0, 0, 0, 0.75);
   transition: opacity .45s, transform .45s;
 }
 .chapter::before { content: ""; position: absolute; left: 0; top: 5px; bottom: 3px; width: 1px; background: linear-gradient(180deg, var(--accent), transparent); }
@@ -225,7 +228,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   background: rgba(10, 12, 16, 0.78); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
   font-size: 11px; font-weight: 500; letter-spacing: 0.02em; color: var(--ink);
   opacity: 0; pointer-events: none; transition: opacity .35s, transform .35s;
-  max-width: min(520px, calc(100% - 32px)); text-align: center;
+  max-width: min(500px, calc(100% - 32px)); text-align: center;
   box-shadow: 0 14px 36px rgba(0,0,0,0.35);
 }
 .toast.is-show { opacity: 1; transform: translate(-50%, 0); }
@@ -233,8 +236,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 /* ---------- Inspector ---------- */
 .inspector {
-  position: absolute; top: calc(94px + var(--safe-top)); right: 24px;
-  width: 360px; max-height: calc(100% - 270px);
+  position: absolute; top: calc(146px + var(--safe-top)); right: 24px;
+  width: 360px; max-height: calc(100% - 330px);
   padding: 24px 24px 20px;
   border: 1px solid var(--line); border-radius: 22px;
   background: rgba(10, 12, 16, 0.78);
@@ -276,10 +279,10 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 /* ---------- Hints, joystick, crosshair ---------- */
 .move-hint {
-  position: absolute; left: 26px; bottom: calc(28px + var(--safe-bottom));
+  position: absolute; left: 24px; bottom: calc(138px + var(--safe-bottom));
   display: flex; flex-direction: column; gap: 6px;
   padding: 11px 13px; border: 1px solid var(--line-soft); border-radius: 14px;
-  background: rgba(10, 12, 16, 0.45); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  background: rgba(10, 12, 16, 0.52); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   font-size: 10px; color: var(--ink-dim); letter-spacing: 0.02em;
   transition: opacity .7s;
 }
