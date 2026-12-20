@@ -26,6 +26,7 @@ const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2,
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 const easeInCubic = (t) => t * t * t;
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+function baseFov() { return state.deptId === 'all' ? 42 : 50; }
 
 const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0 };
 window.addEventListener('error', (ev) => { dbg.errors.push(String(ev.message || ev.error || 'error')); });
@@ -328,6 +329,7 @@ function teleportPlayer(x, z, ry = 0) {
 function snapOrbitCamera() {
   orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
   camera.position.copy(orbitDesired());
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
   camLook.set(player.x, 1.3, player.z); camera.lookAt(camLook);
 }
 
@@ -453,7 +455,7 @@ function updateTransition(dt) {
   camera.position.copy(tr.posCurve.getPoint(e));
   camLook.copy(tr.fromLook).lerp(tr.endLook, e); camera.lookAt(camLook);
   camLook.lerp(tr.endLook, 0); // keep camLook at eased look
-  camera.fov = 42; camera.updateProjectionMatrix();
+  camera.fov = 44; camera.updateProjectionMatrix();
 
   if (!tr.swapped) {
     const outP = clamp(p / tr.swapAt, 0, 1);
@@ -487,6 +489,7 @@ function finishTransition() {
   cam.transition = null; cam.mode = 'orbit';
   state.transitioning = false; state.inspecting = false;
   orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
   ui.setNavBusy(false);
   ui.el.hud.classList.remove('is-transforming');
   ui.hideVeil();
@@ -534,7 +537,7 @@ function updateTour(dt) {
   camera.position.set(px, Math.max(2.4, py), pz);
   camLook.set(Math.sin(a * 0.5) * 0.5, 1.55, -0.7 + Math.cos(a * 0.7) * 0.4);
   camera.lookAt(camLook);
-  if (camera.fov !== 42) { camera.fov = 42; camera.updateProjectionMatrix(); }
+  if (camera.fov !== 44) { camera.fov = 44; camera.updateProjectionMatrix(); }
 }
 
 /* =========================================================
@@ -702,7 +705,8 @@ function updateOrbitCamera(dt) {
   const target = _tmpLook.set(player.x, 1.3, player.z);
   camLook.lerp(target, 1 - Math.exp(-10 * dt));
   camera.lookAt(camLook);
-  if (camera.fov !== 42) { camera.fov = 42; camera.updateProjectionMatrix(); }
+  const fov = baseFov();
+  if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
 }
 const _tmpLook = new THREE.Vector3();
 
@@ -843,6 +847,7 @@ function instantSwitch(identityId, deptId = 'all') {
   teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
   cam.mode = 'orbit';
   orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
   snapOrbitCamera();
   ui.hideVeil(); ui.setNavBusy(false); ui.el.hud.classList.remove('is-transforming');
   hidePrompt();

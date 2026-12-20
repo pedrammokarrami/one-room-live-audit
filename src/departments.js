@@ -716,7 +716,7 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   const root = new THREE.Group(); root.name = 'Focus_' + dept.id;
   const builder = BUILDERS[dept.builder] || BUILDERS.strategy;
   builder.focus(ctx, root);
-  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 2.85 } };
+  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 3.7 } };
 }
 
 export function buildLayout({ identityId, deptId = 'all', mats, K, screenManager }) {
