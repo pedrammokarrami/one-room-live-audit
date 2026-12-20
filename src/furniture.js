@@ -4,6 +4,7 @@ import * as T from './textures.js';
 import { installProps } from './props.js';
 
 const UNIT = new THREE.BoxGeometry(1, 1, 1);
+UNIT.userData.shared = true;
 const CYL_CACHE = new Map();
 const RBOX_CACHE = new Map();
 
@@ -12,13 +13,13 @@ function rboxGeo(w, h, d, r = 0.03, seg = 2) {
   r = Math.max(0.004, Math.min(r, Math.min(w, h, d) * 0.48));
   const key = `${w.toFixed(3)}_${h.toFixed(3)}_${d.toFixed(3)}_${r.toFixed(3)}_${seg}`;
   let geo = RBOX_CACHE.get(key);
-  if (!geo) { geo = new RoundedBoxGeometry(w, h, d, seg, r); RBOX_CACHE.set(key, geo); }
+  if (!geo) { geo = new RoundedBoxGeometry(w, h, d, seg, r); geo.userData.shared = true; RBOX_CACHE.set(key, geo); }
   return geo;
 }
 function cylGeo(rt, rb, h, seg = 16, open = false) {
   const key = `${rt.toFixed(3)}_${rb.toFixed(3)}_${h.toFixed(3)}_${seg}_${open}`;
   let geo = CYL_CACHE.get(key);
-  if (!geo) { geo = new THREE.CylinderGeometry(rt, rb, h, seg, 1, open); CYL_CACHE.set(key, geo); }
+  if (!geo) { geo = new THREE.CylinderGeometry(rt, rb, h, seg, 1, open); geo.userData.shared = true; CYL_CACHE.set(key, geo); }
   return geo;
 }
 
@@ -39,6 +40,7 @@ function leafGeometry() {
   }
   geo.translate(0, 0.22, 0);
   geo.computeVertexNormals();
+  geo.userData.shared = true;
   LEAF_GEO = geo;
   return geo;
 }
@@ -158,7 +160,9 @@ function makeBoardTexture({ style = 'ideas', accent = '#f09a63', title = 'WORKIN
   return tex;
 }
 
-function rackTexture(accent = '#4edccb') {
+const rackTexCache = new Map();
+const oscTexCache = new Map();
+function makeRackTexture(accent = '#4edccb') {
   const W = 256, H = 512; const c = T.makeCanvas(W, H); const ctx = c.getContext('2d'); const r = T.rng(404);
   ctx.fillStyle = '#0c1016'; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#161c24'; ctx.fillRect(0, 0, W, 438);
@@ -180,8 +184,12 @@ function rackTexture(accent = '#4edccb') {
   ctx.fillStyle = accent; ctx.fillRect(W - 18, 16, 3, 420);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4; return tex;
 }
+function rackTexture(accent = '#4edccb') {
+  if (!rackTexCache.has(accent)) rackTexCache.set(accent, makeRackTexture(accent));
+  return rackTexCache.get(accent);
+}
 
-function oscTexture(accent = '#4edccb') {
+function makeOscTexture(accent = '#4edccb') {
   const W = 256, H = 160; const c = T.makeCanvas(W, H); const ctx = c.getContext('2d');
   ctx.fillStyle = '#07100f'; ctx.fillRect(0, 0, W, H);
   ctx.strokeStyle = 'rgba(80,170,150,0.18)'; ctx.lineWidth = 1;
@@ -193,6 +201,10 @@ function oscTexture(accent = '#4edccb') {
   ctx.beginPath(); for (let x = 0; x <= W; x += 2) { const y = H * 0.3 + Math.sin(x * 0.05 + 1.3) * 9; x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke();
   ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.font = '600 9px Menlo, monospace'; ctx.fillText('CH1 500mV', 8, 14); ctx.fillText('f 1.284kHz', W - 74, 14);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; return tex;
+}
+function oscTexture(accent = '#4edccb') {
+  if (!oscTexCache.has(accent)) oscTexCache.set(accent, makeOscTexture(accent));
+  return oscTexCache.get(accent);
 }
 
 export function createFurnitureKit(mats, screenManager) {

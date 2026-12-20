@@ -389,6 +389,13 @@ export class CharacterSystem {
 
   clearNPCs() {
     for (const ch of this.npcs) {
+      // SkeletonUtils.clone gives every skinned mesh its own skeleton, and each
+      // skeleton owns a bone-matrix texture; free them or every transform leaks.
+      const skels = new Set();
+      ch.group.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
+      for (const s of skels) {
+        if (s.boneTexture) { try { s.boneTexture.dispose(); } catch (e) { /* noop */ } s.boneTexture = null; }
+      }
       if (ch.group.parent) ch.group.parent.remove(ch.group);
       try { ch.mixer.stopAllAction(); } catch (e) { /* noop */ }
     }

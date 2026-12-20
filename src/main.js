@@ -317,7 +317,10 @@ function mergeLayoutGeometry(root) {
 function removeActiveLayout() {
   if (activeLayout) {
     if (activeLayout.furnRoot) {
-      activeLayout.furnRoot.traverse(o => { if (o.userData && o.userData.merged && o.geometry) o.geometry.dispose(); });
+      // Merged batches and per-layout pieces go; cached kit geometries stay.
+      const geos = new Set();
+      activeLayout.furnRoot.traverse(o => { if (o.isMesh && o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) geos.add(o.geometry); });
+      for (const g of geos) { try { g.dispose(); } catch (e) { /* noop */ } }
       if (activeLayout.furnRoot.parent) activeLayout.furnRoot.parent.remove(activeLayout.furnRoot);
     }
     if (activeLayout.npcRoot && activeLayout.npcRoot.parent) activeLayout.npcRoot.parent.remove(activeLayout.npcRoot);

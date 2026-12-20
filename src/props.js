@@ -9,6 +9,7 @@ export function installProps(K, mats, textures) {
   const colIf = (o, hw, hd, ry = 0, px = 0, pz = 0) => {
     if (o.ctx && o.ctx.col && o.col !== false) o.ctx.col(px, pz, hw, hd, ry);
   };
+  const backdropCache = new Map();
 
   /* ---------------- Robot arm ---------------- */
   K.robotArm = function (parent, o = {}) {
@@ -206,12 +207,17 @@ export function installProps(K, mats, textures) {
     const bar = K.add(g, K.cyl(0.018, 0.018, w + 0.1, 10, mat), 0, h + 0.02, 0); bar.rotation.z = Math.PI / 2;
     const roll = K.add(g, K.cyl(0.085, 0.085, w - 0.08, 20, K.matOf(o.paper || 'paper')), 0, h - 0.05, 0.02); roll.rotation.z = Math.PI / 2;
     // gradient paper sheet + floor sweep
-    const c = document.createElement('canvas'); c.width = 256; c.height = 256; const ctx = c.getContext('2d');
-    const grd = ctx.createLinearGradient(0, 0, 0, 256);
     const cols = o.colors || ['#e9e0d2', '#d9c9b6'];
-    grd.addColorStop(0, cols[0]); grd.addColorStop(0.5, cols[0]); grd.addColorStop(1, cols[1]);
-    ctx.fillStyle = grd; ctx.fillRect(0, 0, 256, 256);
-    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    const key = cols.join('|');
+    let tex = backdropCache.get(key);
+    if (!tex) {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 256; const ctx = c.getContext('2d');
+      const grd = ctx.createLinearGradient(0, 0, 0, 256);
+      grd.addColorStop(0, cols[0]); grd.addColorStop(0.5, cols[0]); grd.addColorStop(1, cols[1]);
+      ctx.fillStyle = grd; ctx.fillRect(0, 0, 256, 256);
+      tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+      backdropCache.set(key, tex);
+    }
     const paperMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0.0, side: THREE.DoubleSide, envMapIntensity: 0.45 });
     const sheet = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.12, h - 0.12), paperMat); sheet.position.set(0, (h - 0.12) / 2 + 0.0, 0.04); sheet.receiveShadow = true; g.add(sheet);
     // floor sweep (curved with 2 planes)
