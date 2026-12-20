@@ -1,7 +1,16 @@
 import * as THREE from 'three';
 
 let ANISOTROPY = 8;
+let TEXTURE_RENDERER = null;
 export function setTextureAnisotropy(v) { ANISOTROPY = Math.min(16, Math.max(1, v || 8)); }
+export function setTextureRenderer(renderer) { TEXTURE_RENDERER = renderer || null; }
+// Upload a freshly-authored CanvasTexture immediately. Mobile Safari may discard the
+// backing store of a long-lived canvas under memory pressure before its first render.
+function uploadNow(tex) {
+  if (!tex || !TEXTURE_RENDERER) return tex;
+  try { TEXTURE_RENDERER.initTexture(tex); } catch (e) { /* noop */ }
+  return tex;
+}
 
 export function rng(seed = 1) {
   let a = seed >>> 0;
@@ -45,7 +54,7 @@ export function finishTexture(canvas, { repeat = [1, 1], srgb = true, rotation =
   if (rotation) { tex.center.set(0.5, 0.5); tex.rotation = rotation; }
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.needsUpdate = true;
-  return tex;
+  return uploadNow(tex);
 }
 
 export function makeNormalFromCanvas(canvas, strength = 1.5, repeat = [1, 1], rotation = 0) {
@@ -436,7 +445,7 @@ export function brandSignTexture() {
   ctx.fillText(spaced, W / 2, 198);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = ANISOTROPY; tex.needsUpdate = true;
-  return tex;
+  return uploadNow(tex);
 }
 
 /* ---------------- City window facade ---------------- */
@@ -477,5 +486,5 @@ export function labelTexture(text, { bg = '#f3ead9', fg = '#25211c', w = 512, h 
   ctx.font = font; ctx.fillText(text, w / 2, sub ? h * 0.42 : h * 0.5, w * 0.86);
   if (sub) { ctx.globalAlpha = 0.6; ctx.font = '600 20px Manrope, Arial, sans-serif'; ctx.fillText(sub, w / 2, h * 0.68); }
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = ANISOTROPY;
-  return tex;
+  return uploadNow(tex);
 }

@@ -228,6 +228,7 @@ export class CharacterSystem {
     tex.flipY = origMap.flipY; tex.wrapS = origMap.wrapS; tex.wrapT = origMap.wrapT;
     tex.minFilter = origMap.minFilter; tex.magFilter = origMap.magFilter;
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; tex.needsUpdate = true;
+    try { if (this.renderer) this.renderer.initTexture(tex); } catch (e) { /* noop */ }
     this.mapCache.set(cacheKey, tex);
     return tex;
   }

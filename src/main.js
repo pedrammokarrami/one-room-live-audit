@@ -16,7 +16,7 @@ import { buildLayout } from './departments.js';
 import { CharacterSystem } from './characters.js';
 import { UI } from './ui.js';
 import { IDENTITIES, getIdentity, getDept, ORDER } from './data.js';
-import { setTextureAnisotropy } from './textures.js';
+import { setTextureAnisotropy, setTextureRenderer } from './textures.js';
 
 const QUALITY = (() => { try { return new URLSearchParams(window.location.search).get('quality'); } catch (e) { return null; } })();
 const IS_MOBILE = QUALITY === 'desktop' ? false : QUALITY === 'mobile' ? true : (((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 900));
@@ -82,6 +82,7 @@ async function init() {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   setTextureAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  setTextureRenderer(renderer);
 
   scene = new THREE.Scene();
   scene.background = new THREE.Color('#0a0d13');
