@@ -766,6 +766,15 @@ function onInteractButton() {
    MAIN LOOP
    ========================================================= */
 function tick(ts) {
+  try { tickInner(ts); }
+  catch (err) {
+    const msg = 'tick: ' + (err && err.stack ? err.stack : String(err));
+    if (!dbg.lastTickError || dbg.lastTickError !== msg) { dbg.errors.push(msg); dbg.lastTickError = msg; }
+    console.error(err);
+  }
+}
+
+function tickInner(ts) {
   const now = ts * 0.001;
   let rawDt = dbg.lastTs ? now - dbg.lastTs : 0.016; dbg.lastTs = now;
   if (!(rawDt > 0)) rawDt = 0.001;
