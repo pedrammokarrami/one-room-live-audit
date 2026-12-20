@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#0b0c10">
+  <title>ONE ROOM — Infinite Business Worlds</title>
+  <meta name="description" content="ONE ROOM — a photorealistic, interactive 3D workspace that transforms into four enterprises and ten startup departments inside one persistent architectural room.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <canvas id="scene" aria-label="ONE ROOM interactive 3D workspace"></canvas>
+    <div id="vignette" aria-hidden="true"></div>
+    <div id="grain" aria-hidden="true"></div>
+
+    <!-- In-world HUD -->
+    <div id="hud" class="hud is-hidden" aria-live="off">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">ONE ROOM</div>
+          <div class="brand-sub" id="brandSub">INFINITE BUSINESS WORLDS</div>
+        </div>
+        <nav class="identity-nav" id="identityNav" aria-label="Business identity"></nav>
+        <div class="top-actions">
+          <button class="icon-btn" id="cinematicBtn" type="button" aria-label="Play cinematic overview" title="Cinematic overview">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5h11.5v9H3zM14.5 10l5.5-3v10l-5.5-3"/><circle cx="7" cy="12" r="1.4"/></svg>
+            <span>Cinematic</span>
+          </button>
+          <button class="icon-btn round" id="helpBtn" type="button" aria-label="Controls and information" title="Controls">?</button>
+        </div>
+      </header>
+
+      <section class="chapter" id="chapter" aria-live="polite">
+        <div class="chapter-index" id="chapterIndex">01</div>
+        <div class="chapter-text">
+          <div class="chapter-kicker" id="chapterKicker">STARTUP OFFICE</div>
+          <div class="chapter-title" id="chapterTitle">All Departments</div>
+          <div class="chapter-sub" id="chapterSub">Ten teams, one address</div>
+        </div>
+      </section>
+
+      <aside class="inspector" id="inspector" aria-live="polite" aria-hidden="true">
+        <button class="inspector-close" id="inspectorClose" type="button" aria-label="Close inspector">×</button>
+        <div class="inspector-kicker" id="inspectorKicker">OBJECT IN FOCUS</div>
+        <h2 class="inspector-title" id="inspectorTitle"></h2>
+        <p class="inspector-desc" id="inspectorDesc"></p>
+        <div class="inspector-metrics" id="inspectorMetrics"></div>
+        <div class="inspector-status" id="inspectorStatus"></div>
+        <div class="inspector-actions">
+          <button class="btn-primary" id="engageBtn" type="button">Engage</button>
+          <button class="btn-ghost" id="inspectCloseBtn" type="button">Step back</button>
+        </div>
+      </aside>
+
+      <div class="interact-prompt is-hidden" id="interactPrompt">
+        <button class="prompt-btn" id="interactBtn" type="button">
+          <span class="keycap" id="promptKey">E</span>
+          <span class="prompt-text"><span class="prompt-verb" id="promptVerb">Inspect</span> <span id="promptLabel"></span></span>
+        </button>
+      </div>
+
+      <div class="toast" id="toast" role="status"></div>
+
+      <section class="dock" id="deptDock" aria-label="Departments">
+        <div class="dock-head">
+          <div class="dock-head-left">
+            <span class="dock-overline" id="dockOverline">THE STARTUP ORGANIZATION</span>
+            <span class="dock-count" id="dockCount">10 departments</span>
+          </div>
+          <div class="dock-head-right" id="dockHint">Select a department to transform the room</div>
+        </div>
+        <div class="dock-list" id="deptList"></div>
+      </section>
+
+      <div class="move-hint" id="moveHint">
+        <div class="hint-row"><span class="keycap small">W</span><span class="keycap small">A</span><span class="keycap small">S</span><span class="keycap small">D</span><span>Move</span></div>
+        <div class="hint-row"><span class="hint-mouse"></span><span>Drag to look · scroll to zoom</span></div>
+        <div class="hint-row"><span class="keycap small">E</span><span>Inspect nearby objects</span></div>
+      </div>
+
+      <div class="joystick" id="joystick" aria-label="Movement joystick">
+        <div class="joystick-ring"></div>
+        <div class="joystick-knob" id="joystickKnob"></div>
+        <div class="joystick-tag">MOVE</div>
+      </div>
+
+      <div class="look-tip" id="lookTip">Drag the right side to look around</div>
+      <div class="crosshair" id="crosshair" aria-hidden="true"></div>
+    </div>
+
+    <!-- Transformation veil -->
+    <div id="veil" class="veil" aria-hidden="true">
+      <div class="veil-sweep"></div>
+      <div class="veil-content">
+        <div class="veil-kicker" id="veilKicker">TRANSFORMATION</div>
+        <div class="veil-title" id="veilTitle">R&amp;D Lab</div>
+        <div class="veil-sub" id="veilSub">Reconfiguring the room</div>
+        <div class="veil-progress"><i id="veilBar"></i></div>
+      </div>
+    </div>
+
+    <!-- Loading / entrance gate -->
+    <div id="gate" class="gate">
+      <div class="gate-glow" aria-hidden="true"></div>
+      <div class="gate-frame" aria-hidden="true"></div>
+      <div class="gate-content">
+        <div class="gate-kicker">AN INTERACTIVE ARCHITECTURE · EST. 2025</div>
+        <h1 class="gate-title"><span>ONE</span><span class="gate-title-room">ROOM</span></h1>
+        <div class="gate-rule"><i></i><b></b><i></i></div>
+        <p class="gate-subtitle">INFINITE BUSINESS WORLDS</p>
+        <p class="gate-copy" id="gateCopy">One address. Four enterprises. Ten ways to build.<br>Step inside a living workspace that changes around you.</p>
+        <div class="gate-progress-wrap">
+          <div class="gate-progress"><i id="loadBar"></i></div>
+          <div class="gate-status" id="loadStatus">Surveying the space</div>
+        </div>
+        <button id="enterBtn" class="enter-btn" type="button" disabled>
+          <span class="enter-btn-small">ENTER</span>
+          <span class="enter-btn-large">THE ROOM</span>
+          <span class="enter-btn-arrow" aria-hidden="true">→</span>
+        </button>
+        <div class="gate-foot">
+          <span>WASD to walk</span><span class="dot">·</span><span>Mouse to look</span><span class="dot">·</span><span>E to inspect</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Help sheet -->
+    <div id="helpPanel" class="help-panel is-hidden" role="dialog" aria-modal="true" aria-label="Controls and about">
+      <div class="help-card">
+        <button class="help-close" id="helpClose" type="button" aria-label="Close help">×</button>
+        <div class="help-kicker">THE GUIDE</div>
+        <h2 class="help-title">One room, many lives.</h2>
+        <p class="help-intro">Everything you see lives in a single architectural shell. Only the furniture, light, people and purpose change.</p>
+        <div class="help-grid">
+          <div class="help-block">
+            <h3>Walking</h3>
+            <p><b>W A S D</b> / arrow keys to move · <b>Shift</b> to stride · <b>mouse drag</b> to orbit · <b>scroll</b> to zoom. On touch, use the left stick and drag the right side to look.</p>
+          </div>
+          <div class="help-block">
+            <h3>Inspecting</h3>
+            <p>Walk close to a desk, screen or piece of equipment. Press <b>E</b> or tap the prompt to inspect and engage it.</p>
+          </div>
+          <div class="help-block">
+            <h3>Transforming</h3>
+            <p>Use the four identities at the top to change the whole enterprise. In Startup Office, choose any of the ten departments below, or <b>All</b> to see the complete organisation at once.</p>
+          </div>
+          <div class="help-block">
+            <h3>Cinematic view</h3>
+            <p>The <b>Cinematic</b> button lifts the camera into a slow overview of the room. Click or press any movement key to return to your character.</p>
+          </div>
+        </div>
+        <div class="help-note">Architecture and atmosphere are rendered live with Three.js PBR materials, HDR image lighting, real-time shadows, screen-space ambient occlusion, bloom and animated GLB people.</div>
+        <button class="btn-primary" id="helpDone" type="button">Back to the room</button>
+      </div>
+    </div>
+
+    <div id="fatalError" class="fatal-error is-hidden" role="alert"></div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
