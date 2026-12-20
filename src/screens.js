@@ -280,7 +280,7 @@ function drawNeural(ctx, T, spec, t, v) {
     const pulse = 0.7 + 0.3 * Math.sin(t * 2.2 + li + i);
     ctx.beginPath(); ctx.arc(nx, ny, 9, 0, Math.PI * 2); ctx.fillStyle = T.panel2; ctx.fill();
     ctx.beginPath(); ctx.arc(nx, ny, 5, 0, Math.PI * 2); ctx.fillStyle = li === 3 ? T.green : hexA(T.acc, 0.55 + 0.45 * pulse); ctx.fill();
-  })));
+  }));
   ['INPUT', 'ENCODE', 'REASON', 'OUTPUT'].forEach((l, i) => txt(ctx, l, ox + i * cw + (i === 3 ? -18 : 0), y + 222, 7, T.dim, 700, 'center'));
   // right column
   const rx = 408, rw = 208;
