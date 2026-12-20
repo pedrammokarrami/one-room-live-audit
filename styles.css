@@ -300,7 +300,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   background: radial-gradient(circle at 50% 45%, rgba(255,255,255,0.12), rgba(10,12,16,0.5) 68%);
   -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   box-shadow: 0 14px 34px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.1);
+  transition: opacity .25s ease;
 }
+body.is-inspecting .joystick { opacity: 0; pointer-events: none; }
 .joystick-ring { position: absolute; inset: 18px; border-radius: 50%; border: 1px dashed rgba(255,255,255,0.16); }
 .joystick-knob {
   position: absolute; left: 50%; top: 50%; width: 42px; height: 42px; margin: -21px 0 0 -21px;
@@ -476,7 +478,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .inspector-actions { margin-top: 14px; }
   .move-hint { display: none; }
   .look-tip { display: block; }
-  body.mobile .joystick { display: block; }
+  body.mobile .joystick { display: block; bottom: calc(132px + var(--safe-bottom)); }
   .help-card { padding: 28px 20px 22px; border-radius: 20px; }
   .help-title { font-size: 32px; }
   .help-grid { grid-template-columns: 1fr; gap: 14px; }

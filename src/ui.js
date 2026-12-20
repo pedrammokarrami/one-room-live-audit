@@ -183,11 +183,13 @@ export class UI {
     });
     e.inspectorStatus.textContent = status || '';
     e.inspector.classList.remove('is-hidden'); e.inspector.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('is-inspecting');
     if (this.cb.onInspectorOpen) this.cb.onInspectorOpen();
   }
   setInspectorStatus(text) { this.el.inspectorStatus.textContent = text || ''; }
   closeInspector(userInitiated) {
     this.el.inspector.classList.add('is-hidden'); this.el.inspector.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('is-inspecting');
     this.inspectorSpec = null;
     if (userInitiated && this.cb.onInspectorClose) this.cb.onInspectorClose();
   }
