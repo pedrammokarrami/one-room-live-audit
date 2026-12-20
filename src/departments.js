@@ -716,7 +716,10 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   const root = new THREE.Group(); root.name = 'Focus_' + dept.id;
   const builder = BUILDERS[dept.builder] || BUILDERS.strategy;
   builder.focus(ctx, root);
-  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 3.7 } };
+  // The founder office is laid out off-centre (desk left, lounge right); a slight
+  // orbit offset keeps the desk and the executive wall inside the spawn framing.
+  const view = dept.builder === 'ceo' ? { yaw: 0.32, pitch: 0.36, dist: 7.4 } : null;
+  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
 }
 
 export function buildLayout({ identityId, deptId = 'all', mats, K, screenManager }) {

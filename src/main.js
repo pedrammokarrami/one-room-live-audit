@@ -154,7 +154,7 @@ async function init() {
 
   // camera parked at the outside establishing shot until Enter
   cam.mode = 'boot';
-  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  resetOrbit(activeLayout);
   camera.position.set(10.0, 5.2, -34); camLook.set(0, 2.8, -9); camera.lookAt(camLook);
 
   window.addEventListener('resize', onWindowResize);
@@ -337,8 +337,12 @@ function teleportPlayer(x, z, ry = 0) {
   player.x = x; player.z = z; player.yaw = ry; player.vx = 0; player.vz = 0;
   if (player.group) { player.group.position.set(x, 0, z); player.group.rotation.y = ry + Math.PI; }
 }
+function resetOrbit(layout) {
+  const v = layout && layout.view;
+  orbit.yaw = v ? v.yaw : 0; orbit.pitch = v ? v.pitch : 0.48; orbit.dist = v ? v.dist : 6.4;
+}
 function snapOrbitCamera() {
-  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  resetOrbit(activeLayout);
   camera.position.copy(orbitDesired());
   camera.fov = baseFov(); camera.updateProjectionMatrix();
   camLook.set(player.x, 1.3, player.z); camera.lookAt(camLook);
@@ -372,7 +376,7 @@ function buildIntroCurves(endPos, endLook) {
 function startIntro() {
   state.introActive = true;
   cam.mode = 'intro';
-  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  resetOrbit(activeLayout);
   const endPos = orbitDesired().setZ(8.44);
   const endLook = new THREE.Vector3(player.x, 1.3, player.z);
   cam.intro = { t: 0, duration: 7.4, curves: buildIntroCurves(endPos, endLook), hudShown: false, toastShown: false };
@@ -402,7 +406,7 @@ function finishIntro() {
   cam.intro = null; cam.mode = 'orbit';
   ui.el.hud.classList.remove('is-intro');
   camera.fov = 42; camera.updateProjectionMatrix();
-  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  resetOrbit(activeLayout);
   if (player.group) player.group.rotation.y = player.yaw + Math.PI;
   camLook.set(player.x, 1.3, player.z);
   dbg.enteredAt = performance.now() / 1000;
@@ -499,7 +503,7 @@ function finishTransition() {
   if (activeLayout) setLayoutScaleY(activeLayout, 1);
   cam.transition = null; cam.mode = 'orbit';
   state.transitioning = false; state.inspecting = false;
-  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  resetOrbit(activeLayout);
   camera.fov = baseFov(); camera.updateProjectionMatrix();
   ui.setNavBusy(false);
   ui.el.hud.classList.remove('is-transforming');
@@ -866,7 +870,7 @@ function instantSwitch(identityId, deptId = 'all') {
   activeLayout = createLayout(identity, target);
   teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
   cam.mode = 'orbit';
-  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  resetOrbit(activeLayout);
   camera.fov = baseFov(); camera.updateProjectionMatrix();
   snapOrbitCamera();
   ui.hideVeil(); ui.setNavBusy(false); ui.el.hud.classList.remove('is-transforming');
