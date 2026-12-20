@@ -301,7 +301,7 @@ export function weaveTexture({ base = '#8a8a8a', seed = 5, repeat = [6, 6], size
     }
   }
   addNoise(ctx, W, H, 8, seed + 2, 0);
-  return { canvas: c, normal: makeNormalFromCanvas(c, type === 'fabric' ? 1.5 : 1.9, repeat) };
+  return { canvas: c, normal: makeNormalFromCanvas(c, type === 'fabric' ? 0.65 : 1.0, repeat) };
 }
 
 /* ---------------- Rug ---------------- */

@@ -105,8 +105,8 @@ export function createMaterials() {
   M.porcelain = std({ color: 0xf4f1ea, roughness: 0.12, metalness: 0.0, envMapIntensity: 1.0 });
 
   /* ---------- Upholstery ---------- */
-  const fabric = (color, rough = 0.86) => std({ color, roughness: rough, metalness: 0.0, normalMap: fabricN, normalScale: new THREE.Vector2(0.42, 0.42), envMapIntensity: 0.55 });
-  const leather = (color, rough = 0.42) => std({ color, roughness: rough, metalness: 0.02, normalMap: leatherN, normalScale: new THREE.Vector2(0.5, 0.5), envMapIntensity: 0.9 });
+  const fabric = (color, rough = 0.86) => std({ color, roughness: rough, metalness: 0.0, normalMap: fabricN, normalScale: new THREE.Vector2(0.18, 0.18), envMapIntensity: 0.55 });
+  const leather = (color, rough = 0.42) => std({ color, roughness: rough, metalness: 0.02, normalMap: leatherN, normalScale: new THREE.Vector2(0.28, 0.28), envMapIntensity: 0.9 });
 
   M.fabricCharcoal = fabric(0x34373c);
   M.fabricGray = fabric(0x7d7e7b);

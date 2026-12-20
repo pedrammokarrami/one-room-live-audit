@@ -73,7 +73,7 @@ init().catch((err) => { console.error(err); handleFatal(err); });
 async function init() {
   const canvas = document.getElementById('scene');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
-  pixelRatio = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.15 : 1.55);
+  pixelRatio = IS_MOBILE ? 0.95 : Math.min(window.devicePixelRatio || 1, 1.55);
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -100,8 +100,14 @@ async function init() {
 
   arch = buildArchitecture(scene, mats, renderer);
   if (IS_MOBILE) {
+    // The sun + HDR image lighting + screens carry the mood on mobile. Skipping the
+    // extra area and cove lights roughly doubles frame rate and deepens contrast.
     arch.lights.sun.shadow.mapSize.set(1024, 1024);
     arch.lights.sun.shadow.radius = 1.5;
+    arch.lights.rectN.visible = false;
+    arch.lights.rectE.visible = false;
+    arch.lights.entryFill.visible = false;
+    arch.lights.cove.forEach(l => { l.visible = false; });
   }
 
   ui.setLoading(0.23, 'Lighting the sky');
