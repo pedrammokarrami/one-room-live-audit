@@ -11,6 +11,7 @@ function uploadNow(tex) {
   try { TEXTURE_RENDERER.initTexture(tex); } catch (e) { /* noop */ }
   return tex;
 }
+export function keepTexture(tex) { return uploadNow(tex); }
 
 export function rng(seed = 1) {
   let a = seed >>> 0;

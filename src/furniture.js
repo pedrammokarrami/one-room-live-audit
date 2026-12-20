@@ -182,7 +182,7 @@ function makeRackTexture(accent = '#4edccb') {
   ctx.fillStyle = '#0d1218'; ctx.fillRect(0, 438, W, 74);
   for (let i = 0; i < 14; i++) { ctx.fillStyle = ['#4a7fb5', '#c58e4a', '#6d9d78', accent][i % 4]; ctx.fillRect(16 + i * 16, 452, 6, 10); ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(16 + i * 16, 462, 6, 28 + (i % 3) * 6); }
   ctx.fillStyle = accent; ctx.fillRect(W - 18, 16, 3, 420);
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4; return tex;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4; return T.keepTexture(tex);
 }
 function rackTexture(accent = '#4edccb') {
   if (!rackTexCache.has(accent)) rackTexCache.set(accent, makeRackTexture(accent));
@@ -200,7 +200,7 @@ function makeOscTexture(accent = '#4edccb') {
   ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.lineWidth = 1; ctx.shadowBlur = 0;
   ctx.beginPath(); for (let x = 0; x <= W; x += 2) { const y = H * 0.3 + Math.sin(x * 0.05 + 1.3) * 9; x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke();
   ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.font = '600 9px Menlo, monospace'; ctx.fillText('CH1 500mV', 8, 14); ctx.fillText('f 1.284kHz', W - 74, 14);
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; return tex;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; return T.keepTexture(tex);
 }
 function oscTexture(accent = '#4edccb') {
   if (!oscTexCache.has(accent)) oscTexCache.set(accent, makeOscTexture(accent));
@@ -219,6 +219,7 @@ export function createFurnitureKit(mats, screenManager) {
   const bookInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.0, envMapIntensity: 0.45 });
 
   K.mats = mats; K.screens = screenManager; K.safetyOrange = safetyOrange; K.safetyLight = safetyLight;
+  K.uploadTexture = T.keepTexture;
 
   K.matOf = (v) => (v && v.isMaterial) ? v : (mats[v] || mats.walnut);
   K.glowMat = (color = '#ffd6a4', opacity = 1) => {

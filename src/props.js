@@ -217,6 +217,7 @@ export function installProps(K, mats, textures) {
       ctx.fillStyle = grd; ctx.fillRect(0, 0, 256, 256);
       tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
       backdropCache.set(key, tex);
+      try { if (K.uploadTexture) K.uploadTexture(tex); } catch (e) { /* noop */ }
     }
     const paperMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0.0, side: THREE.DoubleSide, envMapIntensity: 0.45 });
     const sheet = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.12, h - 0.12), paperMat); sheet.position.set(0, (h - 0.12) / 2 + 0.0, 0.04); sheet.receiveShadow = true; g.add(sheet);
