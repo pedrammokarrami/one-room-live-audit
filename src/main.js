@@ -74,6 +74,10 @@ init().catch((err) => { console.error(err); handleFatal(err); });
 async function init() {
   const canvas = document.getElementById('scene');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
+  // WebKit sometimes returns null from getProgramInfoLog() on the first draw of a
+  // freshly linked program, which makes three.js throw while reading shader logs and
+  // drops that frame. Mobile drops the diagnostic check; uniforms are still cached.
+  if (IS_MOBILE) renderer.debug.checkShaderErrors = false;
   pixelRatio = IS_MOBILE ? 0.95 : Math.min(window.devicePixelRatio || 1, 1.55);
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
