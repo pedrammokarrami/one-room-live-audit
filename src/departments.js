@@ -59,7 +59,7 @@ function addWalker(ctx, path, o = {}) {
   ctx.characterSpecs.push({ role: 'walker', x: p.x, z: p.z, ry: o.ry || 0, activity: 'walk', path, speed: o.speed || 1.12, suit: o.suit ?? 1, height: o.height ?? 1.8, seed: 99, hat: o.hat });
 }
 function focusWalkZ(ctx) { return 3.6; }
-const focusPath = [{ x: -11.2, z: 3.6 }, { x: 11.2, z: 3.6 }];
+const focusPath = [{ x: -12.0, z: -6.6 }, { x: -12.0, z: 7.45 }];
 
 function heroWall(ctx, root, o = {}) {
   const { spec: specOverrides, interaction: customInter, success, ...rest } = o;
@@ -700,15 +700,15 @@ function buildAll({ identity, mats, K, screenManager }) {
     sub.characterSpecs.forEach(cs => podChars.push(Object.assign({}, cs, { x: cs.x + a.x, z: cs.z + a.z, seed: i * 10 + cs.seed })));
   });
   const n = depts.length;
-  const aisleZ = n >= 10 ? 3.38 : (n >= 6 ? 4.95 : 5.3);
-  const plazaZ = n >= 10 ? 6.25 : 5.9;
-  const talkX = 2.05;
+  const aisleZ = 4.05;
+  const plazaZ = 3.95;
+  const talkX = 4.25;
   const characters = [];
-  characters.push({ role: 'walker', x: -11.2, z: aisleZ, ry: -PI / 2, activity: 'walk', path: [{ x: -11.2, z: aisleZ }, { x: 11.2, z: aisleZ }], speed: 1.1, suit: 1 + (ORDER.indexOf(depts[0].builder) % 3), height: 1.8, seed: 201 });
+  characters.push({ role: 'walker', x: -11.9, z: 7.5, ry: 0, activity: 'walk', path: [{ x: -11.9, z: 7.5 }, { x: -11.9, z: -7.8 }], speed: 1.12, suit: 1 + (ORDER.indexOf(depts[0].builder) % 3), height: 1.8, seed: 201 });
   characters.push({ role: 'talker', x: talkX, z: plazaZ, ry: face(talkX, plazaZ, talkX + 1.15, plazaZ), activity: 'talk', suit: 2, height: 1.77, seed: 202 });
   characters.push({ role: 'listener', x: talkX + 1.15, z: plazaZ, ry: face(talkX + 1.15, plazaZ, talkX, plazaZ), activity: 'listen', suit: 3, height: 1.83, seed: 203 });
   characters.push(...podChars);
-  return { root, colliders, screens, lights, characters, mode: 'all', spawn: { x: 0, z: 6.45 }, anchorCount: depts.length };
+  return { root, colliders, screens, lights, characters, mode: 'all', spawn: { x: 0, z: 2.75 }, anchorCount: depts.length };
 }
 
 function buildFocus({ identity, dept, mats, K, screenManager }) {
@@ -716,7 +716,7 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   const root = new THREE.Group(); root.name = 'Focus_' + dept.id;
   const builder = BUILDERS[dept.builder] || BUILDERS.strategy;
   builder.focus(ctx, root);
-  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 6.15 } };
+  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 2.85 } };
 }
 
 export function buildLayout({ identityId, deptId = 'all', mats, K, screenManager }) {

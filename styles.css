@@ -23,6 +23,7 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overflow: clip;
   background: #090a0d;
   color: var(--ink);
   font-family: var(--sans);
@@ -36,7 +37,7 @@ html, body {
 button { font-family: inherit; color: inherit; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
-#app { position: fixed; inset: 0; overflow: hidden; }
+#app { position: fixed; inset: 0; overflow: hidden; overflow: clip; }
 
 #scene {
   position: absolute; inset: 0;

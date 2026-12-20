@@ -17,7 +17,8 @@ import { UI } from './ui.js';
 import { IDENTITIES, getIdentity, getDept, ORDER } from './data.js';
 import { setTextureAnisotropy } from './textures.js';
 
-const IS_MOBILE = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 900;
+const QUALITY = (() => { try { return new URLSearchParams(window.location.search).get('quality'); } catch (e) { return null; } })();
+const IS_MOBILE = QUALITY === 'desktop' ? false : QUALITY === 'mobile' ? true : (((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 900));
 const MOVE_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const clamp = THREE.MathUtils.clamp;
 const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -40,10 +41,10 @@ const state = {
   identityId: 'startup', deptId: 'all', entered: false, transitioning: false, inspecting: false,
   introActive: false, tour: false, helpOpen: false, ready: false
 };
-const orbit = { yaw: 0, pitch: 0.34, dist: 4.7 };
-const camLook = new THREE.Vector3(0, 1.35, 6.0);
+const orbit = { yaw: 0, pitch: 0.48, dist: 6.4 };
+const camLook = new THREE.Vector3(0, 1.3, 2.75);
 const cam = { mode: 'boot', intro: null, transition: null, tourTime: 0, tourDuration: 32 };
-const player = { x: 0, z: 6.0, yaw: 0, vx: 0, vz: 0, radius: 0.34, group: null };
+const player = { x: 0, z: 2.75, yaw: 0, vx: 0, vz: 0, radius: 0.34, group: null };
 const keys = new Set();
 let drag = null;
 
@@ -71,7 +72,7 @@ init().catch((err) => { console.error(err); handleFatal(err); });
 async function init() {
   const canvas = document.getElementById('scene');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
-  pixelRatio = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.2 : 1.55);
+  pixelRatio = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.15 : 1.55);
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -109,7 +110,7 @@ async function init() {
 
   screenManager = new ScreenManager();
   K = createFurnitureKit(mats, screenManager);
-  setupComposer();
+  if (!IS_MOBILE) setupComposer();
 
   // characters
   characters = new CharacterSystem(scene, renderer);
@@ -140,7 +141,7 @@ async function init() {
 
   // camera parked at the outside establishing shot until Enter
   cam.mode = 'boot';
-  orbit.yaw = 0; orbit.pitch = 0.34; orbit.dist = 4.7;
+  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
   camera.position.set(10.0, 5.2, -34); camLook.set(0, 2.8, -9); camera.lookAt(camLook);
 
   window.addEventListener('resize', onWindowResize);
@@ -184,7 +185,7 @@ function setupComposer() {
     ssaoPass.maxDistance = 0.11;
     composer.addPass(ssaoPass);
   }
-  bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.3, 0.62, 0.86);
+  bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.22, 0.58, 0.88);
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
   smaaPass = new SMAAPass(window.innerWidth * pixelRatio, window.innerHeight * pixelRatio);
@@ -236,7 +237,7 @@ function createLayout(identity, deptId) {
   const npcRoot = new THREE.Group(); npcRoot.name = 'LayoutPeople';
   scene.add(furnRoot); scene.add(npcRoot);
   const castLimit = IS_MOBILE ? 4 : 6;
-  const maxNpc = IS_MOBILE ? 9 : 30;
+  const maxNpc = IS_MOBILE ? 13 : 30;
   if (characters && characters.available) characters.spawnNPCs(npcRoot, built.characters, identity, { castLimit, maxNpc });
   screenManager.setActive(built.screens);
   furnRoot.updateMatrixWorld(true);
@@ -261,17 +262,17 @@ function removeActiveLayout() {
 function activateInitialLayout(identity, deptId) {
   removeActiveLayout();
   activeLayout = createLayout(identity, deptId);
-  teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
+  teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 4.2), 0);
 }
 
 function teleportPlayer(x, z, ry = 0) {
   player.x = x; player.z = z; player.yaw = ry; player.vx = 0; player.vz = 0;
-  if (player.group) { player.group.position.set(x, 0, z); player.group.rotation.y = ry; }
+  if (player.group) { player.group.position.set(x, 0, z); player.group.rotation.y = ry + Math.PI; }
 }
 function snapOrbitCamera() {
-  orbit.yaw = 0; orbit.pitch = 0.34; orbit.dist = 4.7;
+  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
   camera.position.copy(orbitDesired());
-  camLook.set(player.x, 1.34, player.z); camera.lookAt(camLook);
+  camLook.set(player.x, 1.3, player.z); camera.lookAt(camLook);
 }
 
 /* =========================================================
@@ -280,14 +281,14 @@ function snapOrbitCamera() {
 function onEnterRoom() {
   if (!dbg.ready || state.entered) return;
   state.entered = true;
+  const ae = document.activeElement; if (ae && ae.blur) ae.blur();
+  const appEl = document.getElementById('app'); if (appEl) appEl.scrollTop = 0;
   ui.hideGate();
   ui.el.hud.classList.add('is-intro');
   startIntro();
 }
 
-function buildIntroCurves() {
-  const spawnZ = Math.min(player.z, 6.05);
-  const endPos = new THREE.Vector3(0, 2.87, 8.55); const endLook = new THREE.Vector3(player.x, 1.34, spawnZ);
+function buildIntroCurves(endPos, endLook) {
   const posCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(10.0, 5.2, -34), new THREE.Vector3(6.8, 4.9, -22), new THREE.Vector3(3.6, 4.3, -12.2),
     new THREE.Vector3(2.3, 4.0, -6.4), new THREE.Vector3(-3.2, 4.2, 1.2), new THREE.Vector3(-2.1, 3.5, 6.2), endPos
@@ -296,13 +297,16 @@ function buildIntroCurves() {
     new THREE.Vector3(0, 2.8, -9), new THREE.Vector3(0, 2.6, -8), new THREE.Vector3(0, 2.4, -5.5),
     new THREE.Vector3(-0.5, 2.0, -2.5), new THREE.Vector3(0.2, 1.6, 0.0), new THREE.Vector3(0, 1.4, 4.8), endLook
   ], false, 'catmullrom', 0.35);
-  return { posCurve, lookCurve, endPos, endLook, spawnZ };
+  return { posCurve, lookCurve };
 }
 
 function startIntro() {
   state.introActive = true;
   cam.mode = 'intro';
-  cam.intro = { t: 0, duration: 7.4, curves: buildIntroCurves(), hudShown: false, toastShown: false };
+  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  const endPos = orbitDesired().setZ(8.44);
+  const endLook = new THREE.Vector3(player.x, 1.3, player.z);
+  cam.intro = { t: 0, duration: 7.4, curves: buildIntroCurves(endPos, endLook), hudShown: false, toastShown: false };
   camera.fov = 46; camera.updateProjectionMatrix();
   keys.clear(); player.vx = 0; player.vz = 0;
   hidePrompt();
@@ -329,9 +333,9 @@ function finishIntro() {
   cam.intro = null; cam.mode = 'orbit';
   ui.el.hud.classList.remove('is-intro');
   camera.fov = 42; camera.updateProjectionMatrix();
-  orbit.yaw = 0; orbit.pitch = 0.34; orbit.dist = 4.7;
-  if (player.group) player.group.rotation.y = player.yaw = 0;
-  camLook.set(player.x, 1.34, player.z);
+  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
+  if (player.group) player.group.rotation.y = player.yaw + Math.PI;
+  camLook.set(player.x, 1.3, player.z);
   dbg.enteredAt = performance.now() / 1000;
 }
 
@@ -426,7 +430,7 @@ function finishTransition() {
   if (activeLayout) setLayoutScaleY(activeLayout, 1);
   cam.transition = null; cam.mode = 'orbit';
   state.transitioning = false; state.inspecting = false;
-  orbit.yaw = 0; orbit.pitch = 0.34; orbit.dist = 4.7;
+  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
   ui.setNavBusy(false);
   ui.el.hud.classList.remove('is-transforming');
   ui.hideVeil();
@@ -482,6 +486,8 @@ function updateTour(dt) {
    ========================================================= */
 function bindInput(canvas) {
   canvas.addEventListener('contextmenu', e => e.preventDefault());
+  const appEl = document.getElementById('app');
+  if (appEl) appEl.addEventListener('scroll', () => { if (appEl.scrollTop !== 0) appEl.scrollTop = 0; }, { passive: true });
   canvas.addEventListener('pointerdown', (ev) => {
     if (!state.entered) return;
     if (cam.mode === 'tour') exitTour();
@@ -511,7 +517,7 @@ function bindInput(canvas) {
   canvas.addEventListener('wheel', (ev) => {
     if (cam.mode !== 'orbit' || !state.entered) return;
     ev.preventDefault();
-    orbit.dist = clamp(orbit.dist + ev.deltaY * 0.0024, 2.5, 7.2);
+    orbit.dist = clamp(orbit.dist + ev.deltaY * 0.0024, 2.8, 8.2);
   }, { passive: false });
   canvas.style.cursor = 'grab';
 
@@ -549,7 +555,7 @@ function orbitDesired() {
   let y = 1.36 + Math.sin(orbit.pitch) * d; if (y < 0.7) y = 0.7;
   let z = player.z + Math.cos(orbit.yaw) * d * cp;
   x = clamp(x, -13.2, 13.2);
-  z = clamp(z, -8.1, 8.5);
+  z = clamp(z, -8.1, 8.46);
   y = clamp(y, 0.6, 5.9);
   return new THREE.Vector3(x, y, z);
 }
@@ -628,7 +634,7 @@ function updatePlayer(dt) {
   }
   if (player.group) {
     player.group.position.set(player.x, 0, player.z);
-    player.group.rotation.y = player.yaw;
+    player.group.rotation.y = player.yaw + Math.PI;
   }
   if (characters && characters.available) characters.setMainLocomotion(sp);
 }
@@ -637,7 +643,7 @@ function updateOrbitCamera(dt) {
   const desired = orbitDesired();
   const posK = 1 - Math.exp(-8.5 * dt);
   camera.position.lerp(desired, posK);
-  const target = _tmpLook.set(player.x, 1.34, player.z);
+  const target = _tmpLook.set(player.x, 1.3, player.z);
   camLook.lerp(target, 1 - Math.exp(-10 * dt));
   camera.lookAt(camLook);
   if (camera.fov !== 42) { camera.fov = 42; camera.updateProjectionMatrix(); }
@@ -701,8 +707,11 @@ function onInteractButton() {
    ========================================================= */
 function tick(ts) {
   const now = ts * 0.001;
-  let dt = dbg.lastTs ? now - dbg.lastTs : 0.016; dbg.lastTs = now;
-  if (dt > 0.06) dt = 0.06; if (dt <= 0) dt = 0.001;
+  let rawDt = dbg.lastTs ? now - dbg.lastTs : 0.016; dbg.lastTs = now;
+  if (!(rawDt > 0)) rawDt = 0.001;
+  if (rawDt > 0.1) rawDt = 0.1;
+  const dt = rawDt > 0.06 ? 0.06 : rawDt;
+  const animDt = rawDt;
 
   // frame timing
   dbg.acc += dt; dbg.frameCount++;
@@ -716,16 +725,16 @@ function tick(ts) {
 
   if (state.entered) updatePlayer(dt); else if (characters && characters.available) characters.setMainLocomotion(0);
 
-  if (cam.mode === 'intro') updateIntro(dt);
-  else if (cam.mode === 'transition') updateTransition(dt);
-  else if (cam.mode === 'tour') updateTour(dt);
-  else if (cam.mode === 'orbit') updateOrbitCamera(dt);
+  if (cam.mode === 'intro') updateIntro(rawDt);
+  else if (cam.mode === 'transition') updateTransition(rawDt);
+  else if (cam.mode === 'tour') updateTour(rawDt);
+  else if (cam.mode === 'orbit') updateOrbitCamera(rawDt);
 
-  if (cam.mode !== 'transition' && state.transitioning) updateTransition(dt);
+  if (cam.mode !== 'transition' && state.transitioning) updateTransition(rawDt);
 
-  if (characters) characters.update(dt, now);
-  if (screenManager) screenManager.update(now, dt);
-  if (arch) arch.update(now, dt);
+  if (characters) characters.update(animDt);
+  if (screenManager) screenManager.update(now, animDt);
+  if (arch) arch.update(now, animDt);
   if (state.entered) updatePrompt();
 
   renderAll();
@@ -743,7 +752,7 @@ function degradeGraphics() {
   if (dbg.degraded) return;
   dbg.degraded = true;
   if (ssaoPass) ssaoPass.enabled = false;
-  if (bloomPass) bloomPass.strength = 0.24;
+  if (bloomPass) bloomPass.strength = 0.18;
   if (pixelRatio > 1.05) { pixelRatio = Math.max(1.0, pixelRatio * 0.78); onWindowResize(); }
   dbg.warnings.push('adaptive quality: SSAO disabled / resolution lowered at ' + dbg.fps + ' fps');
 }
@@ -776,7 +785,7 @@ function instantSwitch(identityId, deptId = 'all') {
   activeLayout = createLayout(identity, target);
   teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 6.05), 0);
   cam.mode = 'orbit';
-  orbit.yaw = 0; orbit.pitch = 0.34; orbit.dist = 4.7;
+  orbit.yaw = 0; orbit.pitch = 0.48; orbit.dist = 6.4;
   snapOrbitCamera();
   ui.hideVeil(); ui.setNavBusy(false); ui.el.hud.classList.remove('is-transforming');
   hidePrompt();
