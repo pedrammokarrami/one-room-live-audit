@@ -16,7 +16,7 @@ export class UI {
   }
 
   _cache() {
-    const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'qualityBtn', 'qualityLabel', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError'];
+    const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'debugBtn', 'debugOverlay', 'debugStats', 'qualityBtn', 'qualityLabel', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError'];
     for (const id of ids) this.el[id] = document.getElementById(id);
   }
 
@@ -25,6 +25,7 @@ export class UI {
     e.enterBtn.addEventListener('click', () => { if (this.cb.onEnter) this.cb.onEnter(); });
     e.cinematicBtn.addEventListener('click', () => { if (this.cb.onCinematic) this.cb.onCinematic(); });
     if (e.qualityBtn) e.qualityBtn.addEventListener('click', () => { if (this.cb.onQualityCycle) this.cb.onQualityCycle(); });
+    if (e.debugBtn) e.debugBtn.addEventListener('click', () => { if (this.cb.onDebug) this.cb.onDebug(); });
     e.helpBtn.addEventListener('click', () => this.openHelp());
     e.helpClose.addEventListener('click', () => this.closeHelp());
     e.helpDone.addEventListener('click', () => this.closeHelp());
@@ -81,6 +82,14 @@ export class UI {
       (report.degraded ? '\nReduced automatically to hold frame rate.' : '') +
       '\nTap to change';
     btn.setAttribute('aria-label', 'Rendering quality: ' + report.label + '. Tap to change.');
+  }
+
+  setDebug(on) {
+    const e = this.el;
+    if (e.debugOverlay) e.debugOverlay.classList.toggle('is-hidden', !on);
+    if (e.debugStats) e.debugStats.classList.toggle('is-hidden', !on);
+    if (e.debugBtn) e.debugBtn.classList.toggle('is-on', !!on);
+    this.debugOn = !!on;
   }
 
   setupIdentityNav(identities) {

@@ -2,10 +2,23 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 
+/* =========================================================
+   AIGAMERIA CHARACTER ENGINE — model, palette and skeletal clips
+
+   This module owns the avatar GLB, the outfit recolouring and the
+   keyframed clips. It no longer moves anyone: movement, navigation,
+   behaviour and collision belong to src/character/*.
+   ========================================================= */
+
 const AX = new THREE.Vector3(1, 0, 0);
 const AY = new THREE.Vector3(0, 1, 0);
 const AZ = new THREE.Vector3(0, 0, 1);
 const FPS = 30;
+const CLIP_DEFS = [
+  { name: 'Idle', dur: 4.0 }, { name: 'Walk', dur: 1.0 }, { name: 'Run', dur: 0.64 },
+  { name: 'Type', dur: 1.8 }, { name: 'Talk', dur: 3.2 }, { name: 'Listen', dur: 2.8 },
+  { name: 'Present', dur: 3.0 }, { name: 'Sit', dur: 2.4 }, { name: 'StandUp', dur: 0.9 }
+];
 
 function hexToRgb(hex) {
   let h = String(hex || '#ffffff').replace('#', '');
@@ -18,6 +31,7 @@ function mixHex(hex, factor) {
   const f = (v) => Math.max(0, Math.min(255, Math.round(v * factor)));
   return `rgb(${f(r)},${f(g)},${f(b)})`;
 }
+const easeInOut = (u) => u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
 
 export class CharacterSystem {
   constructor(scene, renderer) {
@@ -28,11 +42,6 @@ export class CharacterSystem {
     this.clips = {};
     this.paletteCache = new Map();
     this.mapCache = new Map();
-    this.npcs = [];
-    this.main = null;
-    this.npcRoot = null;
-    this.isMobile = false;
-    this.castLimit = 6;
     this.triangles = 0;
     this.animationMode = 'procedural-skeletal-clips';
   }
@@ -61,8 +70,8 @@ export class CharacterSystem {
     });
     if (!driverProto) throw new Error('Rigged character mesh missing from avatar asset.');
 
-    // Bind pose from the skeleton's inverse bind matrices. The generated clips are authored
-    // relative to this pose, so no cross-model retargeting can distort the character.
+    // Bind pose from the skeleton's inverse bind matrices. The clips are
+    // authored on this rig, so no cross-model retargeting can distort them.
     driverProto.skeleton.pose();
     proto.updateMatrixWorld(true);
     const rest = { quat: new Map(), pos: new Map(), scale: new Map() };
@@ -73,7 +82,6 @@ export class CharacterSystem {
     }
     this.rest = rest; this.protoScene = proto; this.protoSkeleton = driverProto.skeleton; this.protoDriver = driverProto;
     this.clips = this._buildClips(driverProto.skeleton, proto, rest);
-    // Leave the prototype itself in its clean bind pose for cloning.
     this._restoreBones(driverProto.skeleton.bones, rest);
     proto.updateMatrixWorld(true);
 
@@ -117,6 +125,8 @@ export class CharacterSystem {
       rot('LeftLeg', AX, Math.max(0, -s) * 0.9 + 0.08); rot('RightLeg', AX, Math.max(0, s) * 0.9 + 0.08); upd();
       rot('Hips', AY, 0.05 * s); rot('Spine2', AY, -0.095 * s); rot('Spine2', AZ, 0.018 * s); upd();
       rot('Head', AY, 0.045 * s); upd();
+      // one stride, expressed in the hips' own travel so the root motion and
+      // the ground speed can be matched (no foot skating).
       pos.x += 0.012 * s; pos.y += -0.018 * Math.cos(2 * P);
     } else if (kind === 'Run') {
       const s = Math.sin(P);
@@ -163,6 +173,21 @@ export class CharacterSystem {
       rot('RightForeArm', AX, -0.28 + 0.14 * Math.sin(P * 3 + 0.5)); upd();
       rot('RightHand', AX, 0.15 * Math.sin(P * 3 + 0.8)); upd();
       rot('Head', AY, 0.18 * Math.sin(P)); rot('Spine2', AY, 0.05 * Math.sin(P * 2)); upd();
+    } else if (kind === 'Sit' || kind === 'StandUp') {
+      // The seated pose is built from the standing rest pose: hips drop onto
+      // the seat and travel back, thighs come forward, shins drop, the torso
+      // leans and the hands rest near the knees. StandUp blends it out.
+      const u = Math.min(1, Math.max(0, P / (Math.PI * 2)));
+      const k = kind === 'StandUp' ? easeInOut(u) : 0;   // 0 seated .. 1 standing
+      const seat = 1 - k;
+      pos.y += -0.46 * seat; pos.z += -0.17 * seat;
+      armsDown(1.1 - 0.18 * seat, 0.3);
+      rot('LeftUpLeg', AX, -1.44 * seat); rot('RightUpLeg', AX, -1.44 * seat); upd();
+      rot('LeftLeg', AX, 1.38 * seat); rot('RightLeg', AX, 1.38 * seat); upd();
+      rot('Spine', AX, 0.1 * seat); rot('Spine2', AX, 0.08 * seat); upd();
+      rot('RightArm', AX, -0.46 * seat + 0.012 * Math.sin(P)); rot('LeftArm', AX, -0.46 * seat - 0.012 * Math.sin(P)); upd();
+      rot('RightForeArm', AX, -0.55 * seat); rot('LeftForeArm', AX, -0.55 * seat); upd();
+      rot('Head', AX, -0.03 * seat); rot('Head', AY, 0.03 * Math.sin(P)); upd();
     } else {
       armsDown(1.1, 0.2);
     }
@@ -174,12 +199,8 @@ export class CharacterSystem {
     const B = Object.fromEntries(bones.map(b => [b.name, b]));
     const names = bones.map(b => b.name);
     const hasHips = !!B.Hips;
-    const defs = [
-      { name: 'Idle', dur: 4.0 }, { name: 'Walk', dur: 1.0 }, { name: 'Run', dur: 0.64 },
-      { name: 'Type', dur: 1.8 }, { name: 'Talk', dur: 3.2 }, { name: 'Listen', dur: 2.8 }, { name: 'Present', dur: 3.0 }
-    ];
     const clips = {};
-    for (const def of defs) {
+    for (const def of CLIP_DEFS) {
       const frames = Math.max(2, Math.round(def.dur * FPS) + 1);
       const times = new Float32Array(frames);
       const qVals = {}; for (const n of names) qVals[n] = new Float32Array(frames * 4);
@@ -280,23 +301,22 @@ export class CharacterSystem {
   }
 
   /* =========================================================
-     INSTANCES & ANIMATION CONTROL
+     INSTANCES (animation only; movement belongs to CharacterRuntime)
      ========================================================= */
-  _makeInstance(spec, identity, opts = {}) {
+  createCharacter(spec, identity, opts = {}) {
     const proto = this.avatarProto.scene;
     const group = new THREE.Group(); group.name = 'Human_' + (spec.role || 'npc');
     const model = cloneSkeleton(proto);
     const height = spec.height || 1.78;
     const scale = height / this.baseHeight;
-    const rnd = (spec.seed || 1) * 9301 + 49297;
-    const widthScale = 0.95 + ((rnd % 100) / 100) * 0.11;
+    const seed = spec.seed || 1;
+    const widthScale = 0.95 + (((seed * 9301 + 49297) % 100) / 100) * 0.11;
     group.scale.set(scale * widthScale, scale, scale * widthScale);
     group.add(model);
 
     const palette = this.getPalette(identity, spec.suit || 0);
     const showHat = spec.hat === undefined ? true : !!spec.hat;
-    const cast = opts.castShadow !== false;
-    this._applyPalette(model, palette, showHat, cast, opts.receiveShadow !== false);
+    this._applyPalette(model, palette, showHat, opts.shadow !== false, opts.receiveShadow !== false);
 
     let driver = null;
     model.traverse(o => {
@@ -307,140 +327,29 @@ export class CharacterSystem {
     const mixer = new THREE.AnimationMixer(driver);
     const actions = {};
     for (const [name, clip] of Object.entries(this.clips)) {
-      const a = mixer.clipAction(clip); a.enabled = true; a.clampWhenFinished = false; actions[name] = a;
+      const a = mixer.clipAction(clip); a.enabled = true; a.setEffectiveWeight(0); actions[name] = a;
     }
     const bones = {};
     if (driver && driver.skeleton) for (const b of driver.skeleton.bones) bones[b.name.replace(/^mixamorig/, '')] = b;
-    // Avatar +Z is its forward direction; every authored ry in the project uses the camera/game
-    // convention (0 = north/-Z), so rotate the visual root by PI.
-    const baseRy = (spec.ry || 0) + Math.PI;
-    const char = {
-      spec, group, model, mixer, actions, bones, activity: spec.activity || 'idle', role: spec.role || 'npc',
-      phase: (spec.seed || 1) * 1.37, loco: null, path: null, pathTarget: 0, pathDir: 1, speed: spec.speed || 1.1,
-      baseX: spec.x || 0, baseZ: spec.z || 0, baseRy, identityId: identity.id, suit: spec.suit || 0, hat: showHat, driver
+    return {
+      spec, role: spec.role || 'npc', activity: spec.activity || 'idle',
+      group, model, mixer, actions, bones, driver, height, seed
     };
-    group.position.set(char.baseX, 0, char.baseZ);
-    group.rotation.y = baseRy;
-    return char;
   }
 
-  _loco(char, name, fade = 0.25) {
-    if (char.loco === name) return;
-    const next = char.actions[name] || char.actions.Idle;
-    const prev = char.loco ? char.actions[char.loco] : null;
-    if (!next) return;
-    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1);
-    if (fade <= 0) {
-      next.play(); if (prev && prev !== next) prev.stop();
-    } else {
-      next.fadeIn(fade).play(); if (prev && prev !== next) prev.fadeOut(fade);
-    }
-    char.loco = name; char._locoAction = next;
+  setIdentityPalette(char, identity) {
+    if (!char || !char.model) return;
+    const palette = this.getPalette(identity, char.spec.suit || 0);
+    this._applyPalette(char.model, palette, char.spec.hat === undefined ? true : !!char.spec.hat, true, true);
   }
 
-  spawnMain(identity) {
-    if (!this.available) return null;
-    const spec = { role: 'main', x: 0, z: 2.75, ry: 0, activity: 'idle', suit: 0, height: 1.8, seed: 3 };
-    const char = this._makeInstance(spec, identity, { castShadow: true });
-    char.group.name = 'MainCharacter';
-    this.scene.add(char.group);
-    char.isMain = true;
-    this._loco(char, 'Idle', 0);
-    this.main = char;
-    return char;
-  }
-
-  setMainIdentity(identity) {
-    if (!this.main) return;
-    const palette = this.getPalette(identity, 0);
-    this._applyPalette(this.main.model, palette, this.main.hat, true, true);
-    this.main.identityId = identity.id;
-  }
-
-  spawnNPCs(parent, specs, identity, opts = {}) {
-    this.clearNPCs();
-    if (!this.available || !parent) return;
-    this.npcRoot = parent;
-    const limit = opts.maxNpc || 30;
-    const list = specs.slice(0, limit);
-    const castLimit = opts.castLimit ?? this.castLimit;
-    list.forEach((spec, i) => {
-      const char = this._makeInstance(spec, identity, { castShadow: i < castLimit });
-      parent.add(char.group);
-      const actMap = { type: 'Type', talk: 'Talk', listen: 'Listen', present: 'Present', walk: 'Walk' };
-      const want = actMap[char.activity] || 'Idle';
-      if (char.activity === 'walk' && spec.path && spec.path.length > 1) {
-        const path = spec.path.map(p => ({ x: p.x, z: p.z }));
-        char.path = path; char.pathTarget = 1; char.pathDir = 1;
-        char.group.position.set(path[0].x, 0, path[0].z);
-        const dx = path[1].x - path[0].x, dz = path[1].z - path[0].z;
-        char.baseRy = Math.atan2(dx, dz); char.group.rotation.y = char.baseRy;
-        this._loco(char, 'Walk', 0);
-        if (char._locoAction) char._locoAction.setEffectiveTimeScale(Math.max(0.55, char.speed / 2.08));
-      } else if (char.actions[want]) {
-        this._loco(char, want, 0);
-      } else {
-        this._loco(char, 'Idle', 0);
-      }
-      if (char._locoAction) char._locoAction.time = (i * 0.63) % (char._locoAction.getClip().duration || 1);
-      this.npcs.push(char);
-    });
-  }
-
-  clearNPCs() {
-    for (const ch of this.npcs) {
-      // SkeletonUtils.clone gives every skinned mesh its own skeleton, and each
-      // skeleton owns a bone-matrix texture; free them or every transform leaks.
-      const skels = new Set();
-      ch.group.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
-      for (const s of skels) {
-        if (s.boneTexture) { try { s.boneTexture.dispose(); } catch (e) { /* noop */ } s.boneTexture = null; }
-      }
-      if (ch.group.parent) ch.group.parent.remove(ch.group);
-      try { ch.mixer.stopAllAction(); } catch (e) { /* noop */ }
-    }
-    this.npcs = [];
-    this.npcRoot = null;
-  }
-
-  setMainLocomotion(speed) {
-    const m = this.main; if (!m) return;
-    if (speed > 2.25) {
-      this._loco(m, 'Run', 0.22);
-      if (m._locoAction) m._locoAction.setEffectiveTimeScale(Math.min(1.5, speed / 3.45));
-    } else if (speed > 0.12) {
-      this._loco(m, 'Walk', 0.22);
-      if (m._locoAction) m._locoAction.setEffectiveTimeScale(Math.max(0.55, Math.min(1.3, speed / 2.08)));
-    } else {
-      this._loco(m, 'Idle', 0.3);
-      if (m._locoAction) m._locoAction.setEffectiveTimeScale(1);
-    }
-  }
-
-  update(dt) {
-    if (!this.available) return;
-    if (this.main) this.main.mixer.update(dt);
-    const turn = Math.min(1, dt * 5.2);
-    for (const ch of this.npcs) {
-      if (ch.path && ch.path.length > 1) {
-        const target = ch.path[ch.pathTarget];
-        const dx = target.x - ch.group.position.x, dz = target.z - ch.group.position.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 0.13) {
-          let next = ch.pathTarget + ch.pathDir;
-          if (next >= ch.path.length) { ch.pathDir = -1; next = ch.pathTarget - 1; }
-          else if (next < 0) { ch.pathDir = 1; next = ch.pathTarget + 1; }
-          ch.pathTarget = Math.max(0, Math.min(ch.path.length - 1, next));
-        } else {
-          const step = Math.min(dist, ch.speed * dt);
-          ch.group.position.x += (dx / dist) * step; ch.group.position.z += (dz / dist) * step;
-          const desired = Math.atan2(dx, dz);
-          let diff = desired - ch.group.rotation.y;
-          while (diff > Math.PI) diff -= Math.PI * 2; while (diff < -Math.PI) diff += Math.PI * 2;
-          ch.group.rotation.y += diff * turn;
-        }
-      }
-      ch.mixer.update(dt);
+  disposeCharacter(char) {
+    if (!char) return;
+    if (char.mixer) { try { char.mixer.stopAllAction(); } catch (e) { /* noop */ } }
+    const skels = new Set();
+    if (char.group) char.group.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
+    for (const s of skels) {
+      if (s.boneTexture) { try { s.boneTexture.dispose(); } catch (e) { /* noop */ } s.boneTexture = null; }
     }
   }
 }

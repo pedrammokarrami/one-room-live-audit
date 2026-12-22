@@ -69,11 +69,17 @@ src/screens.js        15 live dashboard renderers + ScreenManager
 src/furniture.js      reusable furniture builders + kit primitives
 src/props.js          equipment, laboratory, studio and decor objects
 src/departments.js    focus layouts and pod layouts for every builder + All overview
-src/characters.js     GLB load, procedural skeletal clips, outfit palettes, NPC/system animation
-assets/               local GLB + HDR assets
-tests/selftest.html   20 pure-logic checks (profiles, detection, materials, texture pipeline)
-docs/REALISM.md       architecture decisions, evidence, licences, honest limitations
-docs/PERFORMANCE.md   measurements for LOW/MEDIUM/HIGH and all 34 layouts
+src/characters.js     GLB load, procedural skeletal clips (incl. Sit/StandUp), outfit palettes
+src/character/         AIGAMERIA character engine: physics.js (Rapier), navigation.js (NavMesh/Crowd),
+                       locomotion.js (AnimationMixer cadence), runtime.js (body + role behaviours)
+tests/e2e/             Playwright: 34-layout sweep, collision, navigation, behaviour, animation
+tests/pipeline/        Playwright: NavMesh build/store/validate for all layouts
+tools/serve.mjs        local static server for the tests
+assets/                local GLB + HDR assets
+tests/selftest.html    20 pure-logic checks (profiles, detection, materials, texture pipeline)
+docs/REALISM.md        architecture decisions, evidence, licences, honest limitations
+docs/PERFORMANCE.md    measurements for LOW/MEDIUM/HIGH and all 34 layouts
+docs/CHARACTERS.md     character engine architecture, test plan and final report
 ```
 
 ### Asset / scene contract (future GLB replacement)

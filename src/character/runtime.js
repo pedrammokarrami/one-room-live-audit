@@ -1,0 +1,790 @@
+import * as THREE from 'three';
+import { PhysicsWorld, PHYS } from './physics.js';
+import { NavEngine } from './navigation.js';
+import { LocomotionController } from './locomotion.js';
+
+/* =========================================================
+   AIGAMERIA CHARACTER ENGINE — runtime
+
+   Player and every NPC share one movement core: a Rapier kinematic
+   capsule moved through a KinematicCharacterController. Only the source
+   of the desired velocity differs (input for the player, a Detour crowd
+   agent for everyone else). Behaviours are role state machines; every
+   recovery is recorded and shown in the debug overlay.
+   ========================================================= */
+
+const NPC_RADIUS = 0.29;
+const ARRIVE_TOL = 0.26;
+
+export class StateMachine {
+  constructor(rt, ch, states, initial) {
+    this.rt = rt; this.ch = ch; this.states = states;
+    this.currentName = null; this.current = null; this.time = 0;
+    this.go(initial, true);
+  }
+  go(name, force = false) {
+    if (!force && name === this.currentName) return;
+    const s = this.states[name];
+    if (!s) return;
+    if (this.current && this.current.exit) this.current.exit(this.rt, this.ch);
+    this.currentName = name; this.current = s; this.time = 0;
+    if (s.enter) s.enter(this.rt, this.ch);
+  }
+  update(dt) {
+    const s = this.current;
+    if (!s) return;
+    this.time += dt;
+    if (s.update) s.update(this.rt, this.ch, dt, this.time);
+    if (s.next) {
+      const n = s.next(this.rt, this.ch, this.time);
+      if (n) this.go(n, true);
+    }
+  }
+}
+
+function faceYawTo(x, z, tx, tz) { return Math.atan2(-(tx - x), -(tz - z)); }
+function angleTo(a, b) { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; }
+
+function makeWorkerBehavior(rt, ch, animName) {
+  const home = ch.home;
+  return new StateMachine(rt, ch, {
+    commute: {
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, home.x, home.z, { tol: ARRIVE_TOL, speed: 1.32 }); },
+      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
+      next(rt2, c, t) {
+        if (rt2.arrived(c)) return 'atStation';
+        if (c.recovered) return 'commute';
+        return t > 40 ? 'replan' : null;
+      }
+    },
+    atStation: {
+      enter(rt2, c) { rt2.hold(c); rt2.faceYaw(c, home.ry); rt2.setAnim(c, animName); c.interaction = { kind: animName === 'Type' ? 'workstation' : 'stage', x: home.x, z: home.z }; },
+      update(rt2, c) { rt2.hold(c); },
+      exit(rt2, c) { c.interaction = null; },
+      next(rt2, c) { return c.recovered ? 'replan' : null; }
+    },
+    replan: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); c.replanned = false; },
+      update(rt2, c, dt, t) {
+        rt2.hold(c);
+        if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, home.x, home.z, { tol: ARRIVE_TOL, speed: 1.25 }); }
+      },
+      next(rt2, c, t) { return t > 0.7 ? 'commute' : null; },
+      exit(rt2, c) { c.replanned = false; }
+    }
+  }, 'commute');
+}
+
+function makeTalkBehavior(rt, ch, partner, animName) {
+  const home = ch.home;
+  const facePartner = (rt2, c) => {
+    // Group yaw is the avatar's +Z rotation; the game yaw faces (-Z) so +PI.
+    if (!partner) return rt2.faceYaw(c, home.ry);
+    rt2.faceYaw(c, faceYawTo(c.x, c.z, partner.x, partner.z) + Math.PI);
+  };
+  return new StateMachine(rt, ch, {
+    approach: {
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, home.x, home.z, { tol: ARRIVE_TOL, speed: 1.22 }); },
+      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
+      next(rt2, c, t) { if (rt2.arrived(c)) return 'converse'; return c.recovered ? 'replan' : null; }
+    },
+    converse: {
+      enter(rt2, c) { rt2.hold(c); facePartner(rt2, c); rt2.setAnim(c, animName); c.interaction = { kind: 'conversation', partner: partner && partner.id }; },
+      update(rt2, c) { rt2.hold(c); facePartner(rt2, c); },
+      exit(rt2, c) { c.interaction = null; },
+      next(rt2, c) { return c.recovered ? 'replan' : null; }
+    },
+    replan: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); c.replanned = false; },
+      update(rt2, c, dt, t) {
+        rt2.hold(c);
+        if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, home.x, home.z, { tol: ARRIVE_TOL, speed: 1.2 }); }
+      },
+      next(rt2, c, t) { return t > 0.7 ? 'approach' : null; },
+      exit(rt2, c) { c.replanned = false; }
+    }
+  }, 'approach');
+}
+
+function makePatrolBehavior(rt, ch) {
+  const rawPath = (ch.spec.path && ch.spec.path.length > 1) ? ch.spec.path : [{ x: ch.x, z: ch.z }, { x: 0, z: 4.0 }];
+  const wps = rawPath.map(p => { const n = rt.nav.nearestPoint(p.x, p.z); return n.success ? { x: n.point.x, z: n.point.z } : { x: p.x, z: p.z }; });
+  let dir = 1;
+  let idx = 1;
+  ch.wps = wps;
+  const goNext = (rt2, c) => {
+    let next = idx + dir;
+    if (next >= wps.length) { dir = -1; next = idx - 1; }
+    else if (next < 0) { dir = 1; next = 1; }
+    idx = Math.max(0, Math.min(wps.length - 1, next));
+    rt2.requestGoal(c, wps[idx].x, wps[idx].z, { tol: 0.36, speed: 1.14 });
+  };
+  return new StateMachine(rt, ch, {
+    patrol: {
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); goNext(rt2, c); },
+      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
+      next(rt2, c, t) {
+        if (c.recovered) return 'patrol';
+        if (rt2.arrived(c)) {
+          const atEnd = idx === 0 || idx === wps.length - 1;
+          return atEnd ? 'pause' : 'patrol';
+        }
+        return null;
+      }
+    },
+    pause: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); rt2.faceYaw(c, c.yaw + 0.7); },
+      update(rt2, c) { rt2.hold(c); },
+      next(rt2, c, t) { return t > 1.4 + (c.seed % 5) * 0.45 ? 'patrol' : null; }
+    }
+  }, 'patrol');
+}
+
+function makeSitterBehavior(rt, ch) {
+  const seat = ch.seat;
+  // A chair's group rotation is its facing (+Z local); the sitter faces the same way.
+  const fx = Math.sin(seat.ry), fz = Math.cos(seat.ry);
+  // The approach point sits far enough in front of the chair to be on the
+  // agent-radius-eroded NavMesh, and straight in the chair's facing direction.
+  const apprRaw = rt.nav.nearestPoint(seat.x + fx * 1.2, seat.z + fz * 1.2);
+  const appr = apprRaw.success ? { x: apprRaw.point.x, z: apprRaw.point.z } : { x: seat.x + fx * 1.25, z: seat.z + fz * 1.25 };
+  ch.seatApproach = appr;
+  return new StateMachine(rt, ch, {
+    toSeat: {
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, appr.x, appr.z, { tol: 0.22, speed: 1.05 }); },
+      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
+      next(rt2, c, t) { if (rt2.arrived(c)) return 'sitDown'; return c.recovered ? 'toSeat' : (t > 30 ? 'replan' : null); }
+    },
+    sitDown: {
+      enter(rt2, c) {
+        rt2.hold(c);
+        rt2.teleportChar(c, seat.x, seat.z, false);
+        rt2.faceYaw(c, seat.ry, true);
+        rt2.setAnim(c, 'Sit', 0.18);
+        c.interaction = { kind: 'seat', x: seat.x, z: seat.z };
+      },
+      update(rt2, c) { rt2.hold(c); },
+      exit(rt2, c) { c.interaction = null; },
+      next(rt2, c) { return c.anim.finishedOneShot() ? 'seated' : null; }
+    },
+    seated: {
+      enter(rt2, c) { rt2.hold(c); c.interaction = { kind: 'seat', x: seat.x, z: seat.z }; },
+      update(rt2, c) { rt2.hold(c); },
+      exit(rt2, c) { c.interaction = null; },
+      next(rt2, c, t) { return t > 11 + (c.seed % 4) * 3.5 ? 'standUp' : null; }
+    },
+    standUp: {
+      enter(rt2, c) { rt2.hold(c); rt2.teleportChar(c, appr.x, appr.z, false); rt2.setAnim(c, 'StandUp', 0.12); },
+      update(rt2, c) { rt2.hold(c); },
+      next(rt2, c) { return c.anim.finishedOneShot() ? 'stepAside' : null; }
+    },
+    stepAside: {
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); const n = rt2.nav.nearestPoint(c.x + fx * 1.6, c.z + fz * 1.6); rt2.requestGoal(c, n.success ? n.point.x : c.x + fx * 1.4, n.success ? n.point.z : c.z + fz * 1.4, { tol: 0.3, speed: 1.0 }); },
+      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
+      next(rt2, c, t) { if (rt2.arrived(c) || c.recovered) return 'pause'; return t > 8 ? 'pause' : null; }
+    },
+    pause: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); },
+      update(rt2, c) { rt2.hold(c); },
+      next(rt2, c, t) { return t > 2.2 ? 'toSeat' : null; }
+    },
+    replan: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); c.replanned = false; },
+      update(rt2, c, dt, t) { rt2.hold(c); if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, appr.x, appr.z, { tol: 0.22, speed: 1.05 }); } },
+      next(rt2, c, t) { return t > 0.7 ? 'toSeat' : null; },
+      exit(rt2, c) { c.replanned = false; }
+    }
+  }, 'toSeat');
+}
+
+export class CharacterRuntime {
+  constructor({ scene, characters, profile }) {
+    this.scene = scene;
+    this.characters = characters;
+    this.physics = new PhysicsWorld();
+    this.nav = new NavEngine();
+    this.profile = profile || null;
+    this.list = [];
+    this.byId = new Map();
+    this.player = null;
+    this.parent = null;
+    this.ready = false;
+    this.layoutReady = false;
+    this.nextId = 1;
+    this.time = 0;
+    this.stepIndex = 0;
+    this.accum = 0;
+    this.fixedSteps = 0;
+    this.recoveries = [];
+    this.violations = [];
+    this.input = { f: 0, s: 0, sprint: false, canMove: false, yaw: 0 };
+    this.navResult = null;
+    this.maxNpc = 0;
+    this.castLimit = 0;
+    this.settleRuns = 0;
+  }
+
+  async init() {
+    if (this.ready) return;
+    await this.physics.init();
+    await this.nav.init();
+    this.ready = true;
+  }
+
+  /* ---------------- layout lifecycle ---------------- */
+  setLayout(cfg) {
+    this.clearLayout();
+    if (!this.ready) return { ok: false, reason: 'not-ready' };
+    this.parent = cfg.parent || this.scene;
+    this.maxNpc = cfg.maxNpc ?? (this.profile ? this.profile.cast.maxNpc : 22);
+    this.castLimit = cfg.castLimit ?? (this.profile ? this.profile.cast.shadowCastLimit : 8);
+    const colliders = cfg.colliders || [];
+    const statics = this.physics.buildEnvironment(colliders);
+    this.navResult = this.nav.build(colliders, (cfg.identityId || 'x') + '.' + (cfg.deptId || 'all'));
+    if (!this.navResult.success) {
+      this.layoutReady = false;
+      return { ok: false, reason: 'navmesh', nav: this.navResult };
+    }
+    const specs = (cfg.characters || []).slice(0, this.maxNpc);
+    this.crowd = this.nav.createCrowd(Math.max(6, specs.length + 2));
+
+    const spawn = cfg.spawn || { x: 0, z: 2.75 };
+    const pSpec = { role: 'main', activity: 'idle', suit: 0, height: 1.78, seed: 3, ry: 0 };
+    this.player = this._createChar(pSpec, cfg.identity, { isPlayer: true, shadow: true, x: spawn.x, z: spawn.z });
+    if (this.player) this.teleportPlayer(spawn.x, Math.min(spawn.z, 4.2), 0);
+
+    this.npcRoot = new THREE.Group(); this.npcRoot.name = 'LayoutPeople';
+    if (this.parent) this.parent.add(this.npcRoot);
+
+    const occ = [{ x: this.player ? this.player.x : 0, z: this.player ? this.player.z : 0, r: PHYS.player.radius }];
+    const talkers = [];
+    specs.forEach((spec, i) => {
+      const ch = this._createChar(spec, cfg.identity, { shadow: i < this.castLimit, occ, cfg });
+      if (!ch) return;
+      talkers.push(ch);
+      if (spec.role === 'talker') { const p = talkers[talkers.length - 2]; if (p && p.spec.role === 'listener') { /* handled below */ } }
+    });
+    // Conversation pairs: partner the talker with the next listener spec.
+    for (let i = 0; i < this.list.length; i++) {
+      const a = this.list[i];
+      if (a.spec.role !== 'talker') continue;
+      for (let j = 0; j < this.list.length; j++) {
+        const b = this.list[j];
+        if (b === a || b.spec.role !== 'listener' || b.partner) continue;
+        if (a.partner) continue;
+        if (Math.hypot(a.home.x - b.home.x, a.home.z - b.home.z) > 2.4) continue;
+        a.partner = b; b.partner = a; break;
+      }
+    }
+    for (const ch of this.list) {
+      if (ch.isPlayer) { ch.sm = null; continue; }
+      const spec = ch.spec;
+      if (spec.role === 'sitter' && ch.seat) ch.sm = makeSitterBehavior(this, ch);
+      else if (spec.role === 'walker' || spec.activity === 'walk') ch.sm = makePatrolBehavior(this, ch);
+      else if (ch.partner) ch.sm = makeTalkBehavior(this, ch, ch.partner, spec.role === 'talker' ? 'Talk' : 'Listen');
+      else if (spec.role === 'presenter' || spec.activity === 'present') ch.sm = makeWorkerBehavior(this, ch, 'Present');
+      else if (spec.activity === 'talk') ch.sm = makeTalkBehavior(this, ch, null, 'Talk');
+      else if (spec.activity === 'listen') ch.sm = makeTalkBehavior(this, ch, null, 'Listen');
+      else ch.sm = makeWorkerBehavior(this, ch, 'Type');
+      // first placement on the navmesh, synced to the crowd
+      this._placeAgent(ch);
+    }
+    this.layoutReady = true;
+    return {
+      ok: true, statics, nav: this.navResult, characters: this.list.length, npcs: this.list.length - 1,
+      crowdAgents: this.list.length - 1, seats: (cfg.seats || []).length
+    };
+  }
+
+  _createChar(spec, identity, opts) {
+    if (!this.characters) return null;
+    const isPlayer = !!opts.isPlayer;
+    const radius = isPlayer ? PHYS.player.radius : NPC_RADIUS;
+    const height = spec.height || 1.78;
+    // Pick a starting navmesh point near the requested place for NPCs; the
+    // player starts exactly where the room requests.
+    let sx = opts.x ?? spec.x ?? 0, sz = opts.z ?? spec.z ?? 2.75;
+    const home = this.nav.nearestPoint(spec.x ?? sx, spec.z ?? sz);
+    const homeP = home.success ? home.point : { x: sx, z: sz };
+    if (!isPlayer) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const cand = this.nav.randomNear(homeP.x, homeP.z, 3.1);
+        if (!cand.success) continue;
+        const p = cand.randomPoint;
+        const dHome = Math.hypot(p.x - homeP.x, p.z - homeP.z);
+        if (dHome < 1.1 || dHome > 4.4) continue;
+        if (!this._freeSpot(p.x, p.z, radius, opts.occ)) continue;
+        sx = p.x; sz = p.z; break;
+      }
+      if (!this._freeSpot(sx, sz, radius, opts.occ)) { sx = homeP.x; sz = homeP.z; }
+      if (opts.occ) {
+        const dx = sx - homeP.x, dz = sz - homeP.z; const d = Math.hypot(dx, dz);
+        if (d < 1.0) {
+          const cand = this.nav.randomNear(homeP.x, homeP.z, 3.1);
+          if (cand.success) { sx = cand.randomPoint.x; sz = cand.randomPoint.z; }
+        }
+        opts.occ.push({ x: sx, z: sz, r: radius + 0.12 });
+      }
+    }
+    const char = this.characters.createCharacter(spec, identity, { shadow: opts.shadow, isPlayer });
+    const id = this.nextId++;
+    char.id = id; char.isPlayer = isPlayer; char.identity = identity;
+    char.radius = radius; char.height = height;
+    char.x = sx; char.z = sz;
+    char.yaw = (spec.ry || 0) + Math.PI;
+    char.wantYaw = char.yaw;
+    char.seat = spec.seat ? { x: spec.seat.x, z: spec.seat.z, ry: (spec.seat.ry || 0) } : null;
+    char.partner = null;
+    char.home = { x: homeP.x, z: homeP.z, ry: (spec.ry || 0) + Math.PI };
+    char.hold = false;
+    char.speed = 0; char.vy = 0;
+    char.goal = null; char.goalSince = 0;
+    char.recovered = false; char.recoverCount = 0; char.stuckTime = 0;
+    char.lastX = sx; char.lastZ = sz;
+    char.sinceX = sx; char.sinceZ = sz;
+    char.lodDiv = 1; char.lodTick = id;
+    char.grounded = true; char.collisions = 0;
+    char.interaction = null;
+    char.seesPlayer = false;
+    char.anim = new LocomotionController(char);
+    char.anim.play('Idle', 0);
+    char.actor = this.physics.addCharacter(id, { x: sx, z: sz, radius, height });
+    char.group.position.set(sx, 0, sz);
+    char.group.rotation.y = char.yaw;
+    if (this.npcRoot) this.npcRoot.add(char.group);
+    else if (this.scene) this.scene.add(char.group);
+    if (!isPlayer) {
+      char.agent = this.crowd ? this.crowd.addAgent({ x: sx, y: 0, z: sz }, {
+        radius: Math.max(0.3, radius), height: height, maxAcceleration: 5.0, maxSpeed: spec.speed || 1.3,
+        collisionQueryRange: 1.3, pathOptimizationRange: 2.0, separationWeight: 1.0
+      }) : null;
+    }
+    this.list.push(char);
+    this.byId.set(id, char);
+    return char;
+  }
+
+  _freeSpot(x, z, radius, occ) {
+    if (!occ) return true;
+    for (const o of occ) if (Math.hypot(o.x - x, o.z - z) < o.r + radius + 0.08) return false;
+    return true;
+  }
+
+  _placeAgent(ch) {
+    if (!ch.agent) return;
+    ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+  }
+
+  clearLayout() {
+    for (const ch of this.list) {
+      if (ch.mixer) { try { ch.mixer.stopAllAction(); } catch (e) { /* noop */ } }
+      if (ch.anim) ch.anim.dispose();
+      if (this.characters && this.characters.disposeCharacter) this.characters.disposeCharacter(ch);
+      if (ch.group && ch.group.parent) ch.group.parent.remove(ch.group);
+      if (ch.actor) this.physics.removeCharacter(ch.actor);
+      if (ch.agent && this.crowd) { try { this.crowd.removeAgent(ch.agent); } catch (e) { /* noop */ } }
+    }
+    this.list = []; this.byId.clear(); this.player = null;
+    this.crowd = null;
+    this.nav.dispose();
+    this.physics.clearEnvironment();
+    if (this.npcRoot && this.npcRoot.parent) this.npcRoot.parent.remove(this.npcRoot);
+    this.npcRoot = null;
+    this.layoutReady = false;
+    this.accum = 0;
+  }
+
+  /* ---------------- player control ---------------- */
+  setPlayerControl(ctrl) {
+    this.input = ctrl;
+  }
+
+  teleportPlayer(x, z, yaw = 0) {
+    const p = this.player; if (!p) return;
+    const n = this.nav.nearestPoint(x, z);
+    p.x = n.success ? n.point.x : x; p.z = n.success ? n.point.z : z;
+    p.yaw = yaw + Math.PI; p.wantYaw = p.yaw;
+    p.vy = 0; p.speed = 0; p.goal = null;
+    if (p.actor) this.physics.teleportCharacter(p.actor, p.x, 0, p.z);
+    if (p.group) { p.group.position.set(p.x, 0, p.z); p.group.rotation.y = p.yaw; }
+    if (p.anim) p.anim.play('Idle', 0);
+  }
+
+  playerState() {
+    const p = this.player;
+    if (!p) return { x: 0, y: 0, z: 2.75, yaw: 0, speed: 0, grounded: true };
+    return { x: p.x, y: 0, z: p.z, yaw: p.yaw - Math.PI, speed: p.speed, grounded: p.grounded };
+  }
+
+  /* ---------------- behaviour helpers ---------------- */
+  setAnim(ch, name, fade = 0.22) { if (ch.anim) ch.anim.play(name, fade); }
+  hold(ch) { if (!ch.hold) { ch.hold = true; if (ch.agent) ch.agent.resetMoveTarget(); } }
+  faceYaw(ch, yaw, instant = false) {
+    if (instant) { ch.wantYaw = yaw; ch.yaw = yaw; if (ch.group) ch.group.rotation.y = yaw; }
+    else ch.wantYaw = yaw;
+  }
+  teleportChar(ch, x, z, snap = true) {
+    let tx = x, tz = z;
+    if (snap) { const n = this.nav.nearestPoint(x, z); tx = n.success ? n.point.x : x; tz = n.success ? n.point.z : z; }
+    ch.x = tx; ch.z = tz;
+    if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, 0, ch.z);
+    if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
+  }
+  arrived(ch) {
+    if (!ch.goal) return true;
+    return Math.hypot(ch.goal.x - ch.x, ch.goal.z - ch.z) <= (ch.goal.tol || ARRIVE_TOL);
+  }
+  requestGoal(ch, x, z, opts = {}) {
+    if (!ch.agent) return { ok: false };
+    const n = this.nav.nearestPoint(x, z);
+    if (!n.success) return { ok: false };
+    const gx = n.point.x, gz = n.point.z;
+    const ap = ch.agent.position();
+    if (Math.hypot(ap.x - ch.x, ap.z - ch.z) > 0.06) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+    ch.hold = false;
+    const tol = opts.tol ?? ARRIVE_TOL;
+    const speed = opts.speed ?? 1.25;
+    ch.goal = { x: gx, z: gz, tol, speed };
+    ch.goalSince = this.time;
+    // A fresh goal is a fresh attempt: the previous recovery flag and the
+    // no-progress clock must not carry over, or the state machine loops.
+    ch.recovered = false; ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
+    if (ch.agent) { ch.agent.maxSpeed = speed; ch.agent.requestMoveTarget({ x: gx, y: 0, z: gz }); }
+    return { ok: true };
+  }
+
+  /* ---------------- fixed step ---------------- */
+  update(dt) {
+    if (!this.ready || !this.layoutReady) return;
+    this.accum = Math.min(this.accum + dt, 0.2);
+    const h = PHYS.fixedDt;
+    let steps = 0;
+    while (this.accum >= h && steps < PHYS.maxSubSteps) { this.accum -= h; steps++; this._fixedStep(h); }
+    // Animation follows the real frame delta, from the speed the fixed steps produced.
+    for (const ch of this.list) {
+      if (!ch.anim) continue;
+      if (ch.lodDiv > 1 && (this.stepIndex % ch.lodDiv) !== (ch.lodTick % ch.lodDiv)) continue;
+      ch.anim.update(dt);
+    }
+    this._syncVisuals();
+  }
+
+  _fixedStep(h) {
+    this.time += h; this.stepIndex++;
+    const p = this.player;
+    for (const ch of this.list) {
+      if (ch.isPlayer || !ch.sm) continue;
+      // LOD for distant NPCs: their AI runs less often when far from the player.
+      if (ch.lodDiv > 1 && (this.stepIndex % ch.lodDiv) !== (ch.lodTick % ch.lodDiv)) continue;
+      ch.sm.update(h);
+    }
+    if (p) this._movePlayer(h);
+    if (this.crowd) this.crowd.update(h);
+    for (const ch of this.list) if (!ch.isPlayer) this._applyCrowdMovement(ch, h);
+    this.physics.step();
+    this.fixedSteps++;
+    for (const ch of this.list) if (!ch.isPlayer) this._postStep(ch, h);
+    this._updatePerception();
+    this._updateInteractions();
+  }
+
+  _movePlayer(h) {
+    const p = this.player;
+    const inp = this.input;
+    let tvx = 0, tvz = 0;
+    if (inp.canMove && !p.hold) {
+      const fwdX = -Math.sin(inp.yaw), fwdZ = -Math.cos(inp.yaw);
+      const rightX = Math.cos(inp.yaw), rightZ = -Math.sin(inp.yaw);
+      let mx = fwdX * inp.f + rightX * inp.s; let mz = fwdZ * inp.f + rightZ * inp.s;
+      const ml = Math.hypot(mx, mz);
+      if (ml > 1) { mx /= ml; mz /= ml; }
+      const speed = inp.sprint ? PHYS.player.runSpeed : PHYS.player.walkSpeed;
+      const mag = Math.min(1, Math.hypot(inp.f, inp.s));
+      tvx = mx * speed * mag; tvz = mz * speed * mag;
+    }
+    const accel = 1 - Math.exp(-(inp.canMove ? PHYS.player.accel : PHYS.player.decel) * h);
+    p.vx = (p.vx || 0) + (tvx - (p.vx || 0)) * accel;
+    p.vz = (p.vz || 0) + (tvz - (p.vz || 0)) * accel;
+    if (Math.abs(p.vx) < 0.01) p.vx = 0;
+    if (Math.abs(p.vz) < 0.01) p.vz = 0;
+    const prevX = p.x, prevZ = p.z;
+    const res = this.physics.moveCharacter(p.actor, p.vx * h, -0.06, p.vz * h);
+    p.x = res.x; p.z = res.z; p.grounded = res.grounded; p.collisions = res.collisions;
+    if (p.x === prevX && p.vx !== 0) p.vx *= 0.4;
+    if (p.z === prevZ && p.vz !== 0) p.vz *= 0.4;
+    const mx = res.x - prevX, mz = res.z - prevZ;
+    p.speed = Math.hypot(mx, mz) / h;
+    if (p.speed > 0.12) p.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
+    const diff = angleTo(p.yaw, p.wantYaw);
+    p.yaw += diff * Math.min(1, h * 9.5);
+    if (p.anim) {
+      const sp = p.speed;
+      const want = sp > 2.2 ? 'Run' : sp > 0.14 ? 'Walk' : 'Idle';
+      p.anim.play(want, 0.2);
+      p.anim.setSpeed(sp);
+    }
+  }
+
+  _applyCrowdMovement(ch, h) {
+    if (!ch.agent || ch.hold || !ch.goal) {
+      if (ch.hold) {
+        const res = this.physics.moveCharacter(ch.actor, 0, -0.06, 0);
+        ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
+        ch.speed = 0;
+        if (ch.anim && ch.anim.current && ch.anim.current !== 'Sit' && ch.anim.current !== 'StandUp') ch.anim.setSpeed(0);
+      }
+      return;
+    }
+    const ap = ch.agent.position();
+    let dx = ap.x - ch.x, dz = ap.z - ch.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.6) { this.teleportChar(ch, ap.x, ap.z); return; }
+    if (d > ch.goal.speed * h * 1.6 + 0.02) { dx = (dx / d) * (ch.goal.speed * h * 1.6 + 0.02); dz = (dz / d) * (ch.goal.speed * h * 1.6 + 0.02); }
+    const prevX = ch.x, prevZ = ch.z;
+    const res = this.physics.moveCharacter(ch.actor, dx, -0.06, dz);
+    ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
+    const mx = res.x - prevX, mz = res.z - prevZ;
+    ch.speed = Math.hypot(mx, mz) / h;
+    if (ch.speed > 0.05) ch.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
+    const diff = angleTo(ch.yaw, ch.wantYaw);
+    ch.yaw += diff * Math.min(1, h * 6.5);
+    // Keep the crowd agent on the body that was actually resolved by physics.
+    if (Math.hypot(res.x - ap.x, res.z - ap.z) > 0.18) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+    if (ch.anim) {
+      const want = ch.speed > 2.2 ? 'Run' : ch.speed > 0.14 ? 'Walk' : 'Idle';
+      ch.anim.play(want, 0.2);
+      ch.anim.setSpeed(ch.speed);
+    }
+  }
+
+  _postStep(ch, h) {
+    // Stuck detection: a character with a goal that makes no progress stops,
+    // verifies, and is re-planned onto a reachable point; a second failure
+    // recovers it to the last valid NavMesh point.
+    if (!ch.goal || ch.hold) {
+      ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
+      return;
+    }
+    const d = Math.hypot(ch.x - ch.lastX, ch.z - ch.lastZ);
+    if (d > 0.012) { ch.lastX = ch.x; ch.lastZ = ch.z; ch.stuckTime = 0; ch.recoverCount = Math.max(0, (ch.recoverCount || 0) - 0); ch.recovered = false; return; }
+    ch.stuckTime += h;
+    if (ch.stuckTime < 1.6) return;
+    ch.recoverCount = (ch.recoverCount || 0) + 1;
+    const teleported = ch.recoverCount > 2;
+    this.recoveries.push({ id: ch.id, role: ch.role, time: +this.time.toFixed(2), count: ch.recoverCount, teleported });
+    if (this.recoveries.length > 60) this.recoveries.shift();
+    if (teleported) {
+      const n = this.nav.nearestPoint(ch.x, ch.z);
+      const tx = n.success ? n.point.x : ch.home.x;
+      const tz = n.success ? n.point.z : ch.home.z;
+      this.teleportChar(ch, tx, tz);
+      if (ch.agent) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+      ch.recoverCount = 0;
+    } else {
+      const alt = this.nav.randomNear(ch.goal.x, ch.goal.z, 1.2);
+      if (alt.success && Math.hypot(alt.randomPoint.x - ch.x, alt.randomPoint.z - ch.z) > 0.35 && ch.agent) {
+        ch.goal.x = alt.randomPoint.x; ch.goal.z = alt.randomPoint.z;
+        ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+      }
+    }
+    ch.recovered = true;
+    ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
+  }
+
+  _updatePerception() {
+    const p = this.player; if (!p) return;
+    for (const ch of this.list) {
+      if (ch.isPlayer) continue;
+      const dx = p.x - ch.x, dz = p.z - ch.z;
+      const d = Math.hypot(dx, dz);
+      const fx = -Math.sin(ch.yaw - Math.PI), fz = -Math.cos(ch.yaw - Math.PI);
+      const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 0;
+      ch.seesPlayer = d < 2.6 && dot > 0.25;
+      ch.playerDistance = d;
+      // LOD: AI runs at 1/3 rate for characters far from the player.
+      ch.lodDiv = d > 15 ? 3 : d > 8 ? 2 : 1;
+    }
+  }
+
+  _updateInteractions() {
+    let active = 0;
+    for (const ch of this.list) {
+      const it = ch.interaction; if (!it) continue;
+      active++;
+      if (it.kind === 'workstation' || it.kind === 'stage') {
+        const d = Math.hypot(ch.x - it.x, ch.z - it.z);
+        if (d > 0.6) this._violation('anchor', ch, d);
+      } else if (it.kind === 'conversation' && it.partner) {
+        const b = this.byId.get(it.partner); if (!b) continue;
+        const d = Math.hypot(ch.x - b.x, ch.z - b.z);
+        if (d > 2.2 || d < 0.5) this._violation('conversation', ch, d);
+      } else if (it.kind === 'seat') {
+        const d = Math.hypot(ch.x - it.x, ch.z - it.z);
+        if (d > 0.3) this._violation('seat', ch, d);
+      }
+    }
+    this.activeInteractions = active;
+  }
+
+  _violation(kind, ch, d) {
+    this.violations.push({ kind, id: ch.id, role: ch.role, d: +d.toFixed(2), t: +this.time.toFixed(2) });
+    if (this.violations.length > 60) this.violations.shift();
+  }
+
+  _syncVisuals() {
+    for (const ch of this.list) {
+      if (!ch.group) continue;
+      ch.group.position.set(ch.x, 0, ch.z);
+      if (ch.group.rotation.y === ch.yaw && ch.group.position.x === ch.x) continue;
+    }
+  }
+
+  /* ---------------- simulation for tests & still mode ---------------- */
+  settle(seconds = 4) {
+    if (!this.ready || !this.layoutReady) return null;
+    const steps = Math.min(2400, Math.round(seconds / PHYS.fixedDt));
+    for (let i = 0; i < steps; i++) this._fixedStep(PHYS.fixedDt);
+    this.settleRuns++;
+    // finish the animation in the pose the behaviour chose
+    for (const ch of this.list) {
+      if (!ch.anim) continue;
+      if (ch.anim.current === 'Walk' || ch.anim.current === 'Idle' || ch.anim.current === 'Type' || ch.anim.current === 'Talk' || ch.anim.current === 'Listen' || ch.anim.current === 'Present') ch.anim.play(ch.anim.current, 0);
+    }
+    this._syncVisuals();
+    return this.snapshot();
+  }
+
+  simulate(seconds = 5, opts = {}) {
+    if (!this.ready || !this.layoutReady) return null;
+    const h = PHYS.fixedDt;
+    const steps = Math.round(seconds / h);
+    const saveInput = Object.assign({}, this.input);
+    if (opts.input) this.input = Object.assign({}, this.input, opts.input);
+    const stats = {
+      steps: 0, minNpcDistance: Infinity, minPlayerDistance: Infinity,
+      penetrations: 0, obstacleHits: 0, maxPenetration: 0, recoveries: 0,
+      outOfBounds: 0, ungrounded: 0, nan: 0, velJitter: 0,
+      perChar: {}
+    };
+    const prevPos = new Map();
+    const prevVel = new Map();
+    for (const ch of this.list) {
+      stats.perChar[ch.id] = { role: ch.role, state: ch.sm ? ch.sm.currentName : 'player', traveled: 0, recoveries: 0, minNpcDist: Infinity, penetrations: 0 };
+      prevPos.set(ch.id, { x: ch.x, z: ch.z });
+    }
+    for (let i = 0; i < steps; i++) {
+      this._fixedStep(h);
+      stats.steps++;
+      for (const ch of this.list) {
+        if (!isFinite(ch.x) || !isFinite(ch.z)) stats.nan++;
+        if (ch.x < PHYS.bounds.minX - 0.05 || ch.x > PHYS.bounds.maxX + 0.05 || ch.z < PHYS.bounds.minZ - 0.05 || ch.z > PHYS.bounds.maxZ + 0.05) stats.outOfBounds++;
+        if (!ch.grounded && !ch.isPlayer) stats.ungrounded++;
+        const pp = prevPos.get(ch.id);
+        const tr = Math.hypot(ch.x - pp.x, ch.z - pp.z);
+        stats.perChar[ch.id].traveled += tr;
+      }
+      for (let a = 0; a < this.list.length; a++) {
+        const A = this.list[a];
+        for (let b = a + 1; b < this.list.length; b++) {
+          const B = this.list[b];
+          const d = Math.hypot(A.x - B.x, A.z - B.z);
+          const min = A.radius + B.radius;
+          const pen = min - d;
+          if (A.isPlayer || B.isPlayer) {
+            if (d < stats.minPlayerDistance) stats.minPlayerDistance = d;
+          } else if (d < stats.minNpcDistance) stats.minNpcDistance = d;
+          if (pen > 0.03) {
+            stats.penetrations++;
+            if (pen > stats.maxPenetration) stats.maxPenetration = pen;
+            stats.perChar[A.id].penetrations++;
+            stats.perChar[B.id].penetrations++;
+            if (A.isPlayer || B.isPlayer) stats.playerPenetrations = (stats.playerPenetrations || 0) + 1;
+          }
+        }
+      }
+      for (const ch of this.list) prevPos.set(ch.id, { x: ch.x, z: ch.z });
+    }
+    this.input = saveInput;
+    const snapshot = this.snapshot();
+    stats.recoveries = this.recoveries.length;
+    stats.violations = this.violations.length;
+    stats.states = snapshot.chars.map(c => c.state);
+    stats.characters = snapshot.chars;
+    stats.nav = snapshot.nav;
+    return Object.assign(snapshot, { simulation: stats });
+  }
+
+  /* ---------------- state for the debug overlay & tests ---------------- */
+  /* Test hook: put every NPC a few metres from its place and restart its
+     behaviour, so the walk back can be measured instead of assumed. */
+  restage() {
+    if (!this.ready || !this.layoutReady) return null;
+    for (const ch of this.list) {
+      if (ch.isPlayer || !ch.agent) continue;
+      const cand = this.nav.randomNear(ch.home.x, ch.home.z, 4.2);
+      if (!cand.success) continue;
+      this.teleportChar(ch, cand.randomPoint.x, cand.randomPoint.z, false);
+      this._placeAgent(ch);
+      ch.recoverCount = 0; ch.recovered = false; ch.stuckTime = 0;
+      if (ch.sm) {
+        const cur = ch.sm.currentName || 'patrol';
+        // Restart the behaviour from the state that makes it walk back to its place.
+        const back = (cur === 'converse' || cur === 'replan') ? (ch.seat ? 'toSeat' : (ch.partner ? 'approach' : 'commute'))
+          : (cur === 'atStation' || cur === 'seated' || cur === 'sitDown' || cur === 'standUp' || cur === 'stepAside' || cur === 'pause') ? (ch.seat ? 'toSeat' : (ch.spec.activity === 'walk' ? 'patrol' : 'commute')) : cur;
+        ch.sm.go(back, true);
+      }
+    }
+    this.recoveries = [];
+    return this.snapshot();
+  }
+
+  snapshot() {
+    const chars = [];
+    for (const ch of this.list) {
+      const corners = ch.agent ? ch.agent.corners() : null;
+      chars.push({
+        id: ch.id, role: ch.role, isPlayer: !!ch.isPlayer, state: ch.sm ? ch.sm.currentName : 'player',
+        anim: ch.anim ? ch.anim.current : null, x: +ch.x.toFixed(2), z: +ch.z.toFixed(2),
+        yaw: +((ch.yaw - Math.PI)).toFixed(2), speed: +ch.speed.toFixed(2),
+        grounded: !!ch.grounded, collisions: ch.collisions,
+        goal: ch.goal ? { x: +ch.goal.x.toFixed(2), z: +ch.goal.z.toFixed(2) } : null,
+        corners: corners ? corners.map(p => ({ x: +p.x.toFixed(2), z: +p.z.toFixed(2) })) : null,
+        interaction: ch.interaction ? ch.interaction.kind : null,
+        recoveries: ch.recoverCount || 0, seesPlayer: !!ch.seesPlayer
+      });
+    }
+    return {
+      time: +this.time.toFixed(2), fixedSteps: this.fixedSteps, ready: this.ready,
+      nav: {
+        cached: this.nav.cached, buildMs: this.nav.cached ? 0 : +(this.nav.buildMs || 0).toFixed(1),
+        rects: this.nav.rects ? this.nav.rects.length : 0,
+        navRects: this.nav.navRects ? this.nav.navRects.length : 0,
+        bytes: this.nav.navMeshBytes, stats: this.nav.stats,
+        walkableRects: this.nav.rects || [], meshRects: this.nav.navRects || [], result: this.navResult
+      },
+      characters: this.list.length, npcs: this.list.length - 1,
+      recoveries: this.recoveries.slice(), violations: this.violations.slice(),
+      colliders: (this.physics.statics || []).map(s => ({ x: +s.x.toFixed(2), z: +s.z.toFixed(2), hw: +s.hw.toFixed(2), hd: +s.hd.toFixed(2), ry: s.ry, tag: s.tag })),
+      chars
+    };
+  }
+
+  applyProfile(profile) {
+    this.profile = profile;
+    if (!profile) return;
+    // Shadow casting follows the profile for the characters that are alive.
+    let cast = 0;
+    for (const ch of this.list) {
+      if (ch.isPlayer) continue;
+      const on = cast < profile.cast.shadowCastLimit; cast++;
+      if (ch.group) ch.group.traverse(o => { if (o.isMesh) o.castShadow = on; });
+    }
+  }
+
+  dispose() {
+    this.clearLayout();
+    this.nav.dispose();
+    this.physics.dispose();
+    this.ready = false;
+  }
+}

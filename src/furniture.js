@@ -480,6 +480,8 @@ export function createFurnitureKit(mats, screenManager) {
 
   K.armchair = function (parent, o = {}) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0, w = o.w || 0.86;
+    // A chair is a seat: register where a sitter sits and which way it faces.
+    if (typeof o.seat === 'function') o.seat(x, z, ry);
     const fab = K.matOf(o.fabric || 'fabricCream'); const wood = K.matOf(o.wood || 'walnut'); const legMat = K.matOf(o.legs || 'brass');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     // frame sides
@@ -543,6 +545,7 @@ export function createFurnitureKit(mats, screenManager) {
       K.add(g, K.taperedLeg(0.17, 0.026, 0.018, wood), width / 2 - 0.26, 0.085, depth / 2 + 0.78);
     }
     if (o.ctx && o.ctx.col && o.col !== false) o.ctx.col(x, z, width / 2 + 0.02, depth / 2 + (o.chaise ? 0.45 : 0.02) + 0.04, ry);
+    if (typeof o.seat === 'function') o.seat(x + 0.62, z, ry);
     return g;
   };
 

@@ -1,0 +1,96 @@
+import * as THREE from 'three';
+
+/* =========================================================
+   AIGAMERIA CHARACTER ENGINE — locomotion / animation controller
+
+   One AnimationMixer per character, playing the skeleton's own
+   keyframed clips through AnimationAction cross-fades. Walk and Run
+   advance at the speed the body is actually moving, so the stride and
+   the ground speed agree (no foot skating); turns are turned at a
+   limited rate by the body's facing, never by snapping the clip.
+   ========================================================= */
+
+const WALK_CLIP_SPEED = 2.08;   // m/s the authored Walk cadence covers
+const RUN_CLIP_SPEED = 3.45;    // m/s the authored Run cadence covers
+
+export class LocomotionController {
+  constructor(char) {
+    this.char = char;
+    this.current = null;
+    this.oneShot = false;
+    this.speed = 0;
+    this.turnInPlace = 0;
+  }
+
+  clip(name) {
+    const actions = this.char.actions;
+    return actions[name] || actions.Idle || null;
+  }
+
+  play(name, fade = 0.25) {
+    if (this.current === name) return;
+    const next = this.clip(name);
+    if (!next) return;
+    const prev = this.current ? this.clip(this.current) : null;
+    const oneShot = (name === 'Sit' || name === 'StandUp');
+    next.reset();
+    next.enabled = true;
+    next.setEffectiveWeight(1);
+    if (oneShot) {
+      next.setLoop(THREE.LoopOnce, 1);
+      next.clampWhenFinished = true;
+      next.setEffectiveTimeScale(1);
+      next.fadeIn(fade).play();
+    } else {
+      next.setLoop(THREE.LoopRepeat, Infinity);
+      next.clampWhenFinished = false;
+      next.fadeIn(fade).play();
+      if (name === 'Idle') next.setEffectiveTimeScale(1);
+    }
+    if (prev && prev !== next) prev.fadeOut(fade);
+    this.current = name;
+    this.oneShot = oneShot;
+    if (name === 'Walk' || name === 'Run') this.setSpeed(this.speed);
+  }
+
+  /* The clip advances at the speed the character is actually moving. */
+  setSpeed(speed) {
+    this.speed = speed;
+    const act = this.current ? this.clip(this.current) : null;
+    if (!act) return;
+    if (this.current === 'Walk') {
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / WALK_CLIP_SPEED, 0.5, 1.35));
+    } else if (this.current === 'Run') {
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / RUN_CLIP_SPEED, 0.65, 1.45));
+    } else if (this.current === 'Idle' || this.current === 'Type' ||
+               this.current === 'Talk' || this.current === 'Listen' || this.current === 'Present') {
+      act.setEffectiveTimeScale(1);
+    }
+  }
+
+  /* True while a one-shot clip (Sit / StandUp) is still playing. */
+  busy() {
+    if (!this.oneShot || !this.current) return false;
+    const act = this.clip(this.current);
+    if (!act) return false;
+    return act.isRunning() && act.time < (act.getClip().duration - 0.001);
+  }
+
+  finishedOneShot() {
+    return this.oneShot && !this.busy();
+  }
+
+  update(dt) {
+    const act = this.current ? this.clip(this.current) : null;
+    if (act && (this.current === 'Walk' || this.current === 'Run')) {
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(
+        this.speed / (this.current === 'Run' ? RUN_CLIP_SPEED : WALK_CLIP_SPEED),
+        this.current === 'Run' ? 0.65 : 0.5, this.current === 'Run' ? 1.45 : 1.35));
+    }
+    if (this.char.mixer) this.char.mixer.update(dt);
+  }
+
+  dispose() {
+    if (this.char.mixer) { try { this.char.mixer.stopAllAction(); } catch (e) { /* noop */ } }
+  }
+}

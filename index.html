@@ -14,7 +14,11 @@
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/",
+        "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs",
+        "@recast-navigation/core": "https://cdn.jsdelivr.net/npm/@recast-navigation/core@0.44.0/dist/index.mjs",
+        "@recast-navigation/generators": "https://cdn.jsdelivr.net/npm/@recast-navigation/generators@0.44.0/dist/index.mjs",
+        "@recast-navigation/wasm": "https://cdn.jsdelivr.net/npm/@recast-navigation/wasm@0.44.0/dist/recast-navigation.wasm-compat.js"
       }
     }
   </script>
@@ -34,6 +38,10 @@
         </div>
         <nav class="identity-nav" id="identityNav" aria-label="Business identity"></nav>
         <div class="top-actions">
+          <button class="icon-btn" id="debugBtn" type="button" aria-label="Toggle collision and navigation debug" title="Collision & navigation debug">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 4v16M16 4v16"/><circle cx="12" cy="12" r="2.2"/></svg>
+            <span>Debug</span>
+          </button>
           <button class="quality-chip" id="qualityBtn" type="button" aria-label="Rendering quality" title="Rendering quality">
             <span class="quality-dot" aria-hidden="true"></span>
             <span class="quality-text" id="qualityLabel">Medium</span>
@@ -102,6 +110,9 @@
 
       <div class="look-tip" id="lookTip">Drag the right side to look around</div>
       <div class="crosshair" id="crosshair" aria-hidden="true"></div>
+
+      <canvas class="debug-overlay is-hidden" id="debugOverlay" aria-hidden="true"></canvas>
+      <aside class="debug-stats is-hidden" id="debugStats" aria-live="off"></aside>
     </div>
 
     <!-- Transformation veil -->

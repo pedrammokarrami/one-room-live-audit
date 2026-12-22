@@ -15,7 +15,7 @@ function rugColors(identity) {
 }
 
 function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
-  const colliders = [], screens = [], lights = [], characterSpecs = [];
+  const colliders = [], screens = [], lights = [], characterSpecs = [], seats = [];
   /* Accent lights are authored per department, but in the `All` overview five to
      ten pods share one floor: unchained, they summed into a white blow-out. They
      are now scoped like the practical fixtures they represent — a local wash per
@@ -26,8 +26,11 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
     identity, dept, mode, mats, K, screenManager,
     accent: dept.accent || identity.accent,
     style: dept.style || 'dark',
-    colliders, screens, lights, characterSpecs,
+    colliders, screens, lights, characterSpecs, seats,
     ctx: { col(x, z, hw, hd, ry = 0) { colliders.push({ x, z, hw, hd, ry: ry || 0 }); } },
+    /* A chair registers its seat so a sitter can find it (position and the
+       direction the sitter faces, which is the chair's own facing). */
+    seat(x, z, ry = 0) { seats.push({ x, z, ry: ry || 0 }); },
     spec(overrides = {}) {
       return Object.assign({ kind: dept.screenKind, title: dept.screenTitle, subtitle: dept.screenSub, accent: (overrides.accent || dept.accent || identity.accent), style: dept.style || 'dark', dept: dept.name }, overrides);
     },
@@ -39,7 +42,7 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
       return Object.assign({ title: dept.heroTitle, kicker: dept.name, description: dept.heroDesc, metrics: dept.metrics, onUse: () => 'The interface responds. Systems nominal.' }, overrides);
     },
     opt(extra = {}) {
-      return Object.assign({ screens, ctx: ctx.ctx, lights, accent: ctx.accent, style: ctx.style, deptName: dept.name, seed: 1 }, extra);
+      return Object.assign({ screens, ctx: ctx.ctx, lights, seat: ctx.seat, accent: ctx.accent, style: ctx.style, deptName: dept.name, seed: 1 }, extra);
     },
     light(root, color, intensity, distance, x, y, z) {
       const pl = new THREE.PointLight(color, intensity * ACCENT_GAIN, Math.min(distance, ACCENT_REACH), 2);
@@ -689,13 +692,14 @@ function getAnchors(n) {
 function buildAll({ identity, mats, K, screenManager }) {
   const depts = identity.depts; const anchors = getAnchors(depts.length);
   const root = new THREE.Group(); root.name = 'AllDepartments';
-  const colliders = [], screens = [], lights = [], podChars = [];
+  const colliders = [], screens = [], lights = [], podChars = [], seats = [];
   depts.forEach((dept, i) => {
     const a = anchors[i]; if (!a) return;
     const sub = makeCtx({ identity, dept, mode: 'pod', mats, K, screenManager });
     const pg = new THREE.Group(); pg.position.set(a.x, 0, a.z); pg.name = 'Pod_' + dept.id; root.add(pg);
     BUILDERS[dept.builder].pod(sub, pg);
     sub.colliders.forEach(c => colliders.push({ x: c.x + a.x, z: c.z + a.z, hw: c.hw, hd: c.hd, ry: c.ry }));
+    sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry }));
     screens.push(...sub.screens); lights.push(...sub.lights);
     sub.characterSpecs.forEach(cs => podChars.push(Object.assign({}, cs, { x: cs.x + a.x, z: cs.z + a.z, seed: i * 10 + cs.seed })));
   });
@@ -707,8 +711,15 @@ function buildAll({ identity, mats, K, screenManager }) {
   characters.push({ role: 'walker', x: -11.9, z: 7.5, ry: 0, activity: 'walk', path: [{ x: -11.9, z: 7.5 }, { x: -11.9, z: -7.8 }], speed: 1.12, suit: 1 + (ORDER.indexOf(depts[0].builder) % 3), height: 1.8, seed: 201 });
   characters.push({ role: 'talker', x: talkX, z: plazaZ, ry: face(talkX, plazaZ, talkX + 1.15, plazaZ), activity: 'talk', suit: 2, height: 1.77, seed: 202 });
   characters.push({ role: 'listener', x: talkX + 1.15, z: plazaZ, ry: face(talkX + 1.15, plazaZ, talkX, plazaZ), activity: 'listen', suit: 3, height: 1.83, seed: 203 });
+  // Two people are seated in the overview, facing along the chair: they walk
+  // up, sit, wait, stand and come back, instead of standing forever. They are
+  // placed ahead of the pod workers so the LOW profile keeps a sitter.
+  const aisleSeats = seats.filter(s => Math.abs(s.z - aisleZ) < 5.4).sort((a, b) => Math.abs(a.x) - Math.abs(b.x));
+  aisleSeats.slice(0, 2).forEach((s, i) => {
+    characters.push({ role: 'sitter', x: s.x, z: s.z, ry: s.ry, activity: 'sit', seat: s, suit: 3 + i, height: i ? 1.74 : 1.81, seed: 301 + i });
+  });
   characters.push(...podChars);
-  return { root, colliders, screens, lights, characters, mode: 'all', spawn: { x: 0, z: 2.75 }, anchorCount: depts.length };
+  return { root, colliders, screens, lights, characters, seats, mode: 'all', spawn: { x: 0, z: 2.75 }, anchorCount: depts.length };
 }
 
 function buildFocus({ identity, dept, mats, K, screenManager }) {
@@ -719,7 +730,7 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   // The founder office is laid out off-centre (desk left, lounge right); a slight
   // orbit offset keeps the desk and the executive wall inside the spawn framing.
   const view = dept.builder === 'ceo' ? { yaw: 0.32, pitch: 0.36, dist: 7.4 } : null;
-  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
+  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, seats: ctx.seats, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
 }
 
 export function buildLayout({ identityId, deptId = 'all', mats, K, screenManager }) {

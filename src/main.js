@@ -8,6 +8,8 @@ import { ScreenManager } from './screens.js';
 import { createFurnitureKit } from './furniture.js';
 import { buildLayout } from './departments.js';
 import { CharacterSystem } from './characters.js';
+import { CharacterRuntime } from './character/runtime.js';
+import { PHYS } from './character/physics.js';
 import { UI } from './ui.js';
 import { IDENTITIES, getIdentity, getDept, ORDER } from './data.js';
 import { setTextureAnisotropy, setTextureRenderer, setTextureQualityScale, setTextureRoughnessMaps, textureRegistryBytes } from './textures.js';
@@ -25,7 +27,7 @@ const easeInCubic = (t) => t * t * t;
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
 function baseFov() { return state.deptId === 'all' ? 42 : 50; }
 
-const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0, timing: {} };
+const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0, timing: {}, debugOverlay: false, engine: null };
 window.addEventListener('error', (ev) => { dbg.errors.push(String(ev.message || ev.error || 'error')); });
 window.addEventListener('unhandledrejection', (ev) => { dbg.errors.push(String(ev.reason || 'rejection')); });
 /* Named load marks so boot cost is measurable instead of guessed. */
@@ -33,7 +35,7 @@ const T0 = (typeof performance !== 'undefined' ? performance.now() : 0);
 function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - T0); }
 
 let renderer, scene, camera, realism, caps, profileInfo;
-let mats, K, arch, screenManager, characters;
+let mats, K, arch, screenManager, characters, runtime;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
 let loopStarted = false;
@@ -65,7 +67,8 @@ const ui = new UI({
     setQuality(order[(i + 1) % order.length]);
   },
   onHelpOpen: () => { state.helpOpen = true; },
-  onHelpClose: () => { state.helpOpen = false; }
+  onHelpClose: () => { state.helpOpen = false; },
+  onDebug: () => { toggleDebug(); }
 });
 ui.setupIdentityNav(IDENTITIES);
 ui.setIdentity(getIdentity('startup'), 'all');
@@ -140,12 +143,19 @@ async function init() {
   await nextFrame();
   mark('characters');
 
+  runtime = new CharacterRuntime({ scene, characters, profile });
+  try {
+    await runtime.init();
+  } catch (err) {
+    console.warn('[ONE ROOM] Character engine unavailable.', err);
+    dbg.errors.push('engine: ' + String(err && err.message ? err.message : err));
+  }
+  mark('engine');
+  ui.setLoading(0.9, 'Building the navigation mesh');
+  await nextFrame();
+
   const identity = getIdentity('startup');
   applyIdentityVisuals(identity);
-  if (characters.available) {
-    characters.spawnMain(identity);
-    player.group = characters.main.group;
-  }
   ui.setLoading(0.92, 'Furnishing ten worlds');
   await nextFrame();
 
@@ -188,7 +198,12 @@ function enterStillMode() {
   const idEl = document.getElementById('veil'); if (idEl) idEl.style.display = 'none';
   instantSwitch(identity.id, dept);
   cam.mode = 'boot';
-  if (characters && characters.main && characters.main.group) characters.main.group.visible = q.get('character') === '1';
+  if (runtime && runtime.ready) {
+    // Settle the room: everyone walks to their place, the sitter sits, before
+    // the frame is taken.
+    runtime.settle(parseFloat(q.get('settle') || '6'));
+  }
+  if (runtime && runtime.player && runtime.player.group) runtime.player.group.visible = q.get('character') === '1';
   camera.position.set(px, py, pz);
   camera.fov = parseFloat(q.get('fov') || '60');
   camera.updateProjectionMatrix();
@@ -252,7 +267,7 @@ function applyIdentityVisuals(identity) {
     // palette and its own window wall instead of a shared stock environment.
     if (realism) realism.buildInteriorProbe(identity.lighting, identity.arch, { windowGain: identity.arch === 'techlab' ? 1.15 : 1 });
   }
-  if (characters && characters.available && characters.main) characters.setMainIdentity(identity);
+  if (characters && characters.available && runtime && runtime.player) characters.setIdentityPalette(runtime.player, identity);
 }
 
 function collectInteractions(root) {
@@ -269,12 +284,20 @@ function collectInteractions(root) {
 function createLayout(identity, deptId) {
   const built = buildLayout({ identityId: identity.id, deptId, mats, K, screenManager });
   const furnRoot = built.root; furnRoot.name = 'LayoutFurniture';
-  const npcRoot = new THREE.Group(); npcRoot.name = 'LayoutPeople';
-  scene.add(furnRoot); scene.add(npcRoot);
+  scene.add(furnRoot);
   const castLimit = realism.profile.cast.shadowCastLimit;
   const maxNpc = realism.profile.cast.maxNpc;
-  if (characters && characters.available) characters.spawnNPCs(npcRoot, built.characters, identity, { castLimit, maxNpc });
   screenManager.setActive(built.screens);
+  let engineStats = null;
+  if (runtime && runtime.ready) {
+    engineStats = runtime.setLayout({
+      identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id,
+      identity, colliders: built.colliders, seats: built.seats || [], characters: built.characters,
+      spawn: built.spawn, parent: scene, maxNpc, castLimit
+    });
+    if (engineStats && engineStats.nav && !engineStats.nav.success) dbg.warnings.push('navmesh build failed: ' + engineStats.nav.error);
+  }
+  const npcRoot = runtime && runtime.npcRoot ? runtime.npcRoot : new THREE.Group();
   furnRoot.updateMatrixWorld(true);
   // Contact occlusion is measured from the un-merged meshes: per-piece bounds are
   // still available here, and it costs one instanced draw call afterwards.
@@ -285,8 +308,8 @@ function createLayout(identity, deptId) {
   const interactions = collectInteractions(furnRoot);
   return {
     identity, identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id, mode: built.mode, dept: built.dept || null,
-    furnRoot, npcRoot, colliders: built.colliders, interactions, screens: built.screens, lights: built.lights,
-    spawn: built.spawn, view: built.view || null, characters: built.characters
+    furnRoot, npcRoot, colliders: built.colliders, seats: built.seats || [], interactions, screens: built.screens, lights: built.lights,
+    spawn: built.spawn, view: built.view || null, characters: built.characters, engine: engineStats
   };
 }
 
@@ -336,6 +359,7 @@ function mergeLayoutGeometry(root) {
 function removeActiveLayout() {
   if (activeLayout) {
     if (realism) { realism.clearLayoutContactShadows(); realism.disposeNpcContactShadows(); }
+    if (runtime) runtime.clearLayout();
     if (activeLayout.furnRoot) {
       // Merged batches and per-layout pieces go; cached kit geometries stay.
       const geos = new Set();
@@ -345,9 +369,8 @@ function removeActiveLayout() {
     }
     if (activeLayout.npcRoot && activeLayout.npcRoot.parent) activeLayout.npcRoot.parent.remove(activeLayout.npcRoot);
     activeLayout = null;
-  }
+  } else if (runtime) runtime.clearLayout();
   activeInteractions = []; promptTarget = null; promptId = null; hidePrompt();
-  if (characters) characters.clearNPCs();
 }
 
 function activateInitialLayout(identity, deptId) {
@@ -359,7 +382,10 @@ function activateInitialLayout(identity, deptId) {
 
 function teleportPlayer(x, z, ry = 0) {
   player.x = x; player.z = z; player.yaw = ry; player.vx = 0; player.vz = 0;
-  if (player.group) { player.group.position.set(x, 0, z); player.group.rotation.y = ry + Math.PI; }
+  if (runtime && runtime.player) {
+    runtime.teleportPlayer(x, z, ry);
+    if (runtime.player.anim) runtime.player.anim.play('Idle', 0);
+  }
 }
 function resetOrbit(layout) {
   const v = layout && layout.view;
@@ -431,7 +457,6 @@ function finishIntro() {
   ui.el.hud.classList.remove('is-intro');
   camera.fov = 42; camera.updateProjectionMatrix();
   resetOrbit(activeLayout);
-  if (player.group) player.group.rotation.y = player.yaw + Math.PI;
   camLook.set(player.x, 1.3, player.z);
   dbg.enteredAt = performance.now() / 1000;
 }
@@ -659,31 +684,10 @@ function orbitDesired() {
   return new THREE.Vector3(x, y, z);
 }
 
-function resolveCollisions(px, pz) {
-  const r = player.radius;
-  px = clamp(px, -13.35, 13.35); pz = clamp(pz, -8.35, 8.5);
-  const cols = activeLayout ? activeLayout.colliders : [];
-  for (let iter = 0; iter < 2; iter++) {
-    for (let i = 0; i < cols.length; i++) {
-      const c = cols[i]; const cos = Math.cos(c.ry || 0), sin = Math.sin(c.ry || 0);
-      const dx = px - c.x, dz = pz - c.z;
-      let lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
-      const qx = clamp(lx, -c.hw, c.hw), qz = clamp(lz, -c.hd, c.hd);
-      let ox = lx - qx, oz = lz - qz; const d2 = ox * ox + oz * oz;
-      if (d2 < r * r) {
-        if (d2 > 1e-8) { const d = Math.sqrt(d2); const p = (r - d) / d; ox *= p; oz *= p; }
-        else {
-          const ex = c.hw - Math.abs(lx), ez = c.hd - Math.abs(lz);
-          if (ex < ez) { ox = (lx >= 0 ? 1 : -1) * (ex + r); oz = 0; }
-          else { ox = 0; oz = (lz >= 0 ? 1 : -1) * (ez + r); }
-        }
-        lx += ox; lz += oz;
-        px = c.x + lx * cos + lz * sin; pz = c.z - lx * sin + lz * cos;
-      }
-    }
-    px = clamp(px, -13.35, 13.35); pz = clamp(pz, -8.35, 8.5);
-  }
-  return [px, pz];
+function toggleDebug() {
+  dbg.debugOverlay = !dbg.debugOverlay;
+  ui.setDebug(dbg.debugOverlay);
+  return dbg.debugOverlay;
 }
 
 function readRawInput() {
@@ -698,44 +702,22 @@ function readRawInput() {
   return { f, s, mag: Math.min(1, len) };
 }
 
-function updatePlayer(dt) {
+/* Turns the keyboard / joystick / drag state into the player's desired
+   movement and hands it to the character runtime. The body itself is moved by
+   the same Rapier character controller that moves every NPC. */
+function updatePlayerControl() {
   const raw = readRawInput();
   const movingIntent = raw.mag > 0.18;
   if (state.inspecting) {
     if (movingIntent && cam.mode === 'orbit' && !state.transitioning) { ui.closeInspector(false); state.inspecting = false; }
   }
   const canMove = state.entered && cam.mode === 'orbit' && !state.transitioning && !state.inspecting && !state.introActive && !ui.isHelpOpen() && !state.helpOpen;
-  let tvx = 0, tvz = 0;
-  if (canMove && movingIntent) {
-    const fwdX = -Math.sin(orbit.yaw), fwdZ = -Math.cos(orbit.yaw);
-    const rightX = Math.cos(orbit.yaw), rightZ = -Math.sin(orbit.yaw);
-    let mx = fwdX * raw.f + rightX * raw.s; let mz = fwdZ * raw.f + rightZ * raw.s;
-    const ml = Math.hypot(mx, mz);
-    if (ml > 1) { mx /= ml; mz /= ml; }
-    const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
-    const speed = sprint ? 3.45 : 2.08;
-    tvx = mx * speed * raw.mag; tvz = mz * speed * raw.mag;
-  }
-  const accel = 1 - Math.exp(-(canMove ? 11 : 16) * dt);
-  player.vx += (tvx - player.vx) * accel; player.vz += (tvz - player.vz) * accel;
-  if (Math.abs(player.vx) < 0.01) player.vx = 0; if (Math.abs(player.vz) < 0.01) player.vz = 0;
-  if (player.vx !== 0 || player.vz !== 0) {
-    const nx = player.x + player.vx * dt, nz = player.z + player.vz * dt;
-    const [cx, cz] = resolveCollisions(nx, nz);
-    player.x = cx; player.z = cz;
-  }
-  const sp = Math.hypot(player.vx, player.vz);
-  if (sp > 0.14) {
-    const targetYaw = Math.atan2(-player.vx, -player.vz);
-    let diff = targetYaw - player.yaw;
-    while (diff > Math.PI) diff -= Math.PI * 2; while (diff < -Math.PI) diff += Math.PI * 2;
-    player.yaw += diff * Math.min(1, dt * 9.5);
-  }
-  if (player.group) {
-    player.group.position.set(player.x, 0, player.z);
-    player.group.rotation.y = player.yaw + Math.PI;
-  }
-  if (characters && characters.available) characters.setMainLocomotion(sp);
+  const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+  if (runtime) runtime.setPlayerControl({ f: canMove ? raw.f : 0, s: canMove ? raw.s : 0, sprint, canMove, yaw: orbit.yaw });
+  // Camera and prompts follow the body the physics core actually moved.
+  const ps = runtime ? runtime.playerState() : { x: player.x, z: player.z, yaw: player.yaw };
+  player.x = ps.x; player.z = ps.z; player.yaw = ps.yaw;
+  player.radius = PHYS.player.radius;
 }
 
 function updateOrbitCamera(dt) {
@@ -833,7 +815,7 @@ function tickInner(ts) {
     }
   }
 
-  if (state.entered) updatePlayer(dt); else if (characters && characters.available) characters.setMainLocomotion(0);
+  updatePlayerControl();
 
   if (cam.mode === 'intro') updateIntro(rawDt);
   else if (cam.mode === 'transition') updateTransition(rawDt);
@@ -842,13 +824,14 @@ function tickInner(ts) {
 
   if (cam.mode !== 'transition' && state.transitioning) updateTransition(rawDt);
 
-  if (characters) characters.update(animDt);
+  if (runtime) runtime.update(animDt);
   if (screenManager) screenManager.update(now, animDt);
   if (arch) arch.update(now, animDt);
   if (state.entered) updatePrompt();
-  if (realism && characters && characters.npcs.length) realism.updateNpcContactShadows(characters.npcs);
+  if (realism && runtime && runtime.list.length) realism.updateNpcContactShadows(runtime.list);
 
   renderAll();
+  if (dbg.debugOverlay) drawDebugOverlay();
   // debug info updates at 1Hz
   if (Math.floor(now) !== Math.floor(now - dt) && window.ONE_ROOM) updateDrawerDebugInfo();
 }
@@ -858,6 +841,114 @@ function renderAll() {
   dbg.drawCalls = renderer.info.render.calls;
   renderer.setRenderTarget(null);
   if (arch) arch.renderOverlay(renderer, camera);
+}
+
+/* =========================================================
+   COLLISION & NAVIGATION DEBUG OVERLAY (2D, over the WebGL frame)
+   ========================================================= */
+function projectPoint(x, y, z, out) {
+  _dbgV.set(x, y, z).project(camera);
+  if (_dbgV.z > 1) return false;
+  out.x = (_dbgV.x * 0.5 + 0.5) * dbgCtx.canvas.width;
+  out.y = (-_dbgV.y * 0.5 + 0.5) * dbgCtx.canvas.height;
+  return true;
+}
+const _dbgV = new THREE.Vector3();
+const _p0 = { x: 0, y: 0 }, _p1 = { x: 0, y: 0 }, _p2 = { x: 0, y: 0 }, _p3 = { x: 0, y: 0 };
+let dbgCtx = null;
+
+function drawDebugOverlay() {
+  const cv = ui.el.debugOverlay; if (!cv || !runtime) return;
+  dbgCtx = dbgCtx || cv.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || window.innerWidth, h = cv.clientHeight || window.innerHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const ctx = dbgCtx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const scale = 1;
+  const snap = runtime.snapshot();
+  ctx.lineWidth = 1;
+
+  // Obstacles (collider footprints).
+  ctx.strokeStyle = 'rgba(255, 92, 80, 0.85)';
+  for (const c of snap.colliders) {
+    if (c.tag === 'wallW' || c.tag === 'wallE' || c.tag === 'wallN' || c.tag === 'wallS' || c.tag === 'floor') continue;
+    const corners = [[-c.hw, -c.hd], [c.hw, -c.hd], [c.hw, c.hd], [-c.hw, c.hd]];
+    ctx.beginPath();
+    let started = false;
+    for (const [lx, lz] of corners) {
+      const x = c.x + lx * Math.cos(c.ry) + lz * Math.sin(c.ry);
+      const z = c.z - lx * Math.sin(c.ry) + lz * Math.cos(c.ry);
+      if (!projectPoint(x, 0.02, z, _p0)) { started = false; break; }
+      if (!started) { ctx.moveTo(_p0.x * scale, _p0.y * scale); started = true; }
+      else ctx.lineTo(_p0.x * scale, _p0.y * scale);
+    }
+    if (started) ctx.closePath();
+    ctx.stroke();
+  }
+
+  // Navigation mesh: the walkable rectangles after agent-radius erosion.
+  ctx.fillStyle = 'rgba(90, 220, 170, 0.16)';
+  ctx.strokeStyle = 'rgba(90, 220, 170, 0.55)';
+  for (const r of snap.nav.meshRects) {
+    if (!projectPoint(r.x, 0.02, r.z, _p0)) continue;
+    if (!projectPoint(r.x + r.w, 0.02, r.z + r.d, _p2)) continue;
+    const x = Math.min(_p0.x, _p2.x) * scale, y = Math.min(_p0.y, _p2.y) * scale;
+    const ww = Math.abs(_p2.x - _p0.x) * scale, hh = Math.abs(_p2.y - _p0.y) * scale;
+    ctx.fillRect(x, y, ww, hh);
+    ctx.strokeRect(x, y, ww, hh);
+  }
+
+  // Bodies and their paths.
+  for (const ch of snap.chars) {
+    if (ch.corners && ch.corners.length > 1) {
+      ctx.strokeStyle = ch.isPlayer ? 'rgba(255, 255, 255, 0.8)' : 'rgba(110, 210, 255, 0.85)';
+      ctx.beginPath();
+      let started = false;
+      for (const p of ch.corners) {
+        if (!projectPoint(p.x, 0.05, p.z, _p0)) { started = false; continue; }
+        if (!started) { ctx.moveTo(_p0.x * scale, _p0.y * scale); started = true; }
+        else ctx.lineTo(_p0.x * scale, _p0.y * scale);
+      }
+      ctx.stroke();
+    }
+    if (ch.goal) {
+      if (projectPoint(ch.goal.x, 0.05, ch.goal.z, _p0)) {
+        ctx.strokeStyle = ch.isPlayer ? '#ffffff' : '#ffd479';
+        ctx.beginPath(); ctx.arc(_p0.x * scale, _p0.y * scale, 4 * scale, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    if (projectPoint(ch.x, 0.03, ch.z, _p0)) {
+      const cx = _p0.x * scale, cy = _p0.y * scale;
+      // radius circle projected as a small ring; the facing line shows the yaw
+      const fx = Math.sin(ch.yaw) * 0.55, fz = Math.cos(ch.yaw) * 0.55;
+      ctx.strokeStyle = ch.collisions > 0 ? '#ff5c50' : (ch.isPlayer ? '#ffffff' : '#70e0b0');
+      ctx.beginPath(); ctx.arc(cx, cy, Math.max(3, 10 * scale), 0, Math.PI * 2); ctx.stroke();
+      if (projectPoint(ch.x + fx, 0.03, ch.z + fz, _p1)) {
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(_p1.x * scale, _p1.y * scale); ctx.stroke();
+      }
+      ctx.font = `${9 * scale}px ui-monospace, Menlo, monospace`;
+      ctx.fillStyle = ch.isPlayer ? '#ffffff' : (ch.collisions > 0 ? '#ff9d94' : '#c8f5e1');
+      ctx.fillText(ch.isPlayer ? 'player' : (ch.role + ' · ' + ch.state), cx + 12 * scale, cy - 8 * scale);
+    }
+  }
+
+  if (ui.el.debugStats) {
+    const info = runtime.snapshot();
+    let seated = 0, working = 0, walking = 0;
+    for (const c of info.chars) { if (c.state === 'seated' || c.anim === 'Sit') seated++; if (c.state === 'atStation') working++; if (c.anim === 'Walk') walking++; }
+    const lines = [
+      'COLLISION & NAV DEBUG',
+      'profile ' + (realism ? realism.profile.label : '-') + ' · fps ' + dbg.fps,
+      'nav ' + (info.nav.result && info.nav.result.success ? 'OK' : 'FAIL') + ' · cages ' + info.nav.navRects + ' rects · ' + (info.nav.bytes / 1024).toFixed(0) + ' KB' + (info.nav.cached ? ' (stored)' : ' (built ' + info.nav.buildMs + ' ms)'),
+      'bodies ' + info.characters + ' (npcs ' + info.npcs + ') · working ' + working + ' · walking ' + walking + ' · seated ' + seated,
+      'colliders ' + (info.colliders.length) + ' static · ' + info.recoveries.length + ' recoveries · ' + info.violations.length + ' interaction faults'
+    ];
+    ui.el.debugStats.textContent = lines.join('\n');
+  }
 }
 
 /* Adaptive fallback steps the whole profile down one level, so what the user is
@@ -886,6 +977,7 @@ function applyProfileToScene() {
     realism.applyShadowQuality(arch.lights.sun);
     arch.applyLighting(getIdentity(state.identityId).lighting);
   }
+  if (runtime) runtime.applyProfile(p);
 }
 
 function profileReport() {
@@ -919,9 +1011,10 @@ function updateDrawerDebugInfo() {
   dbg.drawCalls = renderer.info.render.calls;
   dbg.stats = {
     fps: dbg.fps, drawCalls: dbg.drawCalls, triangles: renderer.info.render.triangles,
-    npcCount: characters ? characters.npcs.length : 0, interactions: activeInteractions.length,
+    npcCount: runtime ? runtime.list.length - (runtime.player ? 1 : 0) : 0, interactions: activeInteractions.length,
     colliders: activeLayout ? activeLayout.colliders.length : 0, charsLoaded: characters ? characters.available : false,
     profile: realism ? realism.profile.id : null, contactDecals: realism ? realism.contact.count : 0,
+    engine: runtime && runtime.ready ? { nav: !!(runtime.navResult && runtime.navResult.success), recoveries: runtime.recoveries.length } : null,
     textureMB: +(textureRegistryBytes() / (1024 * 1024)).toFixed(1)
   };
 }
@@ -981,7 +1074,21 @@ window.ONE_ROOM = {
   closeInspector: () => ui.closeInspector(true),
   cinematic: () => onCinematicClick(),
   get interactions() { return activeInteractions.map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
-  get charactersInfo() { return characters ? { available: characters.available, clips: Object.keys(characters.clips), main: !!characters.main, npcs: characters.npcs.map(n => ({ role: n.role, activity: n.activity, x: +n.group.position.x.toFixed(2), z: +n.group.position.z.toFixed(2) })) } : null; },
+  get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
+  get identities() { return IDENTITIES.map(i => ({ id: i.id, name: i.name, depts: i.depts.map(d => ({ id: d.id, builder: d.builder, name: d.name })) })); },
+  get runtime() { return runtime; },
+  get snapshot() { return runtime ? runtime.snapshot() : null; },
+  get navInfo() { return runtime ? runtime.snapshot().nav : null; },
+  simulate: (seconds, opts) => (runtime ? runtime.simulate(seconds, opts) : null),
+  settle: (seconds) => (runtime ? runtime.settle(seconds) : null),
+  restage: () => (runtime ? runtime.restage() : null),
+  toggleDebug: () => toggleDebug(),
+  setDebug: (on) => { dbg.debugOverlay = !!on; ui.setDebug(dbg.debugOverlay); return dbg.debugOverlay; },
+  addDynamicBox: (x, z, hw, hh, hd, ry = 0) => {
+    if (!runtime || !runtime.ready) return null;
+    const e = runtime.physics.addDynamicBox(x, z, hw, hh, hd, ry);
+    return e ? { x, z, hw, hh, hd, ry } : null;
+  },
   get screenManager() { return screenManager; },
   get renderer() { return renderer; },
   get scene() { return scene; },
