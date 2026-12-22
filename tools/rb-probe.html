@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rocketbox FBX probe</title>
+<style>body{font:12px ui-monospace,Menlo,monospace;background:#111;color:#eee;padding:12px;white-space:pre-wrap}</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<pre id="out">loading…</pre>
+<script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+
+const loader = new FBXLoader();
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += '\n' + s; };
+
+async function load(url) {
+  return await new Promise((res, rej) => loader.load(url, res, undefined, (e) => rej(new Error('load ' + url + ': ' + e))));
+}
+
+window.__probe = (async () => {
+  const q = new URLSearchParams(location.search);
+  const charUrl = q.get('char') || '../assets/rocketbox/chars/Business_Male_01.fbx';
+  const animUrl = q.get('anim') || '../assets/rocketbox/anim/m_idle_neutral_01.max.fbx';
+  const report = {};
+  try {
+    const c = await load(charUrl);
+    c.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(c);
+    const bones = [];
+    const skinned = [];
+    const mats = [];
+    c.traverse(o => {
+      if (o.isBone) bones.push(o.name + '<' + (o.parent && o.parent.name ? o.parent.name : '-'));
+      if (o.isSkinnedMesh) skinned.push(o.name + ':' + o.skeleton.bones.length + ' bones');
+      if (o.isMesh && o.material) {
+        const ms = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of ms) mats.push((o.name || '?') + '|' + (m.name || '?') + '|' + m.type + '|map:' + !!(m.map));
+      }
+    });
+    report.char = {
+      height: +(box.max.y - box.min.y).toFixed(3), minY: +box.min.y.toFixed(3), maxY: +box.max.y.toFixed(3),
+      rootScale: c.scale.toArray().map(v => +v.toFixed(4)), rootRot: [c.rotation.x, c.rotation.y, c.rotation.z].map(v => +v.toFixed(3)),
+      bones: bones.length, boneSample: bones.slice(0, 34), skinned, mats: mats.slice(0, 12)
+    };
+    // first bone world rest positions (hips, feet) if names match
+    const find = (re) => bones.find(b => re.test(b));
+    report.char.hips = find(/hips|pelvis/i) || null;
+    report.char.head = find(/head($|<)/i) || null;
+    report.char.footL = find(/leftfoot|left.*foot|l_foot|lankle/i) || null;
+  } catch (e) { report.charError = String(e && e.message ? e.message : e); }
+  try {
+    const a = await load(animUrl);
+    a.updateMatrixWorld(true);
+    const ab = [];
+    a.traverse(o => { if (o.isBone) ab.push(o.name); });
+    const clips = (a.animations || []).map(cl => ({
+      name: cl.name, dur: +cl.duration.toFixed(3), tracks: cl.tracks.length,
+      trackSample: cl.tracks.slice(0, 4).map(t => t.name + 'x' + (t.values ? t.values.length : 0)),
+      hipTrack: (() => {
+        const out2 = {};
+        for (const re of [/^Bip01\.position$/i, /^Bip01_Pelvis\.position$/i, /^Bip01_L_Foot\.position$/i]) {
+          const t = cl.tracks.find(tr => re.test(tr.name) && /position/i.test(tr.name));
+          if (!t) continue;
+          const n = t.values.length / 3;
+          const mid = Math.floor(n / 2);
+          out2[t.name] = {
+            n,
+            first: [t.values[0], t.values[1], t.values[2]].map(v => +v.toFixed(2)),
+            mid: [t.values[mid * 3], t.values[mid * 3 + 1], t.values[mid * 3 + 2]].map(v => +v.toFixed(2)),
+            last: [t.values[t.values.length - 3], t.values[t.values.length - 2], t.values[t.values.length - 1]].map(v => +v.toFixed(2))
+          };
+        }
+        return out2;
+      })()
+    }));
+    report.anim = { bones: ab.length, boneSample: ab.slice(0, 14), clips };
+  } catch (e) { report.animError = String(e && e.message ? e.message : e); }
+  log(JSON.stringify(report));
+  return report;
+})();
+</script>
+</body>
+</html>

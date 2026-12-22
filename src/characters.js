@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
+import { RocketboxCast } from './character/rocketbox.js';
 
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — model, palette and skeletal clips
@@ -64,6 +65,7 @@ export class CharacterSystem {
   constructor(scene, renderer) {
     this.scene = scene; this.renderer = renderer;
     this.available = false;
+    this.rb = null;
     this.avatarProto = null;
     this.baseMats = new Map();
     this.clips = {};
@@ -74,6 +76,18 @@ export class CharacterSystem {
   }
 
   async load(onProgress) {
+    // Microsoft Rocketbox cast (characters + animations) first; the
+    // procedural rig below stays as the fallback when it cannot be loaded.
+    try {
+      const rb = new RocketboxCast(this.scene);
+      const info = await rb.load(onProgress);
+      this.rb = rb; this.clips = rb.clips; this.baseHeight = rb.baseHeight;
+      this.animationMode = rb.animationMode; this.available = true;
+      return info;
+    } catch (err) {
+      this.rb = null;
+      console.warn('[ONE ROOM] Rocketbox cast unavailable, procedural rig in use:', err);
+    }
     const loader = new GLTFLoader();
     const avatar = await new Promise((res, rej) => {
       loader.load('assets/models/avatar.glb', res, (ev) => {
@@ -463,6 +477,7 @@ export class CharacterSystem {
      INSTANCES (animation only; movement belongs to CharacterRuntime)
      ========================================================= */
   createCharacter(spec, identity, opts = {}) {
+    if (this.rb && this.rb.ready) return this.rb.createCharacter(spec, identity, opts);
     const proto = this.avatarProto.scene;
     const group = new THREE.Group(); group.name = 'Human_' + (spec.role || 'npc');
     const model = cloneSkeleton(proto);
@@ -497,12 +512,14 @@ export class CharacterSystem {
   }
 
   setIdentityPalette(char, identity) {
+    if (this.rb && this.rb.ready) return this.rb.setIdentityPalette(char, identity);
     if (!char || !char.model) return;
     const palette = this.getPalette(identity, char.spec.suit || 0);
     this._applyPalette(char.model, palette, char.spec.hat === undefined ? true : !!char.spec.hat, true, true);
   }
 
   disposeCharacter(char) {
+    if (this.rb && this.rb.ready) return this.rb.disposeCharacter(char);
     if (!char) return;
     if (char.mixer) { try { char.mixer.stopAllAction(); } catch (e) { /* noop */ } }
     const skels = new Set();

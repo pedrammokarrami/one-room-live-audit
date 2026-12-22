@@ -115,3 +115,39 @@ have real motion-captured clips verified for licence are Ready Player Me
 (sitting clips missing) and Mixamo (needs the user's Adobe sign-in; full set).
 Status: **investigated, licence verified, not integrated** — no claim of real
 animation asset integration is made.
+
+
+
+## UPDATE — Microsoft Rocketbox cast integrated (replaces the RPM avatar + procedural clips)
+
+- Source: https://github.com/microsoft/Microsoft-Rocketbox (MIT licence, public).
+  Downloaded into `assets/rocketbox/`:
+  - 10 characters (`Assets/Avatars/Professions/Business_*`, `Export/<Name>.fbx`):
+    Business_Male_01..06, Business_Female_01..04.
+  - 15 logical clips x 2 genders = 28 animation FBX files from
+    `Assets/Animations/all_animations_max_motextr_{static,xy,xyz}`:
+    Idle/Type (idle_neutral_01), Walk (walk_neutral_01), Run (run_neutral_01),
+    StartWalk/StopWalk (walk_neutral_01), Sit (sit_down_chair_01),
+    StandUp (sit_stand_up_chair_01), SitIdle (sit_chair_idle_neutral_01),
+    SitType (work_table), Talk (gestic_talk_neutral_01), Listen
+    (gestic_listen_neutral_01), Present/Interact (gestic_presentation_left_01),
+    Turn (turn_left_90). Clip names in the engine: <Name>M / <Name>F.
+- Rig measured by probe (`tools/rb-probe.html`): 3ds Max Biped, 81 bones on the
+  character (`Bip01`, `Bip01_Pelvis`, `Bip01_L_UpperArm`, `Bip01_L_Calf`,
+  `Bip01_L_Foot`...), 180.6 cm tall; the animation FBXs carry the same `Bip01`
+  bone names, so clips bind on the character's own skeleton by name (no
+  retarget step). Root X/Z (and root yaw on Turn) are zeroed so the capsule,
+  NavMesh and seat anchor still own position and facing; walk/run speed is
+  computed from the stripped root motion (measured 1.21 / 2.77 m/s).
+- Textures are NOT imported (TGA 2048^2, 12 MB each): three slots
+  (body / head / hair) are recoloured per identity by `RocketboxCast.getPalette`.
+- Loaded live in the browser: 10 characters, 30 clips, 0 errors; states run
+  (worker sitDown/Sit -> atStation/SitType, sitter seated/SitIdle, talker
+  approach/Walk...).
+- KNOWN MISMATCH: the Rocketbox seated clips put the pelvis at ~0.95 m (a
+  higher chair than our 0.495 m seats; feet dangle ~0.2 m above the floor in
+  the clip). The runtime lowers the body by `seatLift`
+  (seat.y + 0.085*scale - 0.955*scale), which puts the pelvis on the seat but
+  drives the feet of `work_table` into the floor and leaves them above it in
+  `sit_chair_idle`. Not yet fixed: the seat pose needs either a higher-seat
+  offset or an inverse-kinematics foot drop.

@@ -574,6 +574,14 @@ export class CharacterRuntime {
      the body has to come up by to stand its soles back on the floor. */
   _seatSetup(ch, seat) {
     const scale = ch.scale || 1;
+    const rb = this.characters && this.characters.rb && this.characters.rb.ready ? this.characters.rb : null;
+    if (rb) {
+      // Rocketbox sit clips: Bip01 sits at `sitRoot` m in the clips; move the
+      // body so the seated pelvis lands on this chair's surface.
+      ch.sitSuffix = '';
+      ch.seatLift = Math.max(-0.35, Math.min(0.35, seat.y + 0.085 * scale - rb.sitRoot * scale));
+      return;
+    }
     const high = seat.y > SEAT_POSE.highY;
     ch.sitSuffix = high ? 'C' : '';
     const tilt = high ? SEAT_POSE.highTilt : SEAT_POSE.refTilt;
@@ -1113,7 +1121,7 @@ export class CharacterRuntime {
       if (!ch.group) continue;
       let y = 0;
       if (ch.actor) y = Math.max(0, this.physics.position(ch.actor).y - PHYS.groundOffset);
-      if (ch.seat && ch.seatLift > 0) y += ch.seatLift * this._seatFactor(ch);
+      if (ch.seat && ch.seatLift) y += ch.seatLift * this._seatFactor(ch);
       ch.renderY = y;
       ch.group.position.set(ch.x, y, ch.z);
     }

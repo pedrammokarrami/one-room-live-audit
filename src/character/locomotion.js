@@ -29,12 +29,11 @@ export class LocomotionController {
   }
 
   clip(name) {
-    const actions = this.char.actions;
-    const suffix = this.char.sitSuffix || '';
-    if (suffix && SEAT_CLIPS.includes(name)) {
-      return actions[name + suffix] || actions[name] || actions.Idle || null;
-    }
-    return actions[name] || actions.Idle || null;
+    const a = this.char.actions;
+    const g = this.char.clipSet || '';
+    const seat = SEAT_CLIPS.includes(name) ? (this.char.sitSuffix || '') : '';
+    return a[name + g + seat] || a[name + g] || a[name + seat] || a[name] ||
+      a['Idle' + g] || a.IdleM || a.IdleF || a.Idle || Object.values(a)[0] || null;
   }
 
   play(name, fade = 0.25) {
@@ -80,9 +79,9 @@ export class LocomotionController {
     const act = this.current ? this.clip(this.current) : null;
     if (!act) return;
     if (this.current === 'Walk') {
-      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / WALK_CLIP_SPEED, 0.5, 1.35));
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.walkClipSpeed || WALK_CLIP_SPEED), 0.5, 1.35));
     } else if (this.current === 'Run') {
-      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / RUN_CLIP_SPEED, 0.65, 1.45));
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.runClipSpeed || RUN_CLIP_SPEED), 0.65, 1.45));
     } else if (this.current === 'Idle' || this.current === 'Type' || this.current === 'SitType' ||
                this.current === 'Talk' || this.current === 'Listen' || this.current === 'Present') {
       act.setEffectiveTimeScale(1);
@@ -104,7 +103,7 @@ export class LocomotionController {
     const act = this.current ? this.clip(this.current) : null;
     if (act && (this.current === 'Walk' || this.current === 'Run')) {
       act.setEffectiveTimeScale(THREE.MathUtils.clamp(
-        this.speed / (this.current === 'Run' ? RUN_CLIP_SPEED : WALK_CLIP_SPEED),
+        this.speed / (this.current === 'Run' ? (this.char.runClipSpeed || RUN_CLIP_SPEED) : (this.char.walkClipSpeed || WALK_CLIP_SPEED)),
         this.current === 'Run' ? 0.65 : 0.5, this.current === 'Run' ? 1.45 : 1.35));
     }
     if (this.char.mixer) this.char.mixer.update(dt);
