@@ -64,7 +64,7 @@ function workerAtDesk(ctx, d, o = {}) {
   // Every desk has a task chair at the worker's place, facing the desk: it is
   // the seat the worker sits on, registered like every other chair.
   if (ctx.root && o.chair !== false) {
-    ctx.K.officeChair(ctx.root, ctx.opt({ x, z, ry: ry + PI, material: o.chairMaterial || 'leatherCharcoal', base: 'steel' }));
+    ctx.K.officeChair(ctx.root, ctx.opt({ x, z, ry: ry + PI, material: o.chairMaterial || 'leatherCharcoal', base: 'steel', seatKind: 'deskTask' }));
   }
 }
 function addTalkers(ctx, x1, z1, x2, z2, o = {}) {
@@ -726,7 +726,7 @@ function buildAll({ identity, mats, K, screenManager }) {
   // Two people sit in the overview: the runtime reserves one free seat each
   // (anchor, facing and approach come from the registered chair, never a
   // random position) and they walk to it, sit, wait, stand and come back.
-  if (seats.length) {
+  if (seats.some(s => s.kind !== 'deskTask')) {
     for (let i = 0; i < 2; i++) {
       characters.push({ role: 'sitter', x: 0, z: aisleZ, ry: 0, activity: 'sit', suit: 3 + i, height: i ? 1.74 : 1.81, seed: 301 + i });
     }
@@ -745,9 +745,11 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   // orbit offset keeps the desk and the executive wall inside the spawn framing.
   const view = dept.builder === 'ceo' ? { yaw: 0.32, pitch: 0.36, dist: 7.4 } : null;
   const characters = ctx.characterSpecs.slice();
-  // One person sits in a focused room when it has a chair; the runtime reserves
-  // that seat from the registered seats with the chair's own anchor.
-  if (ctx.seats.length) characters.push({ role: 'sitter', x: ctx.seats[0].x, z: ctx.seats[0].z, ry: ctx.seats[0].ry, activity: 'sit', suit: 2, height: 1.76, seed: 311 });
+  // One person sits in a focused room when it has a chair to sit on (a desk
+  // task chair belongs to its own worker); the runtime reserves that seat from
+  // the registered seats with the chair's own anchor.
+  const realSeat = ctx.seats.find(s => s.kind !== 'deskTask');
+  if (realSeat) characters.push({ role: 'sitter', x: realSeat.x, z: realSeat.z, ry: realSeat.ry, activity: 'sit', suit: 2, height: 1.76, seed: 311 });
   return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters, seats: ctx.seats, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
 }
 

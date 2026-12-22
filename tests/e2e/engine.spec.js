@@ -20,7 +20,7 @@ test('a worker walks to its workstation, stops on it and works', async ({ page }
     const out = [];
     for (const c of sim.chars) {
       if (c.role !== 'worker') continue;
-      out.push({ id: c.id, state: c.state, anim: c.anim, x: c.x, z: c.z, goal: c.goal, speed: c.speed, interaction: c.interaction });
+      out.push({ id: c.id, state: c.state, anim: c.anim, x: c.x, z: c.z, goal: c.goal, work: c.work, speed: c.speed, interaction: c.interaction });
     }
     return { workers: out, errors: R.errors };
   });
@@ -29,7 +29,10 @@ test('a worker walks to its workstation, stops on it and works', async ({ page }
   const onStation = res.workers.filter(w => w.state === 'atStation');
   expect(onStation.length, 'workers reaching their station: ' + JSON.stringify(res.workers)).toBe(res.workers.length);
   for (const w of res.workers) {
-    const d = Math.hypot(w.x - w.goal.x, w.z - w.goal.z);
+    // A worker sits on the task chair at its desk: the workstation anchor is
+    // the seat it holds (the navigation goal is then the stance by the chair).
+    const at = w.work || w.goal;
+    const d = Math.hypot(w.x - at.x, w.z - at.z);
     expect(d, 'worker ' + w.id + ' stopped ' + d.toFixed(2) + ' m from its workstation').toBeLessThan(0.45);
     expect(w.anim, 'worker ' + w.id + ' animation ' + w.anim).toBe('SitType');
     expect(w.speed).toBeLessThan(0.05);

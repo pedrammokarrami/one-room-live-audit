@@ -36,7 +36,9 @@ test('seats: every chair kind registers and no seat holds two people', async ({ 
           if (!c.seat) { missing.push(l.identity + '/' + l.dept + ' sitter ' + c.id + ' without a seat'); continue; }
           const seat = s.seats.find(x => x.id === c.seat);
           if (!seat) { missing.push(l.identity + '/' + l.dept + ' sitter ' + c.id + ' seat ' + c.seat + ' not registered'); continue; }
-          if (c.state === 'seated' || c.state === 'sitDown') {
+          // While gliding down the sitter is mid-move; once seated it must be
+          // on its anchor.
+          if (c.state === 'seated') {
             const d = Math.hypot(c.x - seat.x, c.z - seat.z);
             if (d > 0.3) offAnchor.push(l.identity + '/' + l.dept + ' sitter ' + c.id + ' ' + d.toFixed(2) + ' m off its anchor');
           }

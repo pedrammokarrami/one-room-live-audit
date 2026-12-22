@@ -239,7 +239,11 @@ test('S8 — an NPC reaches its workstation and stops naturally', async ({ page 
     for (let i = 0; i < 20; i++) R.simulate(0.6);
     const s = R.snapshot;
     const ws = s.chars.filter(c => c.role === 'worker');
-    const out = ws.map(w => ({ id: w.id, state: w.state, anim: w.anim, speed: w.speed, d: w.goal ? Math.hypot(w.x - w.goal.x, w.z - w.goal.z) : -1 }));
+    const out = ws.map(w => {
+      // seated at its desk, the worker is on the workstation (seat) anchor
+      const at = w.work || w.goal;
+      return { id: w.id, state: w.state, anim: w.anim, speed: w.speed, d: at ? Math.hypot(w.x - at.x, w.z - at.z) : -1 };
+    });
     return { out, errors: R.errors };
   });
   await page.waitForTimeout(400);

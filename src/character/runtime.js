@@ -220,8 +220,22 @@ function makeTalkBehavior(rt, ch, partner, animName) {
   return new StateMachine(rt, ch, {
     approach: {
       enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, home.x, home.z, { tol: ARRIVE_TOL, speed: 1.22 }); },
-      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
-      next(rt2, c) { if (rt2.arrived(c)) return 'converse'; return c.recovered ? 'replan' : null; }
+      update(rt2, c) {
+        // Arrived, but the partner is still walking over: wait at the spot
+        // facing them, so nobody talks to somebody across the room.
+        if (rt2.arrived(c) && partner && Math.hypot(partner.x - c.x, partner.z - c.z) > 2.1) {
+          rt2.hold(c); rt2.faceYaw(c, faceYawTo(c.x, c.z, partner.x, partner.z) + Math.PI); rt2.setAnim(c, 'Idle');
+          return;
+        }
+        rt2.setAnim(c, 'Walk');
+      },
+      next(rt2, c) {
+        if (rt2.arrived(c)) {
+          if (partner && Math.hypot(partner.x - c.x, partner.z - c.z) > 2.1) return null;
+          return 'converse';
+        }
+        return c.recovered ? 'replan' : null;
+      }
     },
     converse: {
       enter(rt2, c) { rt2.hold(c); facePartner(rt2, c); rt2.setAnim(c, animName); c.interaction = { kind: 'conversation', partner: partner && partner.id }; },
@@ -451,18 +465,25 @@ export class CharacterRuntime {
         a.partner = b; b.partner = a; break;
       }
     }
-    // Reserve seats: a sitter role takes the free seat nearest its place, and
-    // a desk worker takes the task chair at its own desk (nearest free seat
-    // within arm's reach, never one across the room).
+    // Reserve seats: a desk worker keeps the task chair at its own desk first,
+    // then a sitter role takes the nearest free seat (avoiding a desk task
+    // chair while any real seating is left), and only then a desk worker
+    // without its own chair takes what is left within arm's reach.
     let seatless = 0;
     for (const ch of this.list) {
-      if (ch.isPlayer) continue;
-      if (ch.spec.role === 'sitter') {
-        const seat = this.reserveSeat(ch, ch.spec.x, ch.spec.z);
-        if (!seat) seatless++;
-      } else if (ch.spec.activity === 'type' && ch.spec.role === 'worker') {
-        const seat = this.reserveSeat(ch, ch.spec.x, ch.spec.z, 1.0);
-        if (!seat) seatless++;
+      if (ch.isPlayer || ch.spec.role === 'sitter') continue;
+      if (ch.spec.activity === 'type' && ch.spec.role === 'worker') {
+        if (!this.reserveSeat(ch, ch.spec.x, ch.spec.z, 0.6)) seatless++;
+      }
+    }
+    for (const ch of this.list) {
+      if (ch.isPlayer || ch.spec.role !== 'sitter') continue;
+      if (!this.reserveSeat(ch, ch.spec.x, ch.spec.z, Infinity, true)) seatless++;
+    }
+    for (const ch of this.list) {
+      if (ch.isPlayer || ch.seat || ch.spec.role === 'sitter') continue;
+      if (ch.spec.activity === 'type' && ch.spec.role === 'worker') {
+        if (!this.reserveSeat(ch, ch.spec.x, ch.spec.z, 1.0)) seatless++;
       }
     }
     for (const ch of this.list) {
@@ -518,26 +539,34 @@ export class CharacterRuntime {
 
   /* Pick a free seat near (x, z), keep this sitter's seat at least
      SEAT_SPACING from every other reserved anchor, and reserve it. A seat
-     farther than maxDist from (x, z) is not this character's seat. */
-  reserveSeat(ch, x, z, maxDist = Infinity) {
-    let best = null, bestD = Infinity;
-    for (const s of this.seats) {
-      if (s.reservedBy && s.reservedBy !== ch) continue;
-      if (s.occupiedBy && s.occupiedBy !== ch) continue;
-      let ok = true;
-      for (const o of this.seats) {
-        if (o === s || !o.reservedBy || o.reservedBy === ch) continue;
-        if (Math.hypot(o.anchor.x - s.anchor.x, o.anchor.z - s.anchor.z) < SEAT_SPACING) { ok = false; break; }
+     farther than maxDist from (x, z) is not this character's seat, and with
+     avoidTask the desk task chairs are only used once no other seat is free. */
+  reserveSeat(ch, x, z, maxDist = Infinity, avoidTask = false) {
+    for (let pass = 0; pass < 2; pass++) {
+      let best = null, bestD = Infinity;
+      for (const s of this.seats) {
+        if (pass === 0 && avoidTask && s.kind === 'deskTask') continue;
+        if (pass === 1 && !avoidTask) break;
+        if (s.reservedBy && s.reservedBy !== ch) continue;
+        if (s.occupiedBy && s.occupiedBy !== ch) continue;
+        let ok = true;
+        for (const o of this.seats) {
+          if (o === s || !o.reservedBy || o.reservedBy === ch) continue;
+          if (Math.hypot(o.anchor.x - s.anchor.x, o.anchor.z - s.anchor.z) < SEAT_SPACING) { ok = false; break; }
+        }
+        const d = Math.hypot(s.x - x, s.z - z);
+        if (ok && d <= maxDist && d < bestD) { bestD = d; best = s; }
       }
-      const d = Math.hypot(s.x - x, s.z - z);
-      if (ok && d <= maxDist && d < bestD) { bestD = d; best = s; }
+      if (best) {
+        best.reservedBy = ch;
+        ch.seat = best;
+        ch.home = { x: best.approach.x, z: best.approach.z, ry: best.ry };
+        this._seatSetup(ch, best);
+        return best;
+      }
+      if (!avoidTask) break;
     }
-    if (!best) return null;
-    best.reservedBy = ch;
-    ch.seat = best;
-    ch.home = { x: best.approach.x, z: best.approach.z, ry: best.ry };
-    this._seatSetup(ch, best);
-    return best;
+    return null;
   }
 
   /* Put a body on its real seat: the seated clip variant whose thighs slope
@@ -664,10 +693,11 @@ export class CharacterRuntime {
     p.x = free.x; p.z = free.z;
     p.yaw = yaw + Math.PI; p.wantYaw = p.yaw;
     p.vy = 0; p.speed = 0; p.goal = null; p.vx = 0; p.vz = 0;
-    if (p.actor) this.physics.teleportCharacter(p.actor, p.x, 0, p.z);
+    if (p.actor) this.physics.teleportCharacter(p.actor, p.x, PHYS.groundOffset + 0.002, p.z);
     if (p.group) { p.group.position.set(p.x, 0, p.z); p.group.rotation.y = p.yaw; }
     if (p.anim) { p.anim.play('Idle', 0); p.gait = 'Idle'; }
     p.seatGlide = null;
+    p.warpStep = true;
   }
 
   playerState() {
@@ -713,16 +743,21 @@ export class CharacterRuntime {
     if (snap) { const n = this.nav.nearestPoint(x, z); tx = n.success ? n.point.x : x; tz = n.success ? n.point.z : z; }
     const free = this._resolveOverlap(ch, tx, tz);
     ch.x = free.x; ch.z = free.z;
-    if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, 0, ch.z);
+    if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, PHYS.groundOffset + 0.002, ch.z);
     if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
     if (ch.agent) { const ap = ch.agent.position(); if (Math.hypot(ap.x - ch.x, ap.z - ch.z) > 0.05) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z }); }
+    // The step that follows a teleport keeps the body where it was put: the
+    // controller has not yet measured the floor under the new position.
+    ch.warpStep = true;
   }
   /* A per-step glide: part of a move (sitting down / standing up), never a
-     jump — the body is set to a point a few centimetres along an eased path. */
+     jump — the body is set to a point a few centimetres along an eased path,
+     resting at the same height above the floor as every other step. */
   glideChar(ch, x, z) {
     ch.x = x; ch.z = z;
-    if (ch.actor) this.physics.teleportCharacter(ch.actor, x, 0, z);
+    if (ch.actor) this.physics.teleportCharacter(ch.actor, x, PHYS.groundOffset + 0.002, z);
     if (ch.group) ch.group.position.set(x, 0, z);
+    ch.warpStep = true;
   }
   arrived(ch) {
     if (!ch.goal) return true;
@@ -896,6 +931,7 @@ export class CharacterRuntime {
 
   _movePlayer(h) {
     const p = this.player;
+    if (p.warpStep) { p.warpStep = false; return; }
     const inp = this.input;
     let tvx = 0, tvz = 0;
     if (inp.canMove && !p.hold) {
@@ -921,7 +957,10 @@ export class CharacterRuntime {
     const mx = res.x - prevX, mz = res.z - prevZ;
     p.speed = Math.hypot(mx, mz) / h;
     p.pvx = mx / h; p.pvz = mz / h;
+    // Standing still, the player turns in place toward the direction the
+    // camera looks (the input yaw); walking, toward the movement itself.
     if (p.speed > 0.12) p.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
+    else if (inp.canMove && !p.hold) p.wantYaw = inp.yaw + Math.PI;
     const diff = angleTo(p.yaw, p.wantYaw);
     p.yaw += diff * Math.min(1, h * 9.5);
     if (p.anim) {
@@ -947,6 +986,7 @@ export class CharacterRuntime {
   }
 
   _applyCrowdMovement(ch, h) {
+    if (ch.warpStep) { ch.warpStep = false; return; }
     if (!ch.agent || ch.hold || !ch.goal) {
       if (ch.hold) {
         const res = this.physics.moveCharacter(ch.actor, 0, -0.06, 0);
@@ -967,7 +1007,7 @@ export class CharacterRuntime {
       // The crowd jumped (teleport): follow the body, keeping clear of others.
       const free = this._resolveOverlap(ch, ap.x, ap.z);
       ch.x = free.x; ch.z = free.z;
-      this.physics.teleportCharacter(ch.actor, ch.x, 0, ch.z);
+      this.physics.teleportCharacter(ch.actor, ch.x, PHYS.groundOffset + 0.002, ch.z);
       if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
       return;
     }
@@ -1175,7 +1215,10 @@ export class CharacterRuntime {
       if (ch.isPlayer || !ch.agent) continue;
       if (ch.seat && ch.seat.occupiedBy === ch) ch.seat.occupiedBy = null;
       const home = ch.seat ? ch.seat.approach : ch.home;
-      const cand = this.nav.randomNear(home.x, home.z, 4.2);
+      // A seat holder starts within a couple of metres of its chair so the
+      // walk back, the sit-down and the stand-up all happen inside the
+      // simulated window.
+      const cand = this.nav.randomNear(home.x, home.z, ch.seat ? 1.8 : 4.2);
       if (!cand.success) continue;
       this.teleportChar(ch, cand.randomPoint.x, cand.randomPoint.z, false);
       this._placeAgent(ch);

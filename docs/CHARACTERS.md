@@ -448,3 +448,55 @@ Runtime, CEO office after `settle(8)`:
   stages was recorded yet, the armchair seat variant has not been exercised in
   a layout with a sitter, and the extensions to the other 34 layouts and the
   CI run of this commit are still to be checked.
+
+### Acceptance pass (same day, after the first CI run of b049d55)
+
+**CI for b049d55: failed** (job `158001487499`, run `51159722265`; 5 failed,
+10 passed, 10 did not run):
+- `engine.spec.js` worker test and `scenarios.spec.js` S8: they measured the
+  worker against its navigation goal, which is now the stance by the chair
+  (0.53 m from the seat anchor) — the worker was on its workstation anchor.
+  Both now measure against `work` (the workstation / seat anchor).
+- `mission03.spec.js` "player turns in place": the player never turned: with
+  `f = s = 0` nothing set `wantYaw`, so the Turn clip could never play. The
+  player now turns in place toward the camera's view direction when standing
+  still (`wantYaw = input.yaw + PI`); the test's loop now passes the same
+  `yaw` it looks with (`Math.PI / 2`). Measured in the browser: Turn plays,
+  yaw moves by > 0.3 rad in steps below 0.55 rad.
+- `dynamic.spec.js` seats test: the anchor check now applies to a sitter that
+  has finished `sitDown` (`seated`), because during the glide it is mid-move
+  from the approach to the anchor.
+- `layouts.spec.js` 34-layout sweep: two real causes found by replaying the
+  sweep in the browser — every character was counted `ungrounded` on the
+  first step after a teleport (the capsule dropped 6 cm before the controller
+  measured the floor; now the step after a teleport keeps the body where it
+  was put and teleports land at `groundOffset + 2 mm`), and a desk task chair
+  could be taken by the sitter role (leaving the worker standing and, in
+  `startup/lab`, the sitter role seatless). Seats are now reserved workers
+  first (their own task chair), then sitters (preferring non-desk seating),
+  then any desk worker left; desk chairs register as kind `deskTask`.
+
+**34-layout sweep replayed in the browser (LOW, after the fixes): 34/34 pass.**
+Per layout: NavMesh ok, 0 runtime errors, 0 penetrations, 0 out of bounds,
+0 non-finite, 0 inside furniture, 0 ungrounded, purposeful states 2–12,
+every layout has a moving character, sitters seated where they exist, seat
+surface heights present are 0.495 m (desk / executive / conference / meeting),
+0.52 m (sofa) and 0.625 m (armchair).
+
+**0.625 m armchair in a live layout** (`startup/all`, via `ONE_ROOM.seatKind('armchair')`,
+measured with the mixer running, not from clip data): seat surface 0.625 m,
+seat clip variant `C`, body lift 0.158 m, hips bone y = 0.718 m (target
+0.625 + 0.085 × 0.966 = 0.707 m, 1.1 cm above the cushion), knee y = 0.543 m
+(thigh slopes down to the floor), ankle 0.117 m, toe 0.030 m (soles on the
+floor). Screenshot: `/scratchpad/screenshots/startup-all-sitter-seated-in-the-0-625-m-armchair-with-the-s.jpg`.
+
+**Talking pair fault fixed**: `conversation` interaction faults (60 in
+`startup/all`) came from a talker starting to converse while its partner was
+still walking over (distance > 2.2 m). A talker that arrives first now waits
+at its spot facing the partner until they are within 2.1 m.
+
+**Licensed animation sources**: see `docs/ANIMATION_ASSETS.md` — Ready Player
+Me animation library licence verified (free, RPM avatars only, no
+redistribution) and Mixamo FAQ verified (free with an Adobe ID, royalty-free
+for games); neither was downloaded, so nothing is claimed as integrated.
+

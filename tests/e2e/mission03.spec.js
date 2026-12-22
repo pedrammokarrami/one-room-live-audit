@@ -66,7 +66,9 @@ test('the player turns in place with the Turn clip, at a bounded rate', async ({
     const y0 = rt.player.yaw;
     let maxStep = 0, prev = rt.player.yaw, sawTurn = false, sawIdle = false;
     for (let i = 0; i < 40; i++) {
-      R.simulate(0.05, { input: { f: 0, s: 0, sprint: false, canMove: true, yaw: 0 } });
+      // The camera looks along Math.PI / 2 (see R.look above): the player turns
+      // in place to face that view direction.
+      R.simulate(0.05, { input: { f: 0, s: 0, sprint: false, canMove: true, yaw: Math.PI / 2 } });
       const y = rt.player.yaw;
       let d = y - prev; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
       maxStep = Math.max(maxStep, Math.abs(d)); prev = y;

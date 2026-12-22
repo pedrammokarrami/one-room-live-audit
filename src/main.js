@@ -1039,7 +1039,7 @@ function drawDebugOverlay() {
       'colliders ' + (info.colliders.length) + ' static · ' + info.recoveries.length + ' recoveries · ' + info.violations.length + ' interaction faults',
       'blue capsule · pink render root · green hips · feet green/amber · yellow nav · white workstation · diamond seat'
     ];
-    ui.el.debugStats.textContent = lines.join('\\n');
+    ui.el.debugStats.textContent = lines.join('\n');
   }
 }
 
