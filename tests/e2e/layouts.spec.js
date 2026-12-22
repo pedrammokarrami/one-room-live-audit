@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { boot, layouts, expectClean } from './helpers.js';
 
@@ -6,7 +7,7 @@ import { boot, layouts, expectClean } from './helpers.js';
    their places, and the room is simulated for 5 s while every body is checked
    for interpenetration, bounds, grounding, furniture overlap and runtime
    errors. This is the same sweep that produced the CI pass/fail table. */
-test('all 34 layouts: navigation, collision and animation free of faults', async ({ page }) => {
+test('all 34 layouts: navigation, collision and animation free of faults', async ({ page }, testInfo) => {
   test.setTimeout(1500000);
   await boot(page, 'low');
   const list = await layouts(page);
@@ -61,6 +62,8 @@ test('all 34 layouts: navigation, collision and animation free of faults', async
     expect(res.walked, label + ' did not move anyone').toBeGreaterThan(0);
   }
   console.log('LAYOUT SWEEP ' + report.filter(r => r.pass).length + '/' + report.length + ' PASS');
+  // Per-layout test report (uploaded with the Playwright evidence artifact).
+  fs.writeFileSync(testInfo.outputPath('per-layout-report.json'), JSON.stringify(report, null, 2));
   for (const r of report) {
     console.log((r.pass ? 'PASS' : 'FAIL') + ' ' + r.room + ' nav=' + r.navMs + 'ms chars=' + r.characters + ' npcMin=' + (+r.minNpc).toFixed(2) + ' playerMin=' + (+r.minPlayer).toFixed(2) + ' inside=' + r.inside + ' rec=' + r.recoveries + ' states=' + r.states.join(','));
   }
