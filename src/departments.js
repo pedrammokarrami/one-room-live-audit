@@ -625,8 +625,11 @@ const ceo = {
     const d = { x: -5.9, z: -2.65, ry: PI - 0.16, w: 2.4, d: 1.0, h: 0.77 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', base: 'walnut', legs: 'wood', modesty: 'wood', monitors: 2, monitorSpecs: [ctx.spec({ title: 'Founder Console', subtitle: 'EXECUTIVE OVERVIEW' }), ctx.spec({ kind: 'finance', title: 'Company Pulse', subtitle: 'REAL-TIME KPIs' })], lamp: true, drawerSide: 1, pad: true, notebook: true })));
     workerAtDesk(ctx, d, { suit: 0, gap: 0.56 });
-    K.conferenceChair(root, ctx.opt({ x: -6.65, z: -1.38, ry: PI + 0.08, material: 'leatherCognac', legs: 'walnut', col: false }));
-    K.conferenceChair(root, ctx.opt({ x: -5.1, z: -1.28, ry: PI - 0.12, material: 'leatherCognac', legs: 'walnut', col: false }));
+    // Founder's high-back office chair (executive) and a visitor's task chair
+    // (office), beside a guest conference chair: one seat of every kind.
+    K.officeChair(root, ctx.opt({ x: -6.65, z: -1.38, ry: PI + 0.08, high: true, base: 'brass', material: 'leatherCognac', legs: 'walnut' }));
+    K.officeChair(root, ctx.opt({ x: -5.1, z: -1.28, ry: PI - 0.12, base: 'steel', material: 'leatherCognac', legs: 'walnut' }));
+    K.conferenceChair(root, ctx.opt({ x: -7.55, z: -1.2, ry: PI + 0.16, material: 'leatherCognac', legs: 'walnut', col: false }));
     K.floorLamp(root, ctx.opt({ x: -8.45, z: -4.1, h: 1.78, meta: 'brass', shade: 0xf2e3cb, light: true, lights: ctx.lights, intensity: 16, distance: 7.5 }));
     // library shelf, left wall
     K.shelf(root, ctx.opt({ x: -11.35, z: -2.0, ry: PI / 2, w: 2.55, h: 2.45, d: 0.4, shelves: 5, material: 'walnutDark', seed: 11 }));
