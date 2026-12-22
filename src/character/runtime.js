@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PhysicsWorld, PHYS } from './physics.js';
 import { NavEngine } from './navigation.js';
 import { LocomotionController } from './locomotion.js';
+import { SEAT_POSE } from '../characters.js';
 
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — runtime
@@ -95,6 +96,116 @@ function makeWorkerBehavior(rt, ch, animName) {
       },
       next(rt2, c, t) { return t > 0.7 ? 'commute' : null; },
       exit(rt2, c) { c.replanned = false; }
+    }
+  }, 'commute');
+}
+
+/* A desk worker: walks to the task chair at its own desk, turns to the desk,
+   sits back onto the seat over the Sit clip, works at the keyboard (SitType),
+   stops typing to look at the screen (SitIdle), and every few turns stands
+   up, steps away from the desk, walks off and comes back. The visible state
+   is always what the body is doing: seated work is `atStation` while seated
+   and the clip is SitType, the pause is `observe` with SitIdle, standing up
+   is `standUp` with the StandUp clip. */
+function makeDeskWorkerBehavior(rt, ch) {
+  const seat = ch.seat;
+  const appr = seat.approach;
+  const SIT_TIME = 0.9, STAND_TIME = 0.7;
+  const glide = (rt2, c, dt) => {
+    const g = c.seatGlide; if (!g) return;
+    const u = Math.min(1, g.t / g.dur);
+    const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+    rt2.glideChar(c, g.fromX + (g.toX - g.fromX) * e, g.fromZ + (g.toZ - g.fromZ) * e);
+    g.t += dt;
+  };
+  return new StateMachine(rt, ch, {
+    commute: {
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, appr.x, appr.z, { tol: 0.18, speed: 1.3 }); },
+      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
+      next(rt2, c, t) { if (rt2.arrived(c)) return 'turnToSeat'; return c.recovered ? 'replan' : (t > 30 ? 'replan' : null); }
+    },
+    replan: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); c.replanned = false; },
+      update(rt2, c, dt, t) { rt2.hold(c); if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, appr.x, appr.z, { tol: 0.18, speed: 1.25 }); } },
+      next(rt2, c, t) { return t > 0.7 ? 'commute' : null; },
+      exit(rt2, c) { c.replanned = false; }
+    },
+    turnToSeat: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Turn', 0.25); c.seatGlide = null; },
+      update(rt2, c) { rt2.hold(c); rt2.faceYaw(c, seat.ry); },
+      next(rt2, c) {
+        if (seat.occupiedBy && seat.occupiedBy !== c) return 'stepAside';
+        return Math.abs(angleTo(c.yaw, seat.ry)) < 0.1 ? 'sitDown' : null;
+      }
+    },
+    sitDown: {
+      enter(rt2, c) {
+        rt2.hold(c);
+        c.seatTaken = !!(seat.occupiedBy && seat.occupiedBy !== c);
+        if (c.seatTaken) return;
+        seat.occupiedBy = c;
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, t: 0, dur: SIT_TIME };
+        rt2.faceYaw(c, seat.ry, true);
+        rt2.setAnim(c, 'Sit', 0.12);
+      },
+      update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
+      exit(rt2, c) { c.seatGlide = null; },
+      next(rt2, c) {
+        if (c.seatTaken) return 'stepAside';
+        return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'atStation' : null;
+      }
+    },
+    atStation: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'SitType', 0.25); c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id }; },
+      update(rt2, c) { rt2.hold(c); },
+      exit(rt2, c) { c.interaction = null; },
+      next(rt2, c, t) { return t > 14 + (c.seed % 5) * 3 ? 'observe' : null; }
+    },
+    observe: {
+      enter(rt2, c) {
+        rt2.hold(c); rt2.setAnim(c, 'SitIdle', 0.3);
+        c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id };
+        c.workCycles = (c.workCycles || 0) + 1;
+        c.leaveNext = c.workCycles % 3 === 0;
+      },
+      update(rt2, c) { rt2.hold(c); },
+      exit(rt2, c) { c.interaction = null; },
+      next(rt2, c, t) { return t > (c.leaveNext ? 2.4 : 2.8) ? (c.leaveNext ? 'standUp' : 'atStation') : null; }
+    },
+    standUp: {
+      enter(rt2, c) {
+        rt2.hold(c);
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, t: 0, dur: STAND_TIME };
+        rt2.setAnim(c, 'StandUp', 0.12);
+      },
+      update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
+      exit(rt2, c) { c.seatGlide = null; if (seat.occupiedBy === c) seat.occupiedBy = null; },
+      next(rt2, c) { return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'stepAside' : null; }
+    },
+    stepAside: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle', 0.25); c.faceYaw(c, seat.ry, true); },
+      update(rt2, c) { rt2.hold(c); },
+      next(rt2, c, t) { return t > 1.6 ? 'wander' : null; }
+    },
+    wander: {
+      enter(rt2, c) {
+        rt2.setAnim(c, 'Walk');
+        let gx = appr.x, gz = appr.z;
+        for (let i = 0; i < 5; i++) {
+          const cand = rt2.nav.randomNear(appr.x, appr.z, 2.4);
+          if (!cand.success) continue;
+          const d = Math.hypot(cand.randomPoint.x - appr.x, cand.randomPoint.z - appr.z);
+          if (d > 0.9 && d < 2.5) { gx = cand.randomPoint.x; gz = cand.randomPoint.z; break; }
+        }
+        rt2.requestGoal(c, gx, gz, { tol: 0.3, speed: 1.22 });
+      },
+      update(rt2, c) { rt2.setAnim(c, 'Walk'); },
+      next(rt2, c, t) { if (rt2.arrived(c)) return 'linger'; return c.recovered ? 'commute' : (t > 12 ? 'commute' : null); }
+    },
+    linger: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); },
+      update(rt2, c) { rt2.hold(c); },
+      next(rt2, c, t) { return t > 1.6 + (c.seed % 3) * 0.7 ? 'commute' : null; }
     }
   }, 'commute');
 }
@@ -304,12 +415,15 @@ export class CharacterRuntime {
     const specs = (cfg.characters || []).slice(0, this.maxNpc);
     this.crowd = this.nav.createCrowd(Math.max(6, specs.length + 2));
 
-    // Seat registry: every registered chair with its anchor, facing, approach
-    // and exit on the NavMesh, and its occupancy/reservation state.
+    // Seat registry: every registered chair with its anchor, the seat surface
+    // height, the facing the sitter takes, and an approach point in front of
+    // the chair on the NavMesh where the sitter stands before sitting down
+    // and after standing up.
     this.seats = (cfg.seats || []).map((s, i) => {
-      const n = this.nav.nearestPoint(s.x, s.z);
-      const ap = n.success ? { x: n.point.x, z: n.point.z } : { x: s.x, z: s.z };
-      return { id: i + 1, kind: s.kind || 'chair', x: s.x, z: s.z, ry: s.ry || 0, anchor: { x: s.x, z: s.z }, approach: ap, exit: ap, occupiedBy: null, reservedBy: null };
+      const ry = s.ry || 0;
+      const y = Number.isFinite(s.y) ? s.y : SEAT_POSE.refY;
+      const ap = this._approachPoint(s.x, s.z, Math.sin(ry), Math.cos(ry));
+      return { id: i + 1, kind: s.kind || 'chair', x: s.x, z: s.z, y, ry, anchor: { x: s.x, z: s.z }, approach: ap, exit: ap, occupiedBy: null, reservedBy: null };
     });
     for (const s of this.seats) this.seatById.set(s.id, s);
 
@@ -337,17 +451,25 @@ export class CharacterRuntime {
         a.partner = b; b.partner = a; break;
       }
     }
-    // Reserve seats for every sitter: one free seat each, spaced apart.
+    // Reserve seats: a sitter role takes the free seat nearest its place, and
+    // a desk worker takes the task chair at its own desk (nearest free seat
+    // within arm's reach, never one across the room).
     let seatless = 0;
     for (const ch of this.list) {
-      if (ch.isPlayer || ch.spec.role !== 'sitter') continue;
-      const seat = this.reserveSeat(ch, ch.spec.x, ch.spec.z);
-      if (!seat) seatless++;
+      if (ch.isPlayer) continue;
+      if (ch.spec.role === 'sitter') {
+        const seat = this.reserveSeat(ch, ch.spec.x, ch.spec.z);
+        if (!seat) seatless++;
+      } else if (ch.spec.activity === 'type' && ch.spec.role === 'worker') {
+        const seat = this.reserveSeat(ch, ch.spec.x, ch.spec.z, 1.0);
+        if (!seat) seatless++;
+      }
     }
     for (const ch of this.list) {
       if (ch.isPlayer) { ch.sm = null; continue; }
       const spec = ch.spec;
       if (spec.role === 'sitter' && ch.seat) ch.sm = makeSitterBehavior(this, ch);
+      else if (spec.activity === 'type' && spec.role === 'worker' && ch.seat) ch.sm = makeDeskWorkerBehavior(this, ch);
       else if (spec.role === 'walker' || spec.activity === 'walk' || spec.role === 'sitter') ch.sm = makePatrolBehavior(this, ch);
       else if (ch.partner) ch.sm = makeTalkBehavior(this, ch, ch.partner, spec.role === 'talker' ? 'Talk' : 'Listen');
       else if (spec.role === 'presenter' || spec.activity === 'present') ch.sm = makeWorkerBehavior(this, ch, 'Present');
@@ -365,9 +487,39 @@ export class CharacterRuntime {
     };
   }
 
+  /* The point in front of a chair where a sitter stands before sitting down
+     and after standing up: the nearest NavMesh point to the floor in front of
+     the cushion, never an invented coordinate. When the chair sits against a
+     desk the NavMesh edge is closer than the ideal stance, so the nearest
+     walkable point to the first candidate that is itself walkable wins, and
+     the closest NavMesh point found is the fallback. */
+  _approachPoint(x, z, fx, fz) {
+    // In front of the chair first; then directly behind it (a desk chair has
+    // no walkable floor between it and the desk, so its stance is behind the
+    // backrest); then the sides.
+    const tries = [[0.5, 0], [0.62, 0], [0.5, Math.PI], [0.7, Math.PI], [0.75, 0.5], [0.75, -0.5], [0.9, 0], [0.9, 1.0], [0.9, -1.0]];
+    let best = null, bestD = Infinity;
+    for (const [r, a] of tries) {
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const cx = x + (fx * ca + fz * sa) * r, cz = z + (fz * ca - fx * sa) * r;
+      const n = this.nav.nearestPoint(cx, cz);
+      if (!n.success) continue;
+      const d = Math.hypot(n.point.x - cx, n.point.z - cz);
+      // An edge of the NavMesh this close to the stance is that stance: the
+      // NavMesh is eroded away from the furniture, so the boundary in front
+      // of a chair at a desk is the closest walkable spot to it.
+      if (d < 0.32) return { x: n.point.x, z: n.point.z };
+      if (d < bestD) { bestD = d; best = { x: n.point.x, z: n.point.z }; }
+    }
+    const at = this.nav.nearestPoint(x, z);
+    if (best) return best;
+    return at.success ? { x: at.point.x, z: at.point.z } : { x, z };
+  }
+
   /* Pick a free seat near (x, z), keep this sitter's seat at least
-     SEAT_SPACING from every other reserved anchor, and reserve it. */
-  reserveSeat(ch, x, z) {
+     SEAT_SPACING from every other reserved anchor, and reserve it. A seat
+     farther than maxDist from (x, z) is not this character's seat. */
+  reserveSeat(ch, x, z, maxDist = Infinity) {
     let best = null, bestD = Infinity;
     for (const s of this.seats) {
       if (s.reservedBy && s.reservedBy !== ch) continue;
@@ -378,13 +530,25 @@ export class CharacterRuntime {
         if (Math.hypot(o.anchor.x - s.anchor.x, o.anchor.z - s.anchor.z) < SEAT_SPACING) { ok = false; break; }
       }
       const d = Math.hypot(s.x - x, s.z - z);
-      if (ok && d < bestD) { bestD = d; best = s; }
+      if (ok && d <= maxDist && d < bestD) { bestD = d; best = s; }
     }
     if (!best) return null;
     best.reservedBy = ch;
     ch.seat = best;
     ch.home = { x: best.approach.x, z: best.approach.z, ry: best.ry };
+    this._seatSetup(ch, best);
     return best;
+  }
+
+  /* Put a body on its real seat: the seated clip variant whose thighs slope
+     down for a taller chair (so the soles stay on the floor), and the height
+     the body has to come up by to stand its soles back on the floor. */
+  _seatSetup(ch, seat) {
+    const scale = ch.scale || 1;
+    const high = seat.y > SEAT_POSE.highY;
+    ch.sitSuffix = high ? 'C' : '';
+    const tilt = high ? SEAT_POSE.highTilt : SEAT_POSE.refTilt;
+    ch.seatLift = SEAT_POSE.thighLen * scale * Math.sin(tilt);
   }
 
   _createChar(spec, identity, opts) {
@@ -414,6 +578,7 @@ export class CharacterRuntime {
     const id = this.nextId++;
     char.id = id; char.isPlayer = isPlayer; char.identity = identity;
     char.radius = radius; char.height = height;
+    char.scale = height / ((this.characters && this.characters.baseHeight) || 1.873);
     char.x = sx; char.z = sz;
     char.yaw = (spec.ry || 0) + Math.PI;
     char.wantYaw = char.yaw;
@@ -693,6 +858,22 @@ export class CharacterRuntime {
     this._syncVisuals();
   }
 
+  /* How far the clip has folded into the seated pose right now: read from the
+     action's own time, so the lift of the body and the fold of the legs
+     always match the frame that is on screen. */
+  _seatFactor(ch) {
+    if (!ch.seat || !ch.anim) return 0;
+    const cur = ch.anim.current;
+    if (cur === 'SitIdle' || cur === 'SitType') return 1;
+    if (cur !== 'Sit' && cur !== 'StandUp') return 0;
+    const act = ch.anim.clip(cur);
+    const clip = act && act.getClip ? act.getClip() : null;
+    const dur = clip && clip.duration ? clip.duration : 1;
+    const u = Math.min(1, Math.max(0, ((act && act.time) || 0) / dur));
+    const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+    return cur === 'Sit' ? e : 1 - e;
+  }
+
   _fixedStep(h) {
     this.time += h; this.stepIndex++;
     const p = this.player;
@@ -739,6 +920,7 @@ export class CharacterRuntime {
     if (p.z === prevZ && p.vz !== 0) p.vz *= 0.4;
     const mx = res.x - prevX, mz = res.z - prevZ;
     p.speed = Math.hypot(mx, mz) / h;
+    p.pvx = mx / h; p.pvz = mz / h;
     if (p.speed > 0.12) p.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
     const diff = angleTo(p.yaw, p.wantYaw);
     p.yaw += diff * Math.min(1, h * 9.5);
@@ -769,7 +951,7 @@ export class CharacterRuntime {
       if (ch.hold) {
         const res = this.physics.moveCharacter(ch.actor, 0, -0.06, 0);
         ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
-        ch.speed = 0;
+        ch.speed = 0; ch.pvx = 0; ch.pvz = 0;
         // A held character still turns toward its wanted facing, at a limited
         // rate (turning in place: glancing around, turning to a chair).
         const diff = angleTo(ch.yaw, ch.wantYaw);
@@ -795,6 +977,7 @@ export class CharacterRuntime {
     ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
     const mx = res.x - prevX, mz = res.z - prevZ;
     ch.speed = Math.hypot(mx, mz) / h;
+    ch.pvx = mx / h; ch.pvz = mz / h;
     if (ch.speed > 0.05) ch.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
     const diff = angleTo(ch.yaw, ch.wantYaw);
     ch.yaw += diff * Math.min(1, h * 6.5);
@@ -880,10 +1063,19 @@ export class CharacterRuntime {
     if (this.violations.length > 60) this.violations.shift();
   }
 
+  /* The avatar is drawn at the point physics actually resolved: the capsule
+     base is the body's own height, and the controller holds it groundOffset
+     above the floor (see PHYS.groundOffset), so the model is lowered by that
+     gap to stand its soles on the floor. A seated character is lifted onto
+     the real seat surface (see reserveSeat). */
   _syncVisuals() {
     for (const ch of this.list) {
       if (!ch.group) continue;
-      ch.group.position.set(ch.x, 0, ch.z);
+      let y = 0;
+      if (ch.actor) y = Math.max(0, this.physics.position(ch.actor).y - PHYS.groundOffset);
+      if (ch.seat && ch.seatLift > 0) y += ch.seatLift * this._seatFactor(ch);
+      ch.renderY = y;
+      ch.group.position.set(ch.x, y, ch.z);
     }
   }
 
@@ -990,9 +1182,12 @@ export class CharacterRuntime {
       ch.recoverCount = 0; ch.recovered = false; ch.stuckTime = 0;
       if (ch.sm) {
         const cur = ch.sm.currentName || 'patrol';
-        const resting = ['atStation', 'seated', 'sitDown', 'standUp', 'turnToSeat', 'avoid', 'stepAside', 'pause', 'idle', 'observe', 'interact'];
-        const back = (cur === 'converse' || cur === 'replan') ? (ch.seat ? 'toSeat' : (ch.partner ? 'approach' : 'commute'))
-          : resting.includes(cur) ? (ch.seat ? 'toSeat' : (ch.spec.activity === 'walk' ? 'patrol' : 'commute')) : cur;
+        const resting = ['atStation', 'seated', 'sitDown', 'standUp', 'turnToSeat', 'avoid', 'stepAside', 'pause', 'idle', 'observe', 'interact', 'wander', 'linger'];
+        // A sitter starts at its seat, a desk worker at its desk, a walker on
+        // its patrol: whatever the behaviour's own entry state is called.
+        const seatBack = ch.sm.states.toSeat ? 'toSeat' : 'commute';
+        const back = (cur === 'converse' || cur === 'replan') ? (ch.seat ? seatBack : (ch.partner ? 'approach' : 'commute'))
+          : resting.includes(cur) ? (ch.seat ? seatBack : (ch.spec.activity === 'walk' ? 'patrol' : 'commute')) : cur;
         ch.sm.go(back, true);
       }
     }
@@ -1015,6 +1210,7 @@ export class CharacterRuntime {
     seat.reservedBy = sitter;
     sitter.seat = seat;
     sitter.home = { x: seat.approach.x, z: seat.approach.z, ry: seat.ry };
+    this._seatSetup(sitter, seat);
     sitter.sm = makeSitterBehavior(this, sitter);
     this.teleportChar(sitter, seat.approach.x, seat.approach.z, false);
     this._placeAgent(sitter);
@@ -1026,14 +1222,24 @@ export class CharacterRuntime {
     const chars = [];
     for (const ch of this.list) {
       const corners = ch.agent ? ch.agent.corners() : null;
+      const ap = ch.agent ? ch.agent.position() : null;
+      const phys = ch.actor ? this.physics.position(ch.actor) : null;
       chars.push({
         id: ch.id, role: ch.role, isPlayer: !!ch.isPlayer, state: ch.sm ? ch.sm.currentName : 'player',
         anim: ch.anim ? ch.anim.current : null, x: +ch.x.toFixed(2), z: +ch.z.toFixed(2),
         yaw: +((ch.yaw - Math.PI)).toFixed(2), speed: +ch.speed.toFixed(2),
+        pvx: +((ch.pvx || 0)).toFixed(2), pvz: +((ch.pvz || 0)).toFixed(2),
         grounded: !!ch.grounded, collisions: ch.collisions,
+        // where each layer actually is: the physics capsule, the rendered root,
+        // the NavMesh agent, and the seat the character is on
+        capY: phys ? +phys.y.toFixed(3) : null,
+        renderY: ch.group ? +ch.group.position.y.toFixed(3) : null,
+        nav: ap ? { x: +ap.x.toFixed(2), z: +ap.z.toFixed(2) } : null,
+        seatY: ch.seat ? +ch.seat.y.toFixed(3) : null,
         goal: ch.goal ? { x: +ch.goal.x.toFixed(2), z: +ch.goal.z.toFixed(2) } : null,
         corners: corners ? corners.map(p => ({ x: +p.x.toFixed(2), z: +p.z.toFixed(2) })) : null,
         interaction: ch.interaction ? ch.interaction.kind : null,
+        work: ch.interaction && ch.interaction.x !== undefined ? { x: +ch.interaction.x.toFixed(2), z: +ch.interaction.z.toFixed(2) } : null,
         seat: ch.seat ? ch.seat.id : null,
         recoveries: ch.recoverCount || 0, replans: ch.replanCount || 0, seesPlayer: !!ch.seesPlayer
       });
@@ -1051,7 +1257,7 @@ export class CharacterRuntime {
       characters: this.list.length, npcs: this.list.length - 1,
       recoveries: this.recoveries.slice(), violations: this.violations.slice(),
       seats: this.seats.map(s => ({
-        id: s.id, kind: s.kind, x: +s.x.toFixed(2), z: +s.z.toFixed(2), ry: +s.ry.toFixed(2),
+        id: s.id, kind: s.kind, x: +s.x.toFixed(2), z: +s.z.toFixed(2), y: +s.y.toFixed(3), ry: +s.ry.toFixed(2),
         approach: { x: +s.approach.x.toFixed(2), z: +s.approach.z.toFixed(2) },
         exit: { x: +s.exit.x.toFixed(2), z: +s.exit.z.toFixed(2) },
         occupiedBy: s.occupiedBy ? s.occupiedBy.id : null, reservedBy: s.reservedBy ? s.reservedBy.id : null

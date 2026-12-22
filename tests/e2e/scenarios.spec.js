@@ -247,7 +247,7 @@ test('S8 — an NPC reaches its workstation and stops naturally', async ({ page 
   expect(r.out.length).toBeGreaterThan(0);
   for (const w of r.out) {
     expect(w.state, 'worker ' + w.id + ' state').toBe('atStation');
-    expect(w.anim, 'worker ' + w.id + ' animation').toBe('Type');
+    expect(w.anim, 'worker ' + w.id + ' animation').toBe('SitType');
     expect(w.d, 'worker ' + w.id + ' distance to its workstation').toBeLessThan(0.45);
     expect(w.speed, 'worker ' + w.id + ' residual speed').toBeLessThan(0.05);
   }

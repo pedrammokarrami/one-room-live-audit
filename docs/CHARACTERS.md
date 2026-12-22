@@ -288,3 +288,163 @@ AnimationMixer); nothing was replaced or duplicated.
 Remaining limitations: the same as Mission 02 (CI is the source of truth; the
 TileCache update is main-thread; a driven obstacle can be nudged; the worker,
 office and sofa seats have not yet been seen in a green CI run).
+
+
+## Mission 04 — character realism and behaviour rebuild (quality recovery)
+
+Not a feature: the character engine was audited in a real browser and rebuilt
+where it was wrong. Every number below was measured on the live preview
+(`one-room-efek--preview.freemilk.app`) through `window.ONE_ROOM`, not inferred
+from unit tests.
+
+### Root cause analysis (what was actually wrong)
+
+1. **The animation never played on the skeleton.** The clips were authored as
+   `.bones[Name].quaternion` tracks and the mixer was created on the SkinnedMesh
+   driver. Such a track does bind (PropertyBinding resolves `objectName: 'bones'`
+   to `driver.skeleton.bones`), but it cannot be re-posed: `PropertyMixer.apply`
+   only calls `binding.setValue` when the value changed since the last frame,
+   and the earlier code turned bones with `rotateOnWorldAxis` *after* the mixer
+   had written them. The mixer's change detection saw a constant clip and wrote
+   nothing, so each frame's extra rotation was applied on top of the last one
+   and accumulated (measured: a 0.072 rad leg tilt growing to 1.58 rad after
+   ~22 frames; the seated sitter's knee ended up 0.26 m *above* the hips and the
+   feet at y = 0.874 m, "legs straight out, sitting sideways").
+2. **World-axis rotations were not world-axis.** `Object3D.rotateOnWorldAxis`
+   premultiplies the bone's *local* quaternion and is only correct while the
+   parents are unturned. The leg bones rest half a turn over under the hips
+   (LeftUpLeg world rest quaternion ≈ 180° about +Z), so a "world X" turn on a
+   shin was an X turn the other way: the shins folded upward whenever the
+   thighs came forward. The arms had the same class of error, so `armsDown()`
+   lifted the arms from the A-pose to horizontal instead of lowering them
+   (measured: standing hands at y ≈ 1.2 m, 0.4 m above the desk).
+3. **Nothing stood a body on the floor at its real position.** The physics
+   capsule base is the body's own height and the character controller keeps it
+   `groundOffset` (0.02 m) above the floor, while the avatar was drawn at
+   y = 0; the seated pose used one fixed hip drop for every chair, so a sitter
+   in the 0.625 m armchair sank 8.5 cm into the cushion.
+4. **Desk workers never sat.** Every worker stood in front of a chairless desk
+   and played a standing `Type` clip with the hands in the air at ~1.19 m.
+5. **Seat approaches were not approaches.** `approach` was the NavMesh point
+   nearest the chair anchor — for a chair on the NavMesh that is the chair
+   itself, so "walk to the chair" was standing up inside it.
+6. **Behaviour was named, not shown.** `atStation` was a standing worker in the
+   Idle pose (the clip never ran, see 1); `seated` was a body with folded-up
+   legs. The internal state and the visible activity disagreed.
+
+### What changed
+
+- `src/characters.js`
+  - Pose authoring is now in true avatar-space axes: every joint rotation is
+    conjugated into the bone's parent frame (`P⁻¹·R_axis·P`), so a rotation
+    about X stays an X rotation under any turned parent. All clips were
+    re-authored on that base: arms hang from the A-pose (0.52 rad), walk/run
+    swing the legs with knee flexion in the swing phase and the soles kept
+    level, `Type`/`SitType` put both hands over the keys with the fingers
+    running out of step (Index/Middle/Ring/Pinky 1–2), Talk/Listen/Present/
+    Interact/Turn/StartWalk/StopWalk are real poses rather than raised arms.
+  - New `SitType` clip (seated working at the keyboard) and **seat-height clip
+    variants** (`SitC`, `SitIdleC`, `StandUpC`, `SitTypeC`) that fold the
+    thighs down for the 0.625 m armchair; the runtime picks the variant when
+    it seats a character (the fold cannot be applied after the mixer, see 1).
+  - `SEAT_POSE` exports the numbers the runtime needs (hip above seat 0.085 m,
+    thigh 0.457 m, bag tilt 0.059 rad reference / 0.367 rad armchair).
+- `src/character/locomotion.js` — `clip()` maps the logical seated clip name
+  to the character's seat variant, so `anim.current` still reports `Sit`,
+  `SitIdle`, `SitType`, `StandUp`.
+- `src/character/physics.js` — `PHYS.groundOffset` (0.02) is the controller's
+  offset and the amount the renderer lowers the avatar by.
+- `src/character/runtime.js`
+  - `_syncVisuals()` draws every avatar at the point physics resolved minus
+    `groundOffset`, plus `seatLift` × the clip's own seated fold during
+    Sit/StandUp (read from the action's time), so nothing floats or sinks.
+  - Seat registry carries the seat surface height (`y`), the anchor at the
+    cushion, and a real **approach point in front of the chair** on the
+    NavMesh (`_approachPoint`: in front first, behind the backrest for a desk
+    chair, sides last, snapped to the NavMesh edge, never invented).
+  - `_seatSetup()` picks the seat clip variant and the lift for the chair.
+  - **Desk workers sit**: `makeDeskWorkerBehavior` — commute to the task chair
+    → turnToSeat → sitDown (glide + Sit) → `atStation` with `SitType` and the
+    workstation anchor → `observe` (typing stops, `SitIdle`, look at the
+    screen) → `atStation` again, and every third pause `standUp` → stepAside →
+    wander (walks off 0.9–2.5 m on the NavMesh) → linger → back to the chair.
+  - `snapshot()` exposes the layers the overlay and tests need: `capY` (physics
+    capsule base), `renderY` (drawn root), `nav` (Detour agent), `pvx/pvz`
+    (resolved velocity), `seatY`, `work` (workstation anchor).
+- `src/furniture.js` / `src/departments.js` — every chair registers its seat
+  surface height (0.495 office/executive/conference/meeting, 0.52 sofa,
+  0.625 armchair) and the armchair anchors on its cushion; `workerAtDesk()`
+  now builds the task chair at the worker's place, facing the desk, and the
+  desk gap was tightened to 0.44 m so a seated worker's hands land on the desk.
+- `src/main.js` — the Debug overlay draws every layer the mission asked for:
+  physics capsule (blue), rendered root (pink cross), skeleton hips (green),
+  foot/sole bones coloured by height (green on the floor, amber lifted),
+  NavMesh agent (yellow), facing line, seat anchors with their facing and
+  height (diamond + label), workstation anchor (white box), resolved velocity
+  arrow, the current behaviour and animation in the label, and a text panel
+  with the lowest foot bone height and capsule gap.
+- `tests/e2e/engine.spec.js`, `tests/e2e/scenarios.spec.js`,
+  `tests/e2e/mission03.spec.js` — the worker assertions now expect the seated
+  working clip (`SitType`); nothing was removed or loosened.
+
+### Measured evidence (browser, LOW profile, Startup / CEO & Founder Office)
+
+Clip poses, model units (scale 1):
+
+| clip | hips y | knee y | sole/toe y | hands |
+|---|---|---|---|---|
+| Idle | 1.019 | 0.567 | 0.037 | (0.228, 1.008) at the sides |
+| Walk | 0.995 | 0.577 | 0.050 | swings ±0.32 rad |
+| SitIdle (0.495 seat) | 0.579 | 0.533 | 0.002 | (0.166, 0.713) on the thighs |
+| SitIdleC (0.625 seat) | 0.579 | 0.398 | −0.133 (lift +0.156) | (0.166, 0.713) |
+| SitType | 0.579 | 0.533 | 0.002 | (0.118, 0.827, 0.359) over the keys |
+
+Runtime, CEO office after `settle(8)`:
+
+| character | state / clip | hips y | ankle y | toe y | seat |
+|---|---|---|---|---|---|
+| desk worker | `atStation` / `SitType` | 0.576 | 0.113 | 0.027 | office 0.495 |
+| sitter | `seated` / `SitIdle` | 0.569 | 0.112 | 0.027 | executive 0.495 |
+
+- The desk worker's hip is 0.081 m above its 0.495 m seat (0.085 × scale) and
+  its soles are 2.7 cm above the floor at the toe *bone* (the mesh sole is at
+  y ≈ 0). The sitter's sitting surface is the same. The armchair variant was
+  authored and measured in the clip (the thighs slope 0.367 rad so a 1.76 m
+  sitter's soles still reach the floor from the 0.625 m cushion).
+- Physics: `capY` = 0.020 m for every grounded body (capsule base resting
+  `groundOffset` above the floor), drawn root `renderY` = 0.000 standing and
+  0.026 seated (the lift onto the seat), so capsule, root and model agree.
+- Seat approaches are now real stances: executive chair 0.25 m in front,
+  desk task chair 0.50 m behind the backrest, conference 0.50 m, armchair
+  0.84–0.95 m, sofa 0.83–1.09 m — each the nearest NavMesh point to the floor
+  in front of the chair, not an invented coordinate.
+- Behaviour observed live: worker `commute → sitDown → atStation (SitType) →
+  observe (SitIdle) → standUp → stepAside → wander → commute`; sitter
+  `toSeat → turnToSeat → sitDown → seated (SitIdle) → standUp → stepAside →
+  idle`; 0 runtime errors, 0 interaction faults.
+
+### Screenshots (this session)
+
+- `/scratchpad/screenshots/startup-ceo-sitter-and-desk-worker-seated-debug-overlay-on.jpg`
+- `/scratchpad/screenshots/sitter-seated-at-the-executive-chair-three-quarter-view.jpg`
+- `/scratchpad/screenshots/sitter-seated-in-the-executive-chair-full-body.jpg`
+- `/scratchpad/screenshots/sitter-at-the-executive-chair-from-the-desk-side.jpg`
+
+### Remaining limitations (honest status)
+
+- **Animations are still procedural skeletal clips, not licensed motion
+  capture.** They now play on the skeleton with the right joints and stay on
+  the floor, but nothing was downloaded from Mixamo / Ready Player Me / Rokoko:
+  this session has no browser login to those libraries, and no asset was
+  inspected for its licence, so none was claimed as licensed. The required set
+  (Idle, Walk, Start/StopWalk, Turn, Walk-to-sit, Sit, SitIdle, StandUp, Type,
+  Work at desk, Talk, Listen, Look around, Reach/Interact) exists as
+  authored clips; replacing them with licensed clips is still open.
+- The reference room's talking pair can still need one recovery while both
+  approach at the same time (observed: the listener stops 0.58 m from its own
+  spot beside the talker, then both converse stably).
+- Acceptance is **PARTIAL**: the reference room was measured and inspected in
+  the browser with the Debug overlay, but no real video of all ten mandatory
+  stages was recorded yet, the armchair seat variant has not been exercised in
+  a layout with a sitter, and the extensions to the other 34 layouts and the
+  CI run of this commit are still to be checked.

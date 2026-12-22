@@ -24,13 +24,15 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
   const ACCENT_REACH = 6.5;
   const ctx = {
     identity, dept, mode, mats, K, screenManager,
+    root: null,   // the group a builder's furniture hangs from (set before it runs)
     accent: dept.accent || identity.accent,
     style: dept.style || 'dark',
     colliders, screens, lights, characterSpecs, seats,
     ctx: { col(x, z, hw, hd, ry = 0) { colliders.push({ x, z, hw, hd, ry: ry || 0 }); } },
     /* A chair registers its seat so a sitter can find it: its anchor, the
-       direction the sitter faces (the chair's own facing) and its kind. */
-    seat(x, z, ry = 0, kind = 'chair') { seats.push({ x, z, ry: ry || 0, kind }); },
+       direction the sitter faces (the chair's own facing), its kind and the
+       height of the surface the sitter's hips rest on. */
+    seat(x, z, ry = 0, kind = 'chair', y = 0.46) { seats.push({ x, z, ry: ry || 0, kind, y }); },
     spec(overrides = {}) {
       return Object.assign({ kind: dept.screenKind, title: dept.screenTitle, subtitle: dept.screenSub, accent: (overrides.accent || dept.accent || identity.accent), style: dept.style || 'dark', dept: dept.name }, overrides);
     },
@@ -56,8 +58,14 @@ function addWorker(ctx, x, z, ry, o = {}) {
   ctx.characterSpecs.push(Object.assign({ role: o.role || 'worker', x, z, ry, activity: o.activity || 'type', suit: o.suit ?? 0, height: o.height ?? 1.78, seed: ctx.characterSpecs.length + 1 }, o));
 }
 function workerAtDesk(ctx, d, o = {}) {
-  const ry = d.ry || 0; const off = (d.d || 0.8) / 2 + (o.gap ?? 0.47);
-  addWorker(ctx, d.x + Math.sin(ry) * off, d.z + Math.cos(ry) * off, ry, Object.assign({ activity: 'type' }, o));
+  const ry = d.ry || 0; const off = (d.d || 0.8) / 2 + (o.gap ?? 0.44);
+  const x = d.x + Math.sin(ry) * off, z = d.z + Math.cos(ry) * off;
+  addWorker(ctx, x, z, ry, Object.assign({ activity: 'type' }, o));
+  // Every desk has a task chair at the worker's place, facing the desk: it is
+  // the seat the worker sits on, registered like every other chair.
+  if (ctx.root && o.chair !== false) {
+    ctx.K.officeChair(ctx.root, ctx.opt({ x, z, ry: ry + PI, material: o.chairMaterial || 'leatherCharcoal', base: 'steel' }));
+  }
 }
 function addTalkers(ctx, x1, z1, x2, z2, o = {}) {
   const r1 = face(x1, z1, x2, z2), r2 = face(x2, z2, x1, z1);
@@ -250,11 +258,11 @@ const lab = {
     K.desk(root, ctx.opt(Object.assign({}, dA, { top: 'graphite', body: 'graphite', base: 'steel', monitors: 0, drawers: true, accessories: false, mug: false, notebook: false, pad: false, lamp: false })));
     K.oscilloscope(root, { x: -8.85, baseY: 0.905, z: -4.47, ry: 0.08, accent: ctx.accent });
     K.productObject(root, { x: -7.95, y: 0.9, z: -4.42, type: 'device', scale: 0.72, accent: ctx.accent, body: 'blackLacquer', ry: -0.2 });
-    workerAtDesk(ctx, dA, { suit: 1, gap: 0.46 });
+    workerAtDesk(ctx, dA, { suit: 1, gap: 0.44 });
     // research bench B
     const dB = { x: -8.45, z: -1.95, ry: -0.04, w: 2.05, d: 0.82, h: 0.9 };
     K.desk(root, ctx.opt(Object.assign({}, dB, { top: 'whiteLacquer', body: 'whiteLacquer', base: 'steel', monitors: 1, monitorSpec: ctx.secondarySpec({ title: 'Experiment Log', subtitle: 'RUN 041 · LIVE' }), drawers: true, accessories: true, lamp: true, mug: true })));
-    workerAtDesk(ctx, dB, { suit: 2, gap: 0.46 });
+    workerAtDesk(ctx, dB, { suit: 2, gap: 0.44 });
     // central experiment island
     const isl = { x: 0.0, z: -0.95, ry: 0.0, w: 3.2, d: 1.0, h: 0.9 };
     K.desk(root, ctx.opt(Object.assign({}, isl, { top: 'graphite', body: 'graphite', base: 'steel', monitors: 0, drawers: false, modesty: false, accessories: false, mug: false, notebook: false, pad: false, lamp: false })));
@@ -465,10 +473,10 @@ const finance = {
     // finance bench
     const dA = { x: -5.65, z: -3.75, ry: 0.02, w: 2.1, d: 0.84, h: 0.76 };
     K.desk(root, ctx.opt(Object.assign({}, dA, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec({ title: 'Finance Bench', subtitle: 'CLOSE & FORECAST' }), ctx.spec({ kind: 'finance', title: 'Ledger', subtitle: 'MAY CLOSE' })], lamp: true, drawerSide: -1 })));
-    workerAtDesk(ctx, dA, { suit: 0, gap: 0.46 });
+    workerAtDesk(ctx, dA, { suit: 0, gap: 0.44 });
     const dB = { x: -3.35, z: -3.75, ry: -0.02, w: 2.1, d: 0.84, h: 0.76 };
     K.desk(root, ctx.opt(Object.assign({}, dB, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec({ kind: 'finance', title: 'Planning', subtitle: 'DRIVER MODEL' }), ctx.spec({ kind: 'ops', title: 'Ops Telemetry', subtitle: 'THROUGHPUT' })], lamp: true, drawerSide: 1 })));
-    workerAtDesk(ctx, dB, { suit: 3, gap: 0.46 });
+    workerAtDesk(ctx, dB, { suit: 3, gap: 0.44 });
     // planning table
     const table = { x: 1.25, z: -0.9, ry: 0.05, w: 3.05, d: 1.32, h: 0.75 };
     K.meetingTable(root, ctx.opt(Object.assign({}, table, { top: 'oakLight', base: 'walnut', frame: 'brass', chairs: 6, chairMaterial: 'leatherCharcoal', chairLegs: 'walnut', settings: true, centerpiece: true })));
@@ -624,7 +632,7 @@ const ceo = {
     // executive desk (founder faces the room)
     const d = { x: -5.9, z: -2.65, ry: PI - 0.16, w: 2.4, d: 1.0, h: 0.77 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', base: 'walnut', legs: 'wood', modesty: 'wood', monitors: 2, monitorSpecs: [ctx.spec({ title: 'Founder Console', subtitle: 'EXECUTIVE OVERVIEW' }), ctx.spec({ kind: 'finance', title: 'Company Pulse', subtitle: 'REAL-TIME KPIs' })], lamp: true, drawerSide: 1, pad: true, notebook: true })));
-    workerAtDesk(ctx, d, { suit: 0, gap: 0.56 });
+    workerAtDesk(ctx, d, { suit: 0, gap: 0.44 });
     // Founder's high-back office chair (executive) and a visitor's task chair
     // (office), beside a guest conference chair: one seat of every kind.
     K.officeChair(root, ctx.opt({ x: -6.65, z: -1.38, ry: PI + 0.08, high: true, base: 'brass', material: 'leatherCognac', legs: 'walnut' }));
@@ -700,9 +708,10 @@ function buildAll({ identity, mats, K, screenManager }) {
     const a = anchors[i]; if (!a) return;
     const sub = makeCtx({ identity, dept, mode: 'pod', mats, K, screenManager });
     const pg = new THREE.Group(); pg.position.set(a.x, 0, a.z); pg.name = 'Pod_' + dept.id; root.add(pg);
+    sub.root = pg;
     BUILDERS[dept.builder].pod(sub, pg);
     sub.colliders.forEach(c => colliders.push({ x: c.x + a.x, z: c.z + a.z, hw: c.hw, hd: c.hd, ry: c.ry }));
-    sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry, kind: s.kind }));
+    sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry, kind: s.kind, y: s.y }));
     screens.push(...sub.screens); lights.push(...sub.lights);
     sub.characterSpecs.forEach(cs => podChars.push(Object.assign({}, cs, { x: cs.x + a.x, z: cs.z + a.z, seed: i * 10 + cs.seed })));
   });
@@ -729,6 +738,7 @@ function buildAll({ identity, mats, K, screenManager }) {
 function buildFocus({ identity, dept, mats, K, screenManager }) {
   const ctx = makeCtx({ identity, dept, mode: 'focus', mats, K, screenManager });
   const root = new THREE.Group(); root.name = 'Focus_' + dept.id;
+  ctx.root = root;
   const builder = BUILDERS[dept.builder] || BUILDERS.strategy;
   builder.focus(ctx, root);
   // The founder office is laid out off-centre (desk left, lounge right); a slight

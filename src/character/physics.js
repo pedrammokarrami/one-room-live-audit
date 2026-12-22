@@ -16,6 +16,10 @@ export const PHYS = {
   maxSubSteps: 5,
   gravity: -9.81,
   bounds: { minX: -13.45, maxX: 13.45, minZ: -8.45, maxZ: 8.52 },
+  // The gap the character controller keeps between a capsule and the floor:
+  // the capsule base rests this far above the ground, and the renderer lifts
+  // the avatar by the same amount so the soles sit on the floor.
+  groundOffset: 0.02,
   player: { radius: 0.3, height: 1.78, walkSpeed: 2.08, runSpeed: 3.45, accel: 11, decel: 16 },
   // Architecture columns inside the room (see src/architecture.js).
   columns: [[-13.6, -3.8], [-13.6, 3.8], [13.6, -3.8], [13.6, 3.8], [13.6, -8.4]]
@@ -119,7 +123,7 @@ export class PhysicsWorld {
         .setFriction(0.0)
         .setRestitution(0),
       body);
-    const controller = this.world.createCharacterController(0.02);
+    const controller = this.world.createCharacterController(PHYS.groundOffset);
     controller.setUp({ x: 0, y: 1, z: 0 });
     controller.enableAutostep(0.32, 0.14, true);
     controller.enableSnapToGround(0.32);

@@ -13,7 +13,11 @@ import * as THREE from 'three';
 const WALK_CLIP_SPEED = 2.08;   // m/s the authored Walk cadence covers
 const RUN_CLIP_SPEED = 3.45;    // m/s the authored Run cadence covers
 const ONE_SHOT_CLIPS = ['Sit', 'StandUp', 'StartWalk', 'StopWalk', 'Interact'];
-const LOOP_CLIPS = ['Idle', 'Walk', 'Run', 'Type', 'Talk', 'Listen', 'Present', 'Turn', 'SitIdle'];
+const LOOP_CLIPS = ['Idle', 'Walk', 'Run', 'Type', 'SitType', 'Talk', 'Listen', 'Present', 'Turn', 'SitIdle'];
+// Seated clips exist in a variant per seat height (see SEAT_VARIANTS in
+// src/characters.js): a character sitting on a taller chair plays the
+// variant that folds its legs down to the floor.
+const SEAT_CLIPS = ['Sit', 'SitIdle', 'StandUp', 'SitType'];
 
 export class LocomotionController {
   constructor(char) {
@@ -26,6 +30,10 @@ export class LocomotionController {
 
   clip(name) {
     const actions = this.char.actions;
+    const suffix = this.char.sitSuffix || '';
+    if (suffix && SEAT_CLIPS.includes(name)) {
+      return actions[name + suffix] || actions[name] || actions.Idle || null;
+    }
     return actions[name] || actions.Idle || null;
   }
 
@@ -75,7 +83,7 @@ export class LocomotionController {
       act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / WALK_CLIP_SPEED, 0.5, 1.35));
     } else if (this.current === 'Run') {
       act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / RUN_CLIP_SPEED, 0.65, 1.45));
-    } else if (this.current === 'Idle' || this.current === 'Type' ||
+    } else if (this.current === 'Idle' || this.current === 'Type' || this.current === 'SitType' ||
                this.current === 'Talk' || this.current === 'Listen' || this.current === 'Present') {
       act.setEffectiveTimeScale(1);
     }

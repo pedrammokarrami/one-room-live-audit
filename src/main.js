@@ -902,8 +902,13 @@ function drawDebugOverlay() {
     ctx.strokeRect(x, y, ww, hh);
   }
 
-  // Bodies and their paths.
+  // Bodies and their paths, then every layer of each character: the physics
+  // capsule, the rendered root, the NavMesh agent, the skeleton's hips and
+  // feet (ground contact), the seat and workstation anchors, the facing and
+  // the velocity physics actually resolved.
+  const _wv = new THREE.Vector3();
   for (const ch of snap.chars) {
+    const rt = runtime.byId.get(ch.id) || null;
     if (ch.corners && ch.corners.length > 1) {
       ctx.strokeStyle = ch.isPlayer ? 'rgba(255, 255, 255, 0.8)' : 'rgba(110, 210, 255, 0.85)';
       ctx.beginPath();
@@ -921,6 +926,63 @@ function drawDebugOverlay() {
         ctx.beginPath(); ctx.arc(_p0.x * scale, _p0.y * scale, 4 * scale, 0, Math.PI * 2); ctx.stroke();
       }
     }
+    // Physics capsule: the kinematic body and its collider, base to head.
+    const radius = rt ? rt.radius : 0.29;
+    const height = rt ? rt.height : 1.78;
+    const capBase = ch.capY !== null ? ch.capY : 0;
+    if (projectPoint(ch.x, capBase, ch.z, _p0) && projectPoint(ch.x, capBase + height, ch.z, _p1)) {
+      ctx.strokeStyle = 'rgba(96, 214, 255, 0.9)';
+      ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+      let rx = 8 * scale;
+      if (projectPoint(ch.x + radius, capBase, ch.z, _p2)) rx = Math.abs(_p2.x - _p0.x);
+      ctx.beginPath(); ctx.ellipse(_p0.x, _p0.y, rx, rx * 0.4, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    // Ground contact: the soles the skeleton actually has, coloured by height.
+    if (rt && rt.bones) {
+      let lowest = Infinity;
+      for (const n of ['LeftFoot', 'RightFoot', 'LeftToe_End', 'RightToe_End']) {
+        const b = rt.bones[n]; if (!b) continue;
+        b.getWorldPosition(_wv);
+        if (_wv.y < lowest) lowest = _wv.y;
+        if (projectPoint(_wv.x, _wv.y, _wv.z, _p0)) {
+          ctx.fillStyle = _wv.y < 0.04 ? '#7dff9b' : '#ffa94d';
+          ctx.beginPath(); ctx.arc(_p0.x, _p0.y, 2 * scale, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      // Skeleton root (the hips bone) against the rendered root.
+      const hips = rt.bones.Hips;
+      if (hips) {
+        hips.getWorldPosition(_wv);
+        if (projectPoint(_wv.x, _wv.y, _wv.z, _p0)) {
+          ctx.fillStyle = '#5cff8a';
+          ctx.beginPath(); ctx.arc(_p0.x, _p0.y, 3 * scale, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      // Rendered root: where the model was drawn.
+      if (projectPoint(ch.x, ch.renderY || 0, ch.z, _p0)) {
+        ctx.strokeStyle = 'rgba(255, 96, 210, 0.95)';
+        ctx.beginPath();
+        ctx.moveTo(_p0.x - 5 * scale, _p0.y); ctx.lineTo(_p0.x + 5 * scale, _p0.y);
+        ctx.moveTo(_p0.x, _p0.y - 5 * scale); ctx.lineTo(_p0.x, _p0.y + 5 * scale);
+        ctx.stroke();
+      }
+      // NavMesh agent position.
+      if (ch.nav && projectPoint(ch.nav.x, 0.02, ch.nav.z, _p0)) {
+        ctx.fillStyle = 'rgba(255, 232, 96, 0.95)';
+        ctx.beginPath(); ctx.arc(_p0.x, _p0.y, 2.5 * scale, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    // Physics velocity: the motion the fixed steps actually resolved.
+    if ((ch.pvx || ch.pvz) && projectPoint(ch.x, capBase + 0.1, ch.z, _p0) && projectPoint(ch.x + ch.pvx * 0.3, capBase + 0.1, ch.z + ch.pvz * 0.3, _p1)) {
+      ctx.strokeStyle = 'rgba(96, 214, 255, 0.9)';
+      ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+    }
+    // Workstation / seat anchor the character is interacting with.
+    if (ch.work && projectPoint(ch.work.x, 0.75, ch.work.z, _p0)) {
+      const s = 5 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.strokeRect(_p0.x - s, _p0.y - s, s * 2, s * 2);
+    }
     if (projectPoint(ch.x, 0.03, ch.z, _p0)) {
       const cx = _p0.x * scale, cy = _p0.y * scale;
       // radius circle projected as a small ring; the facing line shows the yaw
@@ -932,22 +994,52 @@ function drawDebugOverlay() {
       }
       ctx.font = `${9 * scale}px ui-monospace, Menlo, monospace`;
       ctx.fillStyle = ch.isPlayer ? '#ffffff' : (ch.collisions > 0 ? '#ff9d94' : '#c8f5e1');
-      ctx.fillText(ch.isPlayer ? 'player' : (ch.role + ' · ' + ch.state), cx + 12 * scale, cy - 8 * scale);
+      ctx.fillText((ch.isPlayer ? 'player' : ch.role) + ' · ' + ch.state + ' · ' + ch.anim, cx + 12 * scale, cy - 8 * scale);
     }
+  }
+  // Seat anchors: the registered seat surface, its facing and who holds it.
+  for (const s of snap.seats) {
+    if (!projectPoint(s.x, s.y, s.z, _p0)) continue;
+    const d = 4 * scale;
+    ctx.strokeStyle = s.occupiedBy ? '#ffb347' : (s.reservedBy ? '#ffe066' : 'rgba(200, 200, 200, 0.7)');
+    ctx.beginPath();
+    ctx.moveTo(_p0.x, _p0.y - d); ctx.lineTo(_p0.x + d, _p0.y); ctx.lineTo(_p0.x, _p0.y + d); ctx.lineTo(_p0.x - d, _p0.y);
+    ctx.closePath(); ctx.stroke();
+    if (projectPoint(s.x + Math.sin(s.ry) * 0.35, s.y, s.z + Math.cos(s.ry) * 0.35, _p1)) {
+      ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+    }
+    ctx.font = `${8 * scale}px ui-monospace, Menlo, monospace`;
+    ctx.fillStyle = 'rgba(230, 230, 230, 0.85)';
+    ctx.fillText('seat ' + s.id + ' ' + s.kind + ' y' + s.y.toFixed(2), _p0.x + 6 * scale, _p0.y + d + 8 * scale);
   }
 
   if (ui.el.debugStats) {
     const info = runtime.snapshot();
-    let seated = 0, working = 0, walking = 0;
-    for (const c of info.chars) { if (c.state === 'seated' || c.anim === 'Sit') seated++; if (c.state === 'atStation') working++; if (c.anim === 'Walk') walking++; }
+    let seated = 0, working = 0, walking = 0, grounded = 0, lowestFoot = Infinity;
+    for (const c of info.chars) {
+      if (c.state === 'seated' || c.anim === 'Sit' || c.anim === 'SitIdle' || c.anim === 'SitType') seated++;
+      if (c.state === 'atStation') working++;
+      if (c.anim === 'Walk') walking++;
+      if (c.grounded) grounded++;
+    }
+    for (const ch of runtime.list) {
+      if (!ch.bones) continue;
+      for (const n of ['LeftFoot', 'RightFoot', 'LeftToe_End', 'RightToe_End']) {
+        const b = ch.bones[n]; if (!b) continue;
+        b.getWorldPosition(_wv);
+        if (_wv.y < lowestFoot) lowestFoot = _wv.y;
+      }
+    }
     const lines = [
       'COLLISION & NAV DEBUG',
       'profile ' + (realism ? realism.profile.label : '-') + ' · fps ' + dbg.fps,
       'nav ' + (info.nav.result && info.nav.result.success ? 'OK' : 'FAIL') + ' · cages ' + info.nav.navRects + ' rects · ' + (info.nav.bytes / 1024).toFixed(0) + ' KB' + (info.nav.cached ? ' (stored)' : ' (built ' + info.nav.buildMs + ' ms)'),
-      'bodies ' + info.characters + ' (npcs ' + info.npcs + ') · working ' + working + ' · walking ' + walking + ' · seated ' + seated,
-      'colliders ' + (info.colliders.length) + ' static · ' + info.recoveries.length + ' recoveries · ' + info.violations.length + ' interaction faults'
+      'bodies ' + info.characters + ' (npcs ' + info.npcs + ') · working ' + working + ' · walking ' + walking + ' · seated ' + seated + ' · grounded ' + grounded,
+      'lowest foot bone y ' + (isFinite(lowestFoot) ? lowestFoot.toFixed(3) : '-') + ' m · capsule gap ' + PHYS.groundOffset.toFixed(2) + ' m',
+      'colliders ' + (info.colliders.length) + ' static · ' + info.recoveries.length + ' recoveries · ' + info.violations.length + ' interaction faults',
+      'blue capsule · pink render root · green hips · feet green/amber · yellow nav · white workstation · diamond seat'
     ];
-    ui.el.debugStats.textContent = lines.join('\n');
+    ui.el.debugStats.textContent = lines.join('\\n');
   }
 }
 

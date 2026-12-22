@@ -31,7 +31,7 @@ test('a worker walks to its workstation, stops on it and works', async ({ page }
   for (const w of res.workers) {
     const d = Math.hypot(w.x - w.goal.x, w.z - w.goal.z);
     expect(d, 'worker ' + w.id + ' stopped ' + d.toFixed(2) + ' m from its workstation').toBeLessThan(0.45);
-    expect(w.anim, 'worker ' + w.id + ' animation ' + w.anim).toBe('Type');
+    expect(w.anim, 'worker ' + w.id + ' animation ' + w.anim).toBe('SitType');
     expect(w.speed).toBeLessThan(0.05);
     expect(w.interaction).toBe('workstation');
   }

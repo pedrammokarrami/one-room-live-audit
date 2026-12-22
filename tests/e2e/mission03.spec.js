@@ -138,7 +138,7 @@ test('NPC behaviour covers cycling, observing and interacting', async ({ page },
   });
   expect(r.errors).toEqual([]);
   expect(r.states, 'missing states: ' + JSON.stringify(r.states)).toEqual(expect.arrayContaining(['walk', 'converse', 'atStation', 'interact', 'observe']));
-  expect(r.anims, 'missing animations: ' + JSON.stringify(r.anims)).toEqual(expect.arrayContaining(['Idle', 'Walk', 'Type', 'Talk']));
+  expect(r.anims, 'missing animations: ' + JSON.stringify(r.anims)).toEqual(expect.arrayContaining(['Idle', 'Walk', 'SitType', 'Talk']));
   await page.screenshot({ path: testInfo.outputPath('M03-behaviour.png') });
 });
 
