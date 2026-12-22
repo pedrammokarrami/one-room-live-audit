@@ -79,14 +79,16 @@ export class PhysicsWorld {
   /* ---------------- dynamic objects ---------------- */
   addDynamicBox(x, z, hw, hh, hd, ry = 0, opts = {}) {
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry || 0);
+    // Moving obstacles are low-friction (a castered cart): sliding friction on
+    // a plain box would stop it within centimetres.
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(x, hh, z)
       .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
-      .setLinearDamping(2.2)
-      .setAngularDamping(3.0);
+      .setLinearDamping(opts.damping ?? 0.35)
+      .setAngularDamping(2.0);
     const body = this.world.createRigidBody(bodyDesc);
     const collider = this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(hw, hh, hd).setFriction(0.8).setDensity(opts.density ?? 45), body);
+      RAPIER.ColliderDesc.cuboid(hw, hh, hd).setFriction(opts.friction ?? 0.06).setRestitution(0).setDensity(opts.density ?? 45), body);
     const entry = { body, collider, hw, hh, hd };
     this.dynamics.push(entry);
     return entry;

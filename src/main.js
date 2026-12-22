@@ -1084,6 +1084,11 @@ window.ONE_ROOM = {
   restage: () => (runtime ? runtime.restage() : null),
   toggleDebug: () => toggleDebug(),
   setDebug: (on) => { dbg.debugOverlay = !!on; ui.setDebug(dbg.debugOverlay); return dbg.debugOverlay; },
+  addDynamicObstacle: (x, z, hw, hd, h, opts) => (runtime && runtime.ready ? !!runtime.addDynamicObstacle(x, z, hw, hd, h, opts) : false),
+  setObstacleVelocity: (vx, vz) => { if (!runtime || !runtime.obstacles.length) return false; runtime.setObstacleVelocity(runtime.obstacles[runtime.obstacles.length - 1], vx, vz); return true; },
+  placeObstacle: (x, z, ry = 0) => { if (!runtime || !runtime.obstacles.length) return false; runtime.placeObstacle(runtime.obstacles[runtime.obstacles.length - 1], x, z, ry); return true; },
+  removeDynamicObstacle: () => { if (!runtime || !runtime.obstacles.length) return false; runtime.removeDynamicObstacle(runtime.obstacles[runtime.obstacles.length - 1]); return true; },
+  seatKind: (kind) => (runtime ? runtime.seatKind(kind) : null),
   addDynamicBox: (x, z, hw, hh, hd, ry = 0) => {
     if (!runtime || !runtime.ready) return null;
     const e = runtime.physics.addDynamicBox(x, z, hw, hh, hd, ry);

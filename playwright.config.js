@@ -11,6 +11,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.BASE_URL || 'http://127.0.0.1:8080',
     viewport: { width: 393, height: 852 },
+    // Screenshot each test's end state; the scenario suite turns video on.
+    video: 'off',
     launchOptions: {
       args: [
         '--use-angle=swiftshader',

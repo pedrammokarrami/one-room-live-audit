@@ -1,7 +1,75 @@
 # AIGAMERIA Character Engine — NPC & Player rebuild
 
 Branch `feature/character-ai` · baseline `feature/realism-engine` (`ff8600b`) · the
-repository's own default branch untouched.
+repository's own default branch untouched. Mission 02 continues this architecture.
+
+## 0. Mission 02 — completion & real-world validation (status: see §6)
+
+Work done after the first CI run (`16fa0ca`, both jobs failed):
+
+- **CI failures fixed**
+  - one-shot clips (Sit / StandUp) are now timed by the locomotion controller
+    itself (`oneShotTime`), so `simulate` / `settle` finish them; before, the
+    mixer-only check left sitters in `sitDown` forever in a fast-forward.
+  - seats are spaced `SEAT_SPACING = 0.78 m` apart and each is reserved by one
+    sitter only (`reserveSeat`), so two sitters can no longer sit 0.41 m apart.
+  - every teleport runs `_resolveOverlap`, nudging the moved capsule out of
+    every other capsule (then back inside the room bounds); no overlap can be
+    created by a teleport.
+  - the wall test's threshold was a tight `-12.6`; the player stopped at an
+    obstacle 1 m from the wall (`-12.44`). The test now asserts the player is
+    inside the bounds, never past the wall's inner face, grounded, and moved.
+- **Dynamic obstacles (TileCache)** — `generateTileCache` (tileSize 32 = 6.4 m
+  tiles) replaces the solo NavMesh:
+  - `NavEngine.addObstacle / moveObstacle / removeObstacle` drive
+    `tileCache.addBoxObstacle` / `removeObstacle`, and `updateMesh(maxPasses)`
+    runs `tileCache.update(navMesh)` for a bounded number of passes — only the
+    tiles the obstacle touches are rebuilt, never the whole mesh per frame.
+  - The obstacles are exported/imported with `exportTileCache` / `importTileCache`
+    (the stored cache now contains the TileCache layers too).
+  - `CharacterRuntime.addDynamicObstacle` makes the obstacle in both worlds: a
+    Rapier dynamic body (low-friction castered cart: friction 0.06, damping 0.35)
+    and a TileCache box obstacle, plus a visible box mesh. A driven obstacle
+    (`setObstacleVelocity`) is re-commanded each fixed step; `placeObstacle`
+    moves it directly. When an obstacle moves > 4 cm, its TileCache obstacle
+    moves, the tiles are rebuilt (bounded), and every agent within 3.1 m asks
+    for its path again (`_replanNear`) — Crowd steering is preserved.
+  - Measured on the phone preview: obstacle moved 4.68 m in 4.2 s; 0 character
+    overlaps, 0 penetrations; 84 tile passes; a path across its lane bends to
+    4 points; 80 near-agent re-plans.
+- **Universal seating** — every chair registers a seat with its kind:
+  `officeChair` (office / executive via `high`), `conferenceChair`
+  (`conference`), `armchair` (`armchair`), `sofa` (one seat per cushion,
+  `sofa`), `meetingTable` (world-transformed seats for its chairs, `meeting`).
+  `departments.js` collects them (focus layouts included). Each seat carries an
+  anchor, facing (the chair's own facing), the NavMesh approach/exit point
+  nearest the anchor, occupancy (`occupiedBy`) and reservation (`reservedBy`).
+  Sitters are reserved seats by `reserveSeat` (nearest free, spaced ≥ 0.78 m);
+  `seatKind(kind)` re-seats a sitter on a seat of a given kind for tests;
+  `sitDown` refuses an occupied seat and steps aside. Sitting is always on the
+  registered anchor (no random position).
+- **Tests added** — `tests/e2e/dynamic.spec.js` (seat kinds + no double
+  occupancy; every seating kind sat on / stood up; moving obstacle avoided &
+  re-planned around with bounded tile rebuilds; two simultaneous moving
+  obstacles), `tests/e2e/scenarios.spec.js` (the 8 required scenarios, with
+  Playwright video recording and the Debug overlay visible), and the wall test
+  threshold fix in `tests/e2e/layouts.spec.js`.
+
+### Remaining limitations (Mission 02)
+
+- The CI run for this push is the source of truth for PASS/FAIL; until it is
+  green the status stays **PARTIAL**.
+- TileCache rebuild cost is per moved step (≤ 3 passes); at 1.15 m/s that is
+  about 2 passes per 0.1 s on the phone preview (84 passes in 4.2 s). No worker
+  was added: `tileCache` and `Crowd` are WASM objects and are not structured
+  cloneable across workers in this library; moving generation to a worker would
+  need `createNavMeshData` in a worker and a main-thread TileCache rebuild,
+  which was not measurable as a win at these tile sizes here.
+- A dynamic obstacle is still also a Rapier body, so a character can push it
+  slightly; it is driven (velocity re-commanded) so this only redirects it.
+- NavMesh build remains on the main thread for the first visit per layout
+  (22 ms on the phone preview) and is cached in localStorage afterwards.
+
 
 ## 1. Repositories used (exact versions, licenses)
 

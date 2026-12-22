@@ -50,7 +50,18 @@ export class LocomotionController {
     if (prev && prev !== next) prev.fadeOut(fade);
     this.current = name;
     this.oneShot = oneShot;
+    // One-shot clips are timed by the controller itself, so their completion
+    // is known even when the mixer is not advanced (fast-forward, tests).
+    if (oneShot) {
+      const clip = next.getClip ? next.getClip() : null;
+      this.oneShotTime = 0;
+      this.oneShotDuration = clip ? clip.duration : 1.0;
+    }
     if (name === 'Walk' || name === 'Run') this.setSpeed(this.speed);
+  }
+
+  tickOneShot(dt) {
+    if (this.oneShot) this.oneShotTime = (this.oneShotTime || 0) + dt;
   }
 
   /* The clip advances at the speed the character is actually moving. */
@@ -71,9 +82,7 @@ export class LocomotionController {
   /* True while a one-shot clip (Sit / StandUp) is still playing. */
   busy() {
     if (!this.oneShot || !this.current) return false;
-    const act = this.clip(this.current);
-    if (!act) return false;
-    return act.isRunning() && act.time < (act.getClip().duration - 0.001);
+    return (this.oneShotTime || 0) < ((this.oneShotDuration || 1) - 0.001);
   }
 
   finishedOneShot() {
@@ -81,6 +90,7 @@ export class LocomotionController {
   }
 
   update(dt) {
+    this.tickOneShot(dt);
     const act = this.current ? this.clip(this.current) : null;
     if (act && (this.current === 'Walk' || this.current === 'Run')) {
       act.setEffectiveTimeScale(THREE.MathUtils.clamp(

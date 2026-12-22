@@ -6,15 +6,16 @@ import { LocomotionController } from './locomotion.js';
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — runtime
 
-   Player and every NPC share one movement core: a Rapier kinematic
-   capsule moved through a KinematicCharacterController. Only the source
-   of the desired velocity differs (input for the player, a Detour crowd
-   agent for everyone else). Behaviours are role state machines; every
-   recovery is recorded and shown in the debug overlay.
+   Player and every NPC share one movement core: a Rapier kinematic capsule
+   moved through a KinematicCharacterController (physics is authoritative for
+   physical collisions). Detour's Crowd/NavMesh is authoritative for paths and
+   desired velocity, and every desired step is constrained by the controller.
+   Behaviours are role state machines; recoveries and re-plans are recorded.
    ========================================================= */
 
 const NPC_RADIUS = 0.29;
 const ARRIVE_TOL = 0.26;
+const SEAT_SPACING = 0.78;
 
 export class StateMachine {
   constructor(rt, ch, states, initial) {
@@ -86,7 +87,7 @@ function makeTalkBehavior(rt, ch, partner, animName) {
     approach: {
       enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, home.x, home.z, { tol: ARRIVE_TOL, speed: 1.22 }); },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
-      next(rt2, c, t) { if (rt2.arrived(c)) return 'converse'; return c.recovered ? 'replan' : null; }
+      next(rt2, c) { if (rt2.arrived(c)) return 'converse'; return c.recovered ? 'replan' : null; }
     },
     converse: {
       enter(rt2, c) { rt2.hold(c); facePartner(rt2, c); rt2.setAnim(c, animName); c.interaction = { kind: 'conversation', partner: partner && partner.id }; },
@@ -140,46 +141,48 @@ function makePatrolBehavior(rt, ch) {
   }, 'patrol');
 }
 
+/* A seat is resolved once by the runtime: anchor (where the sitter sits),
+   the facing the sitter takes (the seat's own facing), an approach point on
+   the NavMesh nearest the seat and an exit point used when standing up. The
+   seat is reserved by exactly one sitter and occupied while seated. */
 function makeSitterBehavior(rt, ch) {
   const seat = ch.seat;
-  // A chair's group rotation is its facing (+Z local); the sitter faces the same way.
-  const fx = Math.sin(seat.ry), fz = Math.cos(seat.ry);
-  // The approach point sits far enough in front of the chair to be on the
-  // agent-radius-eroded NavMesh, and straight in the chair's facing direction.
-  const apprRaw = rt.nav.nearestPoint(seat.x + fx * 1.2, seat.z + fz * 1.2);
-  const appr = apprRaw.success ? { x: apprRaw.point.x, z: apprRaw.point.z } : { x: seat.x + fx * 1.25, z: seat.z + fz * 1.25 };
-  ch.seatApproach = appr;
+  const appr = seat.approach;
   return new StateMachine(rt, ch, {
     toSeat: {
-      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, appr.x, appr.z, { tol: 0.22, speed: 1.05 }); },
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, appr.x, appr.z, { tol: 0.2, speed: 1.05 }); },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
       next(rt2, c, t) { if (rt2.arrived(c)) return 'sitDown'; return c.recovered ? 'toSeat' : (t > 30 ? 'replan' : null); }
     },
     sitDown: {
       enter(rt2, c) {
         rt2.hold(c);
+        if (seat.occupiedBy && seat.occupiedBy !== c) { c.seatTaken = true; return; }
+        c.seatTaken = false;
+        seat.occupiedBy = c;
         rt2.teleportChar(c, seat.x, seat.z, false);
         rt2.faceYaw(c, seat.ry, true);
-        rt2.setAnim(c, 'Sit', 0.18);
-        c.interaction = { kind: 'seat', x: seat.x, z: seat.z };
+        rt2.setAnim(c, 'Sit', 0.16);
+        c.interaction = { kind: 'seat', x: seat.x, z: seat.z, seat: seat.id };
       },
       update(rt2, c) { rt2.hold(c); },
       exit(rt2, c) { c.interaction = null; },
-      next(rt2, c) { return c.anim.finishedOneShot() ? 'seated' : null; }
+      next(rt2, c) { if (c.seatTaken) return 'stepAside'; return c.anim.finishedOneShot() ? 'seated' : null; }
     },
     seated: {
-      enter(rt2, c) { rt2.hold(c); c.interaction = { kind: 'seat', x: seat.x, z: seat.z }; },
+      enter(rt2, c) { rt2.hold(c); c.interaction = { kind: 'seat', x: seat.x, z: seat.z, seat: seat.id }; },
       update(rt2, c) { rt2.hold(c); },
       exit(rt2, c) { c.interaction = null; },
-      next(rt2, c, t) { return t > 11 + (c.seed % 4) * 3.5 ? 'standUp' : null; }
+      next(rt2, c, t) { return t > 9 + (c.seed % 4) * 3.0 ? 'standUp' : null; }
     },
     standUp: {
       enter(rt2, c) { rt2.hold(c); rt2.teleportChar(c, appr.x, appr.z, false); rt2.setAnim(c, 'StandUp', 0.12); },
       update(rt2, c) { rt2.hold(c); },
+      exit(rt2, c) { if (seat.occupiedBy === c) seat.occupiedBy = null; },
       next(rt2, c) { return c.anim.finishedOneShot() ? 'stepAside' : null; }
     },
     stepAside: {
-      enter(rt2, c) { rt2.setAnim(c, 'Walk'); const n = rt2.nav.nearestPoint(c.x + fx * 1.6, c.z + fz * 1.6); rt2.requestGoal(c, n.success ? n.point.x : c.x + fx * 1.4, n.success ? n.point.z : c.z + fz * 1.4, { tol: 0.3, speed: 1.0 }); },
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); const n = rt2.nav.nearestPoint(appr.x + (appr.x - seat.x) * 0.6, appr.z + (appr.z - seat.z) * 0.6); rt2.requestGoal(c, n.success ? n.point.x : appr.x, n.success ? n.point.z : appr.z, { tol: 0.3, speed: 1.0 }); },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
       next(rt2, c, t) { if (rt2.arrived(c) || c.recovered) return 'pause'; return t > 8 ? 'pause' : null; }
     },
@@ -190,7 +193,7 @@ function makeSitterBehavior(rt, ch) {
     },
     replan: {
       enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); c.replanned = false; },
-      update(rt2, c, dt, t) { rt2.hold(c); if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, appr.x, appr.z, { tol: 0.22, speed: 1.05 }); } },
+      update(rt2, c, dt, t) { rt2.hold(c); if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, appr.x, appr.z, { tol: 0.2, speed: 1.05 }); } },
       next(rt2, c, t) { return t > 0.7 ? 'toSeat' : null; },
       exit(rt2, c) { c.replanned = false; }
     }
@@ -206,6 +209,9 @@ export class CharacterRuntime {
     this.profile = profile || null;
     this.list = [];
     this.byId = new Map();
+    this.seats = [];
+    this.seatById = new Map();
+    this.obstacles = [];
     this.player = null;
     this.parent = null;
     this.ready = false;
@@ -217,11 +223,14 @@ export class CharacterRuntime {
     this.fixedSteps = 0;
     this.recoveries = [];
     this.violations = [];
+    this.replans = 0;
+    this.navUpdates = 0;
     this.input = { f: 0, s: 0, sprint: false, canMove: false, yaw: 0 };
     this.navResult = null;
     this.maxNpc = 0;
     this.castLimit = 0;
     this.settleRuns = 0;
+    this._navDirty = false;
   }
 
   async init() {
@@ -248,6 +257,15 @@ export class CharacterRuntime {
     const specs = (cfg.characters || []).slice(0, this.maxNpc);
     this.crowd = this.nav.createCrowd(Math.max(6, specs.length + 2));
 
+    // Seat registry: every registered chair with its anchor, facing, approach
+    // and exit on the NavMesh, and its occupancy/reservation state.
+    this.seats = (cfg.seats || []).map((s, i) => {
+      const n = this.nav.nearestPoint(s.x, s.z);
+      const ap = n.success ? { x: n.point.x, z: n.point.z } : { x: s.x, z: s.z };
+      return { id: i + 1, kind: s.kind || 'chair', x: s.x, z: s.z, ry: s.ry || 0, anchor: { x: s.x, z: s.z }, approach: ap, exit: ap, occupiedBy: null, reservedBy: null };
+    });
+    for (const s of this.seats) this.seatById.set(s.id, s);
+
     const spawn = cfg.spawn || { x: 0, z: 2.75 };
     const pSpec = { role: 'main', activity: 'idle', suit: 0, height: 1.78, seed: 3, ry: 0 };
     this.player = this._createChar(pSpec, cfg.identity, { isPlayer: true, shadow: true, x: spawn.x, z: spawn.z });
@@ -257,12 +275,8 @@ export class CharacterRuntime {
     if (this.parent) this.parent.add(this.npcRoot);
 
     const occ = [{ x: this.player ? this.player.x : 0, z: this.player ? this.player.z : 0, r: PHYS.player.radius }];
-    const talkers = [];
     specs.forEach((spec, i) => {
-      const ch = this._createChar(spec, cfg.identity, { shadow: i < this.castLimit, occ, cfg });
-      if (!ch) return;
-      talkers.push(ch);
-      if (spec.role === 'talker') { const p = talkers[talkers.length - 2]; if (p && p.spec.role === 'listener') { /* handled below */ } }
+      this._createChar(spec, cfg.identity, { shadow: i < this.castLimit, occ, cfg });
     });
     // Conversation pairs: partner the talker with the next listener spec.
     for (let i = 0; i < this.list.length; i++) {
@@ -276,11 +290,18 @@ export class CharacterRuntime {
         a.partner = b; b.partner = a; break;
       }
     }
+    // Reserve seats for every sitter: one free seat each, spaced apart.
+    let seatless = 0;
+    for (const ch of this.list) {
+      if (ch.isPlayer || ch.spec.role !== 'sitter') continue;
+      const seat = this.reserveSeat(ch, ch.spec.x, ch.spec.z);
+      if (!seat) seatless++;
+    }
     for (const ch of this.list) {
       if (ch.isPlayer) { ch.sm = null; continue; }
       const spec = ch.spec;
       if (spec.role === 'sitter' && ch.seat) ch.sm = makeSitterBehavior(this, ch);
-      else if (spec.role === 'walker' || spec.activity === 'walk') ch.sm = makePatrolBehavior(this, ch);
+      else if (spec.role === 'walker' || spec.activity === 'walk' || spec.role === 'sitter') ch.sm = makePatrolBehavior(this, ch);
       else if (ch.partner) ch.sm = makeTalkBehavior(this, ch, ch.partner, spec.role === 'talker' ? 'Talk' : 'Listen');
       else if (spec.role === 'presenter' || spec.activity === 'present') ch.sm = makeWorkerBehavior(this, ch, 'Present');
       else if (spec.activity === 'talk') ch.sm = makeTalkBehavior(this, ch, null, 'Talk');
@@ -292,8 +313,31 @@ export class CharacterRuntime {
     this.layoutReady = true;
     return {
       ok: true, statics, nav: this.navResult, characters: this.list.length, npcs: this.list.length - 1,
-      crowdAgents: this.list.length - 1, seats: (cfg.seats || []).length
+      crowdAgents: this.list.length - 1, seats: this.seats.length, seatless,
+      tileCache: this.navResult.tileCache
     };
+  }
+
+  /* Pick a free seat near (x, z), keep this sitter's seat at least
+     SEAT_SPACING from every other reserved anchor, and reserve it. */
+  reserveSeat(ch, x, z) {
+    let best = null, bestD = Infinity;
+    for (const s of this.seats) {
+      if (s.reservedBy && s.reservedBy !== ch) continue;
+      if (s.occupiedBy && s.occupiedBy !== ch) continue;
+      let ok = true;
+      for (const o of this.seats) {
+        if (o === s || !o.reservedBy || o.reservedBy === ch) continue;
+        if (Math.hypot(o.anchor.x - s.anchor.x, o.anchor.z - s.anchor.z) < SEAT_SPACING) { ok = false; break; }
+      }
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (ok && d < bestD) { bestD = d; best = s; }
+    }
+    if (!best) return null;
+    best.reservedBy = ch;
+    ch.seat = best;
+    ch.home = { x: best.approach.x, z: best.approach.z, ry: best.ry };
+    return best;
   }
 
   _createChar(spec, identity, opts) {
@@ -307,7 +351,7 @@ export class CharacterRuntime {
     const home = this.nav.nearestPoint(spec.x ?? sx, spec.z ?? sz);
     const homeP = home.success ? home.point : { x: sx, z: sz };
     if (!isPlayer) {
-      for (let attempt = 0; attempt < 5; attempt++) {
+      for (let attempt = 0; attempt < 6; attempt++) {
         const cand = this.nav.randomNear(homeP.x, homeP.z, 3.1);
         if (!cand.success) continue;
         const p = cand.randomPoint;
@@ -317,14 +361,7 @@ export class CharacterRuntime {
         sx = p.x; sz = p.z; break;
       }
       if (!this._freeSpot(sx, sz, radius, opts.occ)) { sx = homeP.x; sz = homeP.z; }
-      if (opts.occ) {
-        const dx = sx - homeP.x, dz = sz - homeP.z; const d = Math.hypot(dx, dz);
-        if (d < 1.0) {
-          const cand = this.nav.randomNear(homeP.x, homeP.z, 3.1);
-          if (cand.success) { sx = cand.randomPoint.x; sz = cand.randomPoint.z; }
-        }
-        opts.occ.push({ x: sx, z: sz, r: radius + 0.12 });
-      }
+      if (opts.occ) opts.occ.push({ x: sx, z: sz, r: radius + 0.12 });
     }
     const char = this.characters.createCharacter(spec, identity, { shadow: opts.shadow, isPlayer });
     const id = this.nextId++;
@@ -333,15 +370,15 @@ export class CharacterRuntime {
     char.x = sx; char.z = sz;
     char.yaw = (spec.ry || 0) + Math.PI;
     char.wantYaw = char.yaw;
-    char.seat = spec.seat ? { x: spec.seat.x, z: spec.seat.z, ry: (spec.seat.ry || 0) } : null;
+    char.seat = null;
     char.partner = null;
     char.home = { x: homeP.x, z: homeP.z, ry: (spec.ry || 0) + Math.PI };
     char.hold = false;
     char.speed = 0; char.vy = 0;
     char.goal = null; char.goalSince = 0;
     char.recovered = false; char.recoverCount = 0; char.stuckTime = 0;
+    char.replanCount = 0;
     char.lastX = sx; char.lastZ = sz;
-    char.sinceX = sx; char.sinceZ = sz;
     char.lodDiv = 1; char.lodTick = id;
     char.grounded = true; char.collisions = 0;
     char.interaction = null;
@@ -377,6 +414,7 @@ export class CharacterRuntime {
 
   clearLayout() {
     for (const ch of this.list) {
+      if (ch.seat) { if (ch.seat.occupiedBy === ch) ch.seat.occupiedBy = null; if (ch.seat.reservedBy === ch) ch.seat.reservedBy = null; }
       if (ch.mixer) { try { ch.mixer.stopAllAction(); } catch (e) { /* noop */ } }
       if (ch.anim) ch.anim.dispose();
       if (this.characters && this.characters.disposeCharacter) this.characters.disposeCharacter(ch);
@@ -385,6 +423,12 @@ export class CharacterRuntime {
       if (ch.agent && this.crowd) { try { this.crowd.removeAgent(ch.agent); } catch (e) { /* noop */ } }
     }
     this.list = []; this.byId.clear(); this.player = null;
+    this.seats = []; this.seatById.clear();
+    for (const o of this.obstacles) {
+      if (o.mesh && o.mesh.parent) o.mesh.parent.remove(o.mesh);
+      if (o.mesh) { try { o.mesh.geometry.dispose(); } catch (e) { /* noop */ } }
+    }
+    this.obstacles = [];
     this.crowd = null;
     this.nav.dispose();
     this.physics.clearEnvironment();
@@ -392,6 +436,7 @@ export class CharacterRuntime {
     this.npcRoot = null;
     this.layoutReady = false;
     this.accum = 0;
+    this._navDirty = false;
   }
 
   /* ---------------- player control ---------------- */
@@ -402,9 +447,11 @@ export class CharacterRuntime {
   teleportPlayer(x, z, yaw = 0) {
     const p = this.player; if (!p) return;
     const n = this.nav.nearestPoint(x, z);
-    p.x = n.success ? n.point.x : x; p.z = n.success ? n.point.z : z;
+    let tx = n.success ? n.point.x : x, tz = n.success ? n.point.z : z;
+    const free = this._resolveOverlap(p, tx, tz);
+    p.x = free.x; p.z = free.z;
     p.yaw = yaw + Math.PI; p.wantYaw = p.yaw;
-    p.vy = 0; p.speed = 0; p.goal = null;
+    p.vy = 0; p.speed = 0; p.goal = null; p.vx = 0; p.vz = 0;
     if (p.actor) this.physics.teleportCharacter(p.actor, p.x, 0, p.z);
     if (p.group) { p.group.position.set(p.x, 0, p.z); p.group.rotation.y = p.yaw; }
     if (p.anim) p.anim.play('Idle', 0);
@@ -423,12 +470,39 @@ export class CharacterRuntime {
     if (instant) { ch.wantYaw = yaw; ch.yaw = yaw; if (ch.group) ch.group.rotation.y = yaw; }
     else ch.wantYaw = yaw;
   }
+  /* A teleport never leaves two capsules overlapping: the moved character is
+     nudged out of every other capsule, then kept inside the room bounds. */
+  _resolveOverlap(ch, x, z) {
+    let px = x, pz = z;
+    for (let it = 0; it < 8; it++) {
+      let moved = false;
+      for (const o of this.list) {
+        if (o === ch) continue;
+        if (o.x === undefined) continue;
+        const dx = px - o.x, dz = pz - o.z;
+        const d = Math.hypot(dx, dz);
+        const min = ch.radius + o.radius + 0.02;
+        if (d < min) {
+          const nx = d > 1e-4 ? dx / d : (it % 2 ? 1 : -1);
+          const nz = d > 1e-4 ? dz / d : 0;
+          px = o.x + nx * min; pz = o.z + nz * min;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    px = Math.max(PHYS.bounds.minX + ch.radius, Math.min(PHYS.bounds.maxX - ch.radius, px));
+    pz = Math.max(PHYS.bounds.minZ + ch.radius, Math.min(PHYS.bounds.maxZ - ch.radius, pz));
+    return { x: px, z: pz };
+  }
   teleportChar(ch, x, z, snap = true) {
     let tx = x, tz = z;
     if (snap) { const n = this.nav.nearestPoint(x, z); tx = n.success ? n.point.x : x; tz = n.success ? n.point.z : z; }
-    ch.x = tx; ch.z = tz;
+    const free = this._resolveOverlap(ch, tx, tz);
+    ch.x = free.x; ch.z = free.z;
     if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, 0, ch.z);
     if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
+    if (ch.agent) { const ap = ch.agent.position(); if (Math.hypot(ap.x - ch.x, ap.z - ch.z) > 0.05) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z }); }
   }
   arrived(ch) {
     if (!ch.goal) return true;
@@ -451,6 +525,101 @@ export class CharacterRuntime {
     ch.recovered = false; ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
     if (ch.agent) { ch.agent.maxSpeed = speed; ch.agent.requestMoveTarget({ x: gx, y: 0, z: gz }); }
     return { ok: true };
+  }
+
+  /* ---------------- dynamic obstacles ---------------- */
+  /* A moving obstacle exists in both worlds: a Rapier dynamic body (physics
+     collides with it and characters push it) and a TileCache box obstacle
+     (paths are planned around it; only touched tiles are rebuilt). */
+  addDynamicObstacle(x, z, hw, hd, h = 0.8, opts = {}) {
+    if (!this.ready || !this.layoutReady) return null;
+    const body = this.physics.addDynamicBox(x, z, hw, h / 2, hd, 0, opts);
+    const nav = this.nav.addObstacle(x, z, hw, hd, 0);
+    const mat = opts.material || new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.72, metalness: 0.05 });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(hw * 2, h, hd * 2), mat);
+    mesh.position.set(x, h / 2, z); mesh.castShadow = true; mesh.receiveShadow = true;
+    mesh.name = 'DynamicObstacle';
+    if (this.npcRoot) this.npcRoot.add(mesh); else if (this.scene) this.scene.add(mesh);
+    const entry = { body, bodyInfo: body, nav, navInfo: nav, mesh, x, z, ry: 0, hw, hd, h, dvx: 0, dvz: 0 };
+    this.obstacles.push(entry);
+    this._navDirty = !!nav;
+    return entry;
+  }
+
+  setObstacleVelocity(entry, vx, vz) {
+    if (!entry) return;
+    // A driven obstacle keeps its commanded speed (a powered cart): physics
+    // still stops it at walls, furniture and characters.
+    entry.dvx = vx; entry.dvz = vz;
+    entry.body.body.setLinvel({ x: vx, y: 0, z: vz }, true);
+  }
+
+  placeObstacle(entry, x, z, ry = 0) {
+    if (!entry) return;
+    const nx = Math.max(PHYS.bounds.minX + entry.hw + 0.02, Math.min(PHYS.bounds.maxX - entry.hw - 0.02, x));
+    const nz = Math.max(PHYS.bounds.minZ + entry.hd + 0.02, Math.min(PHYS.bounds.maxZ - entry.hd - 0.02, z));
+    this.physics.moveDynamicBox(entry.body, nx, nz, ry);
+    entry.x = nx; entry.z = nz; entry.ry = ry;
+    entry.dvx = 0; entry.dvz = 0;
+    if (entry.nav) this.nav.moveObstacle(entry.nav, nx, nz, ry);
+    if (entry.mesh) { entry.mesh.position.set(nx, entry.h / 2, nz); entry.mesh.rotation.y = ry; }
+    this._navDirty = true;
+    this._replanNear(nx, nz, 3.1);
+  }
+
+  removeDynamicObstacle(entry) {
+    const i = this.obstacles.indexOf(entry);
+    if (i < 0) return;
+    this.obstacles.splice(i, 1);
+    if (entry.nav) this.nav.removeObstacle(entry.nav);
+    if (entry.body && entry.body.body) { try { this.physics.world.removeRigidBody(entry.body.body); } catch (e) { /* noop */ } }
+    if (entry.mesh) { if (entry.mesh.parent) entry.mesh.parent.remove(entry.mesh); try { entry.mesh.geometry.dispose(); } catch (e) { /* noop */ } }
+    this._navDirty = true;
+  }
+
+  /* After a tile change, any agent whose path may cross it asks for a path
+     again (the crowd keeps its steering; only the target is re-requested). */
+  _replanNear(x, z, radius) {
+    let n = 0;
+    for (const ch of this.list) {
+      if (ch.isPlayer || !ch.agent || ch.hold || !ch.goal) continue;
+      if (Math.hypot(ch.x - x, ch.z - z) > radius) continue;
+      ch.agent.maxSpeed = ch.goal.speed;
+      ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+      ch.replanCount = (ch.replanCount || 0) + 1;
+      n++;
+    }
+    this.replans += n;
+    return n;
+  }
+
+  /* Per fixed step: a moved dynamic obstacle updates its tile obstacle and
+     rebuilds only the tiles it touches (bounded passes), and nearby agents
+     re-plan around it. Nothing rebuilds the full NavMesh per frame. */
+  _updateDynamicObstacles(h) {
+    if (!this.obstacles.length) return;
+    for (const o of this.obstacles) {
+      const t = o.body.body.translation();
+      const r = o.body.body.rotation();
+      const ry = 2 * Math.atan2(r.y, r.w);
+      // A driven obstacle is re-commanded each step; friction and obstacles
+      // (walls, furniture, characters) are resolved by Rapier.
+      if (o.dvx || o.dvz) o.body.body.setLinvel({ x: o.dvx, y: 0, z: o.dvz }, true);
+      const nx = Math.max(PHYS.bounds.minX + o.hw + 0.02, Math.min(PHYS.bounds.maxX - o.hw - 0.02, t.x));
+      const nz = Math.max(PHYS.bounds.minZ + o.hd + 0.02, Math.min(PHYS.bounds.maxZ - o.hd - 0.02, t.z));
+      if (Math.hypot(nx - o.x, nz - o.z) > 0.04 || Math.abs(angleTo(o.ry, ry)) > 0.06) {
+        o.x = nx; o.z = nz; o.ry = ry;
+        if (o.nav) this.nav.moveObstacle(o.nav, nx, nz, ry);
+        if (o.mesh) { o.mesh.position.set(nx, o.h / 2, nz); o.mesh.rotation.y = ry; }
+        this._navDirty = true;
+        this._replanNear(nx, nz, 3.1);
+      }
+    }
+    if (this._navDirty) {
+      const u = this.nav.updateMesh(3);
+      this.navUpdates += (u.updates || 0);
+      if (u.upToDate) this._navDirty = false;
+    }
   }
 
   /* ---------------- fixed step ---------------- */
@@ -483,6 +652,7 @@ export class CharacterRuntime {
     for (const ch of this.list) if (!ch.isPlayer) this._applyCrowdMovement(ch, h);
     this.physics.step();
     this.fixedSteps++;
+    this._updateDynamicObstacles(h);
     for (const ch of this.list) if (!ch.isPlayer) this._postStep(ch, h);
     this._updatePerception();
     this._updateInteractions();
@@ -538,7 +708,14 @@ export class CharacterRuntime {
     const ap = ch.agent.position();
     let dx = ap.x - ch.x, dz = ap.z - ch.z;
     const d = Math.hypot(dx, dz);
-    if (d > 0.6) { this.teleportChar(ch, ap.x, ap.z); return; }
+    if (d > 0.6) {
+      // The crowd jumped (teleport): follow the body, keeping clear of others.
+      const free = this._resolveOverlap(ch, ap.x, ap.z);
+      ch.x = free.x; ch.z = free.z;
+      this.physics.teleportCharacter(ch.actor, ch.x, 0, ch.z);
+      if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
+      return;
+    }
     if (d > ch.goal.speed * h * 1.6 + 0.02) { dx = (dx / d) * (ch.goal.speed * h * 1.6 + 0.02); dz = (dz / d) * (ch.goal.speed * h * 1.6 + 0.02); }
     const prevX = ch.x, prevZ = ch.z;
     const res = this.physics.moveCharacter(ch.actor, dx, -0.06, dz);
@@ -559,14 +736,14 @@ export class CharacterRuntime {
 
   _postStep(ch, h) {
     // Stuck detection: a character with a goal that makes no progress stops,
-    // verifies, and is re-planned onto a reachable point; a second failure
-    // recovers it to the last valid NavMesh point.
+    // verifies, and is re-planned onto a reachable point; a third failure
+    // recovers it to the nearest NavMesh point.
     if (!ch.goal || ch.hold) {
       ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
       return;
     }
     const d = Math.hypot(ch.x - ch.lastX, ch.z - ch.lastZ);
-    if (d > 0.012) { ch.lastX = ch.x; ch.lastZ = ch.z; ch.stuckTime = 0; ch.recoverCount = Math.max(0, (ch.recoverCount || 0) - 0); ch.recovered = false; return; }
+    if (d > 0.012) { ch.lastX = ch.x; ch.lastZ = ch.z; ch.stuckTime = 0; ch.recovered = false; return; }
     ch.stuckTime += h;
     if (ch.stuckTime < 1.6) return;
     ch.recoverCount = (ch.recoverCount || 0) + 1;
@@ -578,7 +755,6 @@ export class CharacterRuntime {
       const tx = n.success ? n.point.x : ch.home.x;
       const tz = n.success ? n.point.z : ch.home.z;
       this.teleportChar(ch, tx, tz);
-      if (ch.agent) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
       ch.recoverCount = 0;
     } else {
       const alt = this.nav.randomNear(ch.goal.x, ch.goal.z, 1.2);
@@ -597,7 +773,7 @@ export class CharacterRuntime {
       if (ch.isPlayer) continue;
       const dx = p.x - ch.x, dz = p.z - ch.z;
       const d = Math.hypot(dx, dz);
-      const fx = -Math.sin(ch.yaw - Math.PI), fz = -Math.cos(ch.yaw - Math.PI);
+      const fx = Math.sin(ch.yaw), fz = Math.cos(ch.yaw);
       const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 0;
       ch.seesPlayer = d < 2.6 && dot > 0.25;
       ch.playerDistance = d;
@@ -635,7 +811,6 @@ export class CharacterRuntime {
     for (const ch of this.list) {
       if (!ch.group) continue;
       ch.group.position.set(ch.x, 0, ch.z);
-      if (ch.group.rotation.y === ch.yaw && ch.group.position.x === ch.x) continue;
     }
   }
 
@@ -643,12 +818,15 @@ export class CharacterRuntime {
   settle(seconds = 4) {
     if (!this.ready || !this.layoutReady) return null;
     const steps = Math.min(2400, Math.round(seconds / PHYS.fixedDt));
-    for (let i = 0; i < steps; i++) this._fixedStep(PHYS.fixedDt);
+    for (let i = 0; i < steps; i++) {
+      this._fixedStep(PHYS.fixedDt);
+      for (const ch of this.list) if (ch.anim) ch.anim.tickOneShot(PHYS.fixedDt);
+    }
     this.settleRuns++;
     // finish the animation in the pose the behaviour chose
     for (const ch of this.list) {
       if (!ch.anim) continue;
-      if (ch.anim.current === 'Walk' || ch.anim.current === 'Idle' || ch.anim.current === 'Type' || ch.anim.current === 'Talk' || ch.anim.current === 'Listen' || ch.anim.current === 'Present') ch.anim.play(ch.anim.current, 0);
+      if (['Walk', 'Idle', 'Type', 'Talk', 'Listen', 'Present'].includes(ch.anim.current)) ch.anim.play(ch.anim.current, 0);
     }
     this._syncVisuals();
     return this.snapshot();
@@ -662,26 +840,27 @@ export class CharacterRuntime {
     if (opts.input) this.input = Object.assign({}, this.input, opts.input);
     const stats = {
       steps: 0, minNpcDistance: Infinity, minPlayerDistance: Infinity,
-      penetrations: 0, obstacleHits: 0, maxPenetration: 0, recoveries: 0,
-      outOfBounds: 0, ungrounded: 0, nan: 0, velJitter: 0,
+      penetrations: 0, obstacleOverlaps: 0, maxPenetration: 0, recoveries: 0,
+      outOfBounds: 0, ungrounded: 0, nan: 0, violations: 0,
       perChar: {}
     };
     const prevPos = new Map();
-    const prevVel = new Map();
     for (const ch of this.list) {
-      stats.perChar[ch.id] = { role: ch.role, state: ch.sm ? ch.sm.currentName : 'player', traveled: 0, recoveries: 0, minNpcDist: Infinity, penetrations: 0 };
+      stats.perChar[ch.id] = { role: ch.role, state: ch.sm ? ch.sm.currentName : 'player', traveled: 0, recoveries: 0, penetrations: 0 };
       prevPos.set(ch.id, { x: ch.x, z: ch.z });
     }
+    const recBefore = this.recoveries.length;
+    const violBefore = this.violations.length;
     for (let i = 0; i < steps; i++) {
       this._fixedStep(h);
+      for (const ch of this.list) if (ch.anim) ch.anim.tickOneShot(h);
       stats.steps++;
       for (const ch of this.list) {
         if (!isFinite(ch.x) || !isFinite(ch.z)) stats.nan++;
         if (ch.x < PHYS.bounds.minX - 0.05 || ch.x > PHYS.bounds.maxX + 0.05 || ch.z < PHYS.bounds.minZ - 0.05 || ch.z > PHYS.bounds.maxZ + 0.05) stats.outOfBounds++;
         if (!ch.grounded && !ch.isPlayer) stats.ungrounded++;
         const pp = prevPos.get(ch.id);
-        const tr = Math.hypot(ch.x - pp.x, ch.z - pp.z);
-        stats.perChar[ch.id].traveled += tr;
+        stats.perChar[ch.id].traveled += Math.hypot(ch.x - pp.x, ch.z - pp.z);
       }
       for (let a = 0; a < this.list.length; a++) {
         const A = this.list[a];
@@ -690,9 +869,8 @@ export class CharacterRuntime {
           const d = Math.hypot(A.x - B.x, A.z - B.z);
           const min = A.radius + B.radius;
           const pen = min - d;
-          if (A.isPlayer || B.isPlayer) {
-            if (d < stats.minPlayerDistance) stats.minPlayerDistance = d;
-          } else if (d < stats.minNpcDistance) stats.minNpcDistance = d;
+          if (A.isPlayer || B.isPlayer) { if (d < stats.minPlayerDistance) stats.minPlayerDistance = d; }
+          else if (d < stats.minNpcDistance) stats.minNpcDistance = d;
           if (pen > 0.03) {
             stats.penetrations++;
             if (pen > stats.maxPenetration) stats.maxPenetration = pen;
@@ -702,33 +880,43 @@ export class CharacterRuntime {
           }
         }
       }
+      // A character centre must never sit inside a dynamic obstacle footprint.
+      for (const o of this.obstacles) {
+        for (const ch of this.list) {
+          if (ch.isPlayer) continue;
+          const dx = ch.x - o.x, dz = ch.z - o.z;
+          const cos = Math.cos(o.ry), sin = Math.sin(o.ry);
+          const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
+          if (Math.abs(lx) < o.hw - 0.01 && Math.abs(lz) < o.hd - 0.01) stats.obstacleOverlaps++;
+        }
+      }
       for (const ch of this.list) prevPos.set(ch.id, { x: ch.x, z: ch.z });
     }
     this.input = saveInput;
     const snapshot = this.snapshot();
-    stats.recoveries = this.recoveries.length;
-    stats.violations = this.violations.length;
+    stats.recoveries = this.recoveries.length - recBefore;
+    stats.violations = this.violations.length - violBefore;
     stats.states = snapshot.chars.map(c => c.state);
     stats.characters = snapshot.chars;
     stats.nav = snapshot.nav;
     return Object.assign(snapshot, { simulation: stats });
   }
 
-  /* ---------------- state for the debug overlay & tests ---------------- */
   /* Test hook: put every NPC a few metres from its place and restart its
      behaviour, so the walk back can be measured instead of assumed. */
   restage() {
     if (!this.ready || !this.layoutReady) return null;
     for (const ch of this.list) {
       if (ch.isPlayer || !ch.agent) continue;
-      const cand = this.nav.randomNear(ch.home.x, ch.home.z, 4.2);
+      if (ch.seat && ch.seat.occupiedBy === ch) ch.seat.occupiedBy = null;
+      const home = ch.seat ? ch.seat.approach : ch.home;
+      const cand = this.nav.randomNear(home.x, home.z, 4.2);
       if (!cand.success) continue;
       this.teleportChar(ch, cand.randomPoint.x, cand.randomPoint.z, false);
       this._placeAgent(ch);
       ch.recoverCount = 0; ch.recovered = false; ch.stuckTime = 0;
       if (ch.sm) {
         const cur = ch.sm.currentName || 'patrol';
-        // Restart the behaviour from the state that makes it walk back to its place.
         const back = (cur === 'converse' || cur === 'replan') ? (ch.seat ? 'toSeat' : (ch.partner ? 'approach' : 'commute'))
           : (cur === 'atStation' || cur === 'seated' || cur === 'sitDown' || cur === 'standUp' || cur === 'stepAside' || cur === 'pause') ? (ch.seat ? 'toSeat' : (ch.spec.activity === 'walk' ? 'patrol' : 'commute')) : cur;
         ch.sm.go(back, true);
@@ -738,6 +926,28 @@ export class CharacterRuntime {
     return this.snapshot();
   }
 
+  /* Test hook: seat the first sitter on a free seat of the given kind, so
+     every supported seating type can be exercised on the real anchor. */
+  seatKind(kind) {
+    if (!this.ready || !this.layoutReady) return { ok: false };
+    const sitter = this.list.find(c => !c.isPlayer && c.seat);
+    if (!sitter) return { ok: false, reason: 'no-sitter' };
+    const seat = this.seats.find(s => s.kind === kind && (!s.reservedBy || s.reservedBy === sitter) && (!s.occupiedBy || s.occupiedBy === sitter));
+    if (!seat) return { ok: false, reason: 'no-seat-of-kind' };
+    if (sitter.seat && sitter.seat !== seat) {
+      if (sitter.seat.occupiedBy === sitter) sitter.seat.occupiedBy = null;
+      if (sitter.seat.reservedBy === sitter) sitter.seat.reservedBy = null;
+    }
+    seat.reservedBy = sitter;
+    sitter.seat = seat;
+    sitter.home = { x: seat.approach.x, z: seat.approach.z, ry: seat.ry };
+    sitter.sm = makeSitterBehavior(this, sitter);
+    this.teleportChar(sitter, seat.approach.x, seat.approach.z, false);
+    this._placeAgent(sitter);
+    return { ok: true, seat: seat.id, kind: seat.kind, x: seat.x, z: seat.z };
+  }
+
+  /* ---------------- state for the debug overlay & tests ---------------- */
   snapshot() {
     const chars = [];
     for (const ch of this.list) {
@@ -750,7 +960,8 @@ export class CharacterRuntime {
         goal: ch.goal ? { x: +ch.goal.x.toFixed(2), z: +ch.goal.z.toFixed(2) } : null,
         corners: corners ? corners.map(p => ({ x: +p.x.toFixed(2), z: +p.z.toFixed(2) })) : null,
         interaction: ch.interaction ? ch.interaction.kind : null,
-        recoveries: ch.recoverCount || 0, seesPlayer: !!ch.seesPlayer
+        seat: ch.seat ? ch.seat.id : null,
+        recoveries: ch.recoverCount || 0, replans: ch.replanCount || 0, seesPlayer: !!ch.seesPlayer
       });
     }
     return {
@@ -760,10 +971,21 @@ export class CharacterRuntime {
         rects: this.nav.rects ? this.nav.rects.length : 0,
         navRects: this.nav.navRects ? this.nav.navRects.length : 0,
         bytes: this.nav.navMeshBytes, stats: this.nav.stats,
+        tileUpdates: this.navUpdates, replans: this.replans,
         walkableRects: this.nav.rects || [], meshRects: this.nav.navRects || [], result: this.navResult
       },
       characters: this.list.length, npcs: this.list.length - 1,
       recoveries: this.recoveries.slice(), violations: this.violations.slice(),
+      seats: this.seats.map(s => ({
+        id: s.id, kind: s.kind, x: +s.x.toFixed(2), z: +s.z.toFixed(2), ry: +s.ry.toFixed(2),
+        approach: { x: +s.approach.x.toFixed(2), z: +s.approach.z.toFixed(2) },
+        exit: { x: +s.exit.x.toFixed(2), z: +s.exit.z.toFixed(2) },
+        occupiedBy: s.occupiedBy ? s.occupiedBy.id : null, reservedBy: s.reservedBy ? s.reservedBy.id : null
+      })),
+      obstacles: this.obstacles.map(o => ({
+        x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), hw: o.hw, hd: o.hd, h: o.h,
+        hasNavObstacle: !!o.nav
+      })),
       colliders: (this.physics.statics || []).map(s => ({ x: +s.x.toFixed(2), z: +s.z.toFixed(2), hw: +s.hw.toFixed(2), hd: +s.hd.toFixed(2), ry: s.ry, tag: s.tag })),
       chars
     };

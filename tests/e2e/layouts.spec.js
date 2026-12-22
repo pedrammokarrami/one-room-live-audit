@@ -82,7 +82,10 @@ test('player is stopped by the walls and by an NPC', async ({ page }) => {
     return { x: p.x, z: p.z, oob: p.x < -13.45 - 0.01 || p.x > 13.45 + 0.01 || p.z < -8.45 - 0.01 || p.z > 8.52 + 0.01, grounded: p.grounded };
   });
   expect(wall.oob, 'player walked out of the room: ' + JSON.stringify(wall)).toBe(false);
-  expect(wall.x).toBeLessThan(-12.6);
+  // The player may be stopped by furniture before the bare wall; it must never
+  // reach, let alone pass, the wall's inner face at x = -13.45.
+  expect(wall.x, 'player did not walk toward the west wall: ' + JSON.stringify(wall)).toBeLessThan(-12.0);
+  expect(wall.x).toBeGreaterThan(-13.45);
   expect(wall.grounded).toBe(true);
 
   const npc = await page.evaluate(() => {

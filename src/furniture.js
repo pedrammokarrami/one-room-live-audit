@@ -432,6 +432,8 @@ export function createFurnitureKit(mats, screenManager) {
   K.officeChair = function (parent, o = {}) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0; const h = o.high ? 0.86 : 0.6; const mat = K.matOf(o.material || 'leatherBlack'); const baseMat = K.matOf(o.base || 'steel');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
+    // Every chair is a seat: anchor at the shell, facing the chair's +Z.
+    if (typeof o.seat === 'function') o.seat(x, z, ry, o.seatKind || (o.high ? 'executive' : 'office'));
     if (o.star !== false) {
       for (let i = 0; i < 5; i++) {
         const a = i * Math.PI * 2 / 5 + 0.3; const leg = new THREE.Group(); leg.rotation.y = a; g.add(leg);
@@ -475,13 +477,13 @@ export function createFurnitureKit(mats, screenManager) {
   };
 
   K.conferenceChair = function (parent, o = {}) {
-    return K.officeChair(parent, Object.assign({ star: false, arms: false, legs: o.legs || 'walnut', material: o.material || 'leatherCognac', base: 'steel' }, o));
+    return K.officeChair(parent, Object.assign({ star: false, arms: false, legs: o.legs || 'walnut', material: o.material || 'leatherCognac', base: 'steel', seatKind: 'conference' }, o));
   };
 
   K.armchair = function (parent, o = {}) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0, w = o.w || 0.86;
     // A chair is a seat: register where a sitter sits and which way it faces.
-    if (typeof o.seat === 'function') o.seat(x, z, ry);
+    if (typeof o.seat === 'function') o.seat(x, z, ry, 'armchair');
     const fab = K.matOf(o.fabric || 'fabricCream'); const wood = K.matOf(o.wood || 'walnut'); const legMat = K.matOf(o.legs || 'brass');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     // frame sides
@@ -545,7 +547,14 @@ export function createFurnitureKit(mats, screenManager) {
       K.add(g, K.taperedLeg(0.17, 0.026, 0.018, wood), width / 2 - 0.26, 0.085, depth / 2 + 0.78);
     }
     if (o.ctx && o.ctx.col && o.col !== false) o.ctx.col(x, z, width / 2 + 0.02, depth / 2 + (o.chaise ? 0.45 : 0.02) + 0.04, ry);
-    if (typeof o.seat === 'function') o.seat(x + 0.62, z, ry);
+    // Every cushion of the sofa is a seat, in world coordinates.
+    if (typeof o.seat === 'function') {
+      const cs = Math.cos(ry), sn = Math.sin(ry);
+      for (let i = 0; i < seats; i++) {
+        const lx = -width / 2 + armW + cw * (i + 0.5), lz = 0.09;
+        o.seat(x + lx * cs + lz * sn, z - lx * sn + lz * cs, ry, 'sofa');
+      }
+    }
     return g;
   };
 
@@ -624,6 +633,12 @@ export function createFurnitureKit(mats, screenManager) {
     const chairMat = K.matOf(o.chairMaterial || 'leatherCharcoal'); const chairLegs = K.matOf(o.chairLegs || 'walnut');
     const place = (px, pz, rot, idx) => {
       K.conferenceChair(g, { x: px, z: pz, ry: rot, material: chairMat, legs: chairLegs, col: false });
+      // The chair is inside the table's own rotated group, so its seat is
+      // registered with the transform applied (anchor, facing, approach).
+      if (typeof o.seat === 'function') {
+        const cs = Math.cos(ry), sn = Math.sin(ry);
+        o.seat(x + px * cs + pz * sn, z - px * sn + pz * cs, ry + rot, 'meeting');
+      }
       if (o.settings !== false) {
         // notebook (in front of the sitter, toward the table) and water glass (to their right)
         K.add(g, K.rbox(0.23, 0.012, 0.3, 0.008, mats.paper, false, true), px + Math.sin(rot) * 0.25, h + 0.012, pz + Math.cos(rot) * 0.25, rot, 0, 0);

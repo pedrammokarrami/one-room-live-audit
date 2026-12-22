@@ -1,25 +1,29 @@
 import * as THREE from 'three';
-import { init as initRecast, NavMeshQuery, Crowd, exportNavMesh, importNavMesh } from '@recast-navigation/core';
-import { generateSoloNavMesh } from '@recast-navigation/generators';
+import {
+  init as initRecast, NavMeshQuery, Crowd, exportNavMesh, importNavMesh,
+  exportTileCache, importTileCache
+} from '@recast-navigation/core';
+import { generateSoloNavMesh, generateTileCache, createDefaultTileCacheMeshProcess } from '@recast-navigation/generators';
 import { PHYS } from './physics.js';
 
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — navigation (recast-navigation 0.44.0)
 
-   The NavMesh is generated from the layout's real colliders: the floor
-   bounds minus every obstacle footprint. Its input is a triangle mesh of
-   walkable quads, rasterised and contoured by Recast, with the agent
-   radius eroded by the standard Recast erosion. The result is exported
-   with exportNavMesh and kept in localStorage, so the next visit to the
-   same room imports the stored NavMesh instead of rebuilding it.
+   The NavMesh is generated from the layout's real colliders (floor bounds
+   minus every obstacle footprint) with Recast's TileCache generator, so
+   moving obstacles can be added and removed and only the tiles they touch
+   are rebuilt (tileCache.update(navMesh)), never the whole mesh. The
+   generated TileCache + NavMesh are exported (exportTileCache), kept in
+   localStorage and imported on the next visit instead of being rebuilt.
    ========================================================= */
 
-const NAV_VERSION = 2;
+const NAV_VERSION = 3;
 const NAV_CELL = 0.25;
 const NAV_STORE_PREFIX = 'aigemeria.navmesh.';
 
-/* Recast configuration in voxels, the same units recast-navigation's own
-   high-level generators use (cs/ch are metres per voxel). */
+/* Recast configuration in voxels (cs/ch are metres per voxel), the units
+   recast-navigation's own generators use. tileSize 32 = 6.4 m tiles: the
+   room is a 5 x 3 tile grid, so a moved obstacle touches only a few tiles. */
 const NAV_CONFIG = {
   cs: 0.2, ch: 0.1,
   walkableSlopeAngle: 50,
@@ -35,6 +39,11 @@ const NAV_CONFIG = {
   detailSampleMaxError: 1,
   buildBvTree: true
 };
+const TILE_CACHE_CONFIG = Object.assign({}, NAV_CONFIG, {
+  tileSize: 32, expectedLayersPerTile: 4, maxObstacles: 128
+});
+
+const NAV_CELL_M = NAV_CELL;
 
 function bytesToBase64(bytes) {
   let s = '';
@@ -56,13 +65,14 @@ function hashLayout(colliders, bounds) {
   let h = 2166136261;
   const mix = (v) => { h ^= Math.round(v * 100) | 0; h = Math.imul(h, 16777619); };
   mix(bounds.minX); mix(bounds.maxX); mix(bounds.minZ); mix(bounds.maxZ);
+  mix(TILE_CACHE_CONFIG.tileSize); mix(NAV_VERSION);
   for (const c of colliders) { mix(c.x); mix(c.z); mix(c.hw); mix(c.hd); mix(c.ry || 0); }
   return (h >>> 0).toString(36);
 }
 
 /* Rasterise the walkable floor: cells inside the room and clear of every
    obstacle footprint. Returns a Uint8Array of nx * nz. */
-export function rasterizeFloor(colliders, bounds = PHYS.bounds, cell = NAV_CELL) {
+export function rasterizeFloor(colliders, bounds = PHYS.bounds, cell = NAV_CELL_M) {
   const x0 = bounds.minX, z0 = bounds.minZ;
   const nx = Math.max(1, Math.round((bounds.maxX - bounds.minX) / cell));
   const nz = Math.max(1, Math.round((bounds.maxZ - bounds.minZ) / cell));
@@ -156,6 +166,7 @@ export class NavEngine {
   constructor() {
     this.ready = false;
     this.navMesh = null;
+    this.tileCache = null;
     this.query = null;
     this.crowd = null;
     this.cached = false;
@@ -163,7 +174,10 @@ export class NavEngine {
     this.navMeshBytes = 0;
     this.rects = null;
     this.eroded = null;
-    this.stats = { builds: 0, cacheHits: 0, failures: 0 };
+    this.navRects = null;
+    this.obstacles = [];
+    this.stats = { builds: 0, cacheHits: 0, failures: 0, tileUpdates: 0, obstacleUpdates: 0 };
+    this.useTileCache = true;
   }
 
   async init() {
@@ -173,9 +187,14 @@ export class NavEngine {
   }
 
   dispose() {
+    for (const o of this.obstacles) {
+      try { if (this.tileCache && this.tileCache.removeObstacle) this.tileCache.removeObstacle(o.obstacle); } catch (e) { /* noop */ }
+    }
+    this.obstacles = [];
     if (this.crowd) { try { this.crowd.destroy(); } catch (e) { /* noop */ } this.crowd = null; }
     if (this.query) { try { this.query.destroy(); } catch (e) { /* noop */ } this.query = null; }
     if (this.navMesh) { try { this.navMesh.destroy(); } catch (e) { /* noop */ } this.navMesh = null; }
+    this.tileCache = null;
   }
 
   build(colliders, cacheKey) {
@@ -198,42 +217,109 @@ export class NavEngine {
 
     if (cachedBytes) {
       try {
-        const imported = importNavMesh(cachedBytes);
-        if (imported && imported.navMesh) {
+        const imported = importTileCache(cachedBytes, createDefaultTileCacheMeshProcess());
+        if (imported && imported.navMesh && imported.tileCache) {
           this.navMesh = imported.navMesh;
+          this.tileCache = imported.tileCache;
           this.query = new NavMeshQuery(this.navMesh, { maxNodes: 1024 });
           this.cached = true; this.buildMs = 0;
           this.navMeshBytes = cachedBytes.length;
           this.stats.cacheHits++;
-          return { success: true, cached: true, buildMs: 0, bytes: cachedBytes.length, rects: this.rects.length, triangles: this.rects.length * 2 };
+          return { success: true, cached: true, buildMs: 0, bytes: cachedBytes.length, rects: this.rects.length, triangles: this.rects.length * 2, tileCache: true };
         }
       } catch (e) { /* stored mesh unreadable: rebuild below */ }
     }
 
     const { positions, indices } = rectanglesToTriangles(this.rects);
     const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    const result = generateSoloNavMesh(positions, indices, NAV_CONFIG);
+    let result = null;
+    if (this.useTileCache && typeof generateTileCache === 'function') {
+      try {
+        result = generateTileCache(positions, indices, Object.assign({}, TILE_CACHE_CONFIG, {
+          tileCacheMeshProcess: createDefaultTileCacheMeshProcess()
+        }));
+      } catch (e) { result = null; }
+    }
+    let usedTileCache = !!(result && result.success && result.tileCache);
+    if (!usedTileCache) {
+      result = generateSoloNavMesh(positions, indices, NAV_CONFIG);
+    }
     this.buildMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
     this.stats.builds++;
-    if (!result.success) {
+    if (!result || !result.success) {
       this.stats.failures++;
-      return { success: false, error: result.error, buildMs: this.buildMs, rects: this.rects.length };
+      return { success: false, error: result ? result.error : 'navmesh build failed', buildMs: this.buildMs, rects: this.rects.length };
     }
     this.navMesh = result.navMesh;
+    this.tileCache = usedTileCache ? result.tileCache : null;
     this.query = new NavMeshQuery(this.navMesh, { maxNodes: 1024 });
     this.cached = false;
     try {
-      const exported = exportNavMesh(this.navMesh);
+      let exported = null;
+      if (this.tileCache) exported = exportTileCache(this.navMesh, this.tileCache);
+      else exported = exportNavMesh(this.navMesh);
       this.navMeshBytes = exported.length;
       window.localStorage.setItem(key, bytesToBase64(exported));
     } catch (e) { /* storage full or private mode: the NavMesh still works */ }
-    return { success: true, cached: false, buildMs: +this.buildMs.toFixed(1), bytes: this.navMeshBytes, rects: this.rects.length, triangles: indices.length / 3 };
+    return { success: true, cached: false, buildMs: +this.buildMs.toFixed(1), bytes: this.navMeshBytes, rects: this.rects.length, triangles: indices.length / 3, tileCache: usedTileCache };
   }
 
   createCrowd(maxAgents) {
     if (this.crowd) { try { this.crowd.destroy(); } catch (e) { /* noop */ } }
     this.crowd = new Crowd(this.navMesh, { maxAgents, maxAgentRadius: 0.45 });
     return this.crowd;
+  }
+
+  /* ---------------- TileCache moving obstacles ---------------- */
+  /* A box obstacle for the TileCache: halfExtents y is tall enough to cut the
+     corridor for good, so no path can be planned through it. */
+  addObstacle(x, z, hw, hd, ry = 0) {
+    if (!this.tileCache) return null;
+    const pos = { x, y: 0.4, z };
+    const half = { x: Math.max(0.12, hw), y: 1.2, z: Math.max(0.12, hd) };
+    const r = this.tileCache.addBoxObstacle(pos, half, ry || 0);
+    if (!r || !r.success) return null;
+    const entry = { obstacle: r.obstacle, x, z, hw: half.x, hd: half.z, ry: ry || 0 };
+    this.obstacles.push(entry);
+    this.stats.obstacleUpdates++;
+    return entry;
+  }
+
+  removeObstacle(entry) {
+    if (!entry) return false;
+    if (this.tileCache && this.tileCache.removeObstacle) {
+      try { this.tileCache.removeObstacle(entry.obstacle); } catch (e) { return false; }
+    }
+    const i = this.obstacles.indexOf(entry);
+    if (i >= 0) this.obstacles.splice(i, 1);
+    return true;
+  }
+
+  moveObstacle(entry, x, z, ry = 0) {
+    if (!entry || !this.tileCache) return false;
+    try { this.tileCache.removeObstacle(entry.obstacle); } catch (e) { /* noop */ }
+    const pos = { x, y: 0.4, z };
+    const half = { x: entry.hw, y: 1.2, z: entry.hd };
+    const r = this.tileCache.addBoxObstacle(pos, half, ry);
+    if (!r || !r.success) return false;
+    entry.obstacle = r.obstacle; entry.x = x; entry.z = z; entry.ry = ry;
+    this.stats.obstacleUpdates++;
+    return true;
+  }
+
+  /* Rebuild only the tiles touched by obstacle requests, a bounded number of
+     passes per call so no single frame rebuilds the whole mesh. */
+  updateMesh(maxPasses = 4) {
+    if (!this.tileCache || !this.navMesh) return { upToDate: true, updates: 0 };
+    let upToDate = false, updates = 0;
+    for (let i = 0; i < maxPasses; i++) {
+      let r = null;
+      try { r = this.tileCache.update(this.navMesh); } catch (e) { break; }
+      updates++; this.stats.tileUpdates++;
+      upToDate = !!(r && r.upToDate);
+      if (upToDate) break;
+    }
+    return { upToDate, updates };
   }
 
   /* Nearest walkable point to (x, z). */
