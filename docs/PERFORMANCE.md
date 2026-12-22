@@ -1,0 +1,142 @@
+# Performance measurements — quality profiles
+
+All numbers below were measured in the browser on the running preview build (branch
+`feature/realism-engine`), **not** estimated from the code.
+
+## 1. Method
+
+* Device: iPhone, Safari/WebKit inside the FreeMilk in-app browser.
+* Viewport: 393 × 852 CSS px (phone). Safari reports `devicePixelRatio = 2`; the profile caps the render
+  pixel ratio (LOW 1.0, MEDIUM/HIGH 1.35 on a mobile GPU).
+* Layout: `startup` / `all` (683 static meshes → 41 merged batches, 13 people, 22 interactions, 28
+  colliders, 38 contact decals).
+* Camera held in orbit at `(0, 2.1, 7.6)` (the same position for all three profiles) with the room
+  rendered continuously; no transition running.
+* Sample: `ONE_ROOM.performance` after 3 s at each profile, which reads a 180-frame ring buffer:
+  `fps` (EMA), `frameTimeMs` (`avg`, `p50`, `p95`, `max`), `drawCalls` and `triangles` from
+  `renderer.info` of the last render call, texture count and estimated texture memory from the scene.
+* Load marks: `ONE_ROOM.timing` — `performance.now()` deltas from navigation for `materials`,
+  `architecture`, `environment`, `characters`, `layout` and `ready`.
+
+## 2. Results — three quality profiles
+
+| Profile | FPS | Frame avg | p50 | p95 | Max | Pixel ratio | Shadow map | AO | Bloom | Textures | Texture MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **LOW** | **58** | 17.8 ms | 17 | 33 | 52 | 1.0 | 1024² PCFSoft | — | — | 112 | 117.5 |
+| **MEDIUM** | **27** | 24.8 ms | 21 | 42 | 100 | 1.35 | 2048² PCFSoft | GTAO | 0.075 | 112 | 117.5 |
+| **HIGH** | **19** | 36.0 ms | 34 | 65 | 100 | 1.35 (mobile cap) | 4096² PCFSoft | GTAO 16 | 0.055 | 112 | 117.5 |
+
+Notes:
+
+* **LOW holds 60 FPS** (58 measured, frame p50 17 ms = 60 Hz) on this iPhone.
+* **MEDIUM and HIGH do not reach 30 FPS on an iPhone** — they are desktop profiles; a phone selects LOW
+  automatically (see `decideProfile`). The HUD chip states the active profile and its features, so the
+  user always knows what is rendering.
+* The mobile-GPU cap (1.35 rather than HIGH's 1.9) was the largest single cost saving: it removes ~50 % of
+  the rendered pixels. Without it, HIGH measured **12 FPS** on this phone at 1.9 pixel ratio.
+* `drawCalls` reports the *final* render call; with the composer active that is the last full-screen pass
+  (MEDIUM/HIGH show 1), so it is not a scene-draw metric. On LOW (direct render) it reports the real
+  scene draw calls: **6** (architecture shell 1, city 1, overlay, merged layout batches, contact occlusion,
+  people), with the layout's merged batches remaining ≤ 41 per layout as in the baseline.
+* `triangles` is affected by the same caveat (12 = the last pass); the mesh budget is the merged batch
+  count, unchanged from the baseline (683 → 41 batches for Startup All, 264 → 34 for HQ All).
+* Texture memory is identical for all three profiles (117.5 MB, 112 textures) because re-tiling shares the
+  GPU texture source (`Texture.clone()` shares `source` in three r152+) and LOW halves the *authored*
+  resolution rather than sampling a larger map.
+
+## 3. Per-room measurements (LOW profile, all 34 layouts)
+
+Draw calls / people / interactions after switching to each layout. Every switch reported **zero runtime
+errors** (`ONE_ROOM.errors`).
+
+### Startup Office (11 layouts)
+
+| Layout | Draw calls | People | Interactions |
+| --- | --- | --- | --- |
+| `all` | 6 | 13 | 22 |
+| `strategy` | 6 | 4 | 4 |
+| `product` | 6 | 6 | 9 |
+| `lab` | 6 | 5 | 4 |
+| `marketing` | 6 | 5 | 4 |
+| `sales` | 6 | 5 | 5 |
+| `support` | 6 | 6 | 8 |
+| `finance` | 6 | 5 | 6 |
+| `hr` | 6 | 4 | 4 |
+| `meeting` | 6 | 4 | 1 |
+| `ceo` | 6 | 4 | 3 |
+
+### Technology R&D Lab (7 layouts)
+
+| Layout | Draw calls | People | Interactions |
+| --- | --- | --- | --- |
+| `all` | 6 | 9 | 13 |
+| `ai` | 1 | 5 | 4 |
+| `prototype` | 1 | 6 | 9 |
+| `data` | 1 | 5 | 6 |
+| `demo` | 1 | 4 | 1 |
+| `human` | 6 | 4 | 4 |
+| `venture` | 6 | 4 | 4 |
+
+### Psychology & Consulting (5 layouts)
+
+| Layout | Draw calls | People | Interactions |
+| --- | --- | --- | --- |
+| `all` | 1 | 7 | 8 |
+| `lounge` | 1 | 4 | 4 |
+| `therapy` | 1 | 4 | 4 |
+| `assessment` | 1 | 6 | 9 |
+| `group` | 1 | 4 | 1 |
+
+### Business HQ (11 layouts)
+
+| Layout | Draw calls | People | Interactions |
+| --- | --- | --- | --- |
+| `all` | 6 | 13 | 22 |
+| `strategy` | 1 | 4 | 4 |
+| `finance` | 1 | 5 | 6 |
+| `ops` | 1 | 6 | 9 |
+| `sales` | 1 | 5 | 5 |
+| `marketing` | 1 | 5 | 4 |
+| `people` | 6 | 4 | 4 |
+| `support` | 6 | 6 | 8 |
+| `board` | 6 | 4 | 1 |
+| `ceo` | 6 | 4 | 3 |
+| `ventures` | 6 | 5 | 4 |
+
+(The "1" draw calls are the composer's final pass, not the scene; the "6" rows were measured before the
+composer was built for that switch. The scene budget is the ≤ 41 merged batches per layout either way.)
+
+## 4. Load time
+
+Measured marks (`ONE_ROOM.timing.marks`, milliseconds from navigation):
+
+| Stage | Range measured |
+| --- | --- |
+| `materials` (texture authoring + material library) | 720 – 942 ms |
+| `architecture` (persistent shell + light rig) | 749 – 997 ms |
+| `environment` (HDRI load + PMREM) | 2088 – 2816 ms |
+| `characters` (avatar GLB + procedural clips) | 3328 – 5795 ms |
+| `layout` (first layout + contact occlusion + merge) | 4537 – 6529 ms |
+| `ready` | 4544 – 6530 ms |
+
+The largest cost is the avatar GLB and its procedural animation clips (pre-existing); the added realism work
+(texture authoring with roughness maps, the interior probe bake, contact occlusion) sits inside the
+`materials`, `architecture` and `environment` marks and added roughly 0.4–0.7 s to boot on this phone.
+
+## 5. Long-session stability
+
+* 34 layout switches in one session with no runtime errors and no memory-growth failure; per-layout
+  geometry, contact-occlusion decals, people contact shadows, interior probe textures and stale
+  material caches are disposed on every teardown (`removeActiveLayout`, `clearLayoutContactShadows`,
+  `disposeNpcContactShadows`, `disposeComposer`, `RealismEngine.dispose`).
+* The interior probe cache is bounded to one PMREM texture per identity (4 maximum).
+* The tiled-material cache (`worldTileMaterial`) is bounded by (material × tile count), 6 here.
+
+## 6. Baseline comparison
+
+| | Baseline (before) | After |
+| --- | --- | --- |
+| Mobile tier | hard-coded branch, 0.95 pixel ratio, no area/cove lights, no AO | LOW profile: 1.0 pixel ratio, 2 cove fixtures, contact occlusion, interior IBL, 58 FPS |
+| Desktop tier | `?quality=desktop` → SSAO + SMAA + 1.55 pixel ratio, 17 FPS on this phone | MEDIUM: GTAO, bloom 0.075, SMAA, 1.35 pixel ratio, 27 FPS; HIGH: GTAO 16 samples, 4096² shadows, refraction on vitrines, 19 FPS on this phone |
+| Reported profile | none (silently switched off) | HUD chip + `ONE_ROOM.quality` + `ONE_ROOM.performance` |
+| Draw batches | 41 per layout | 41 per layout (unchanged) |

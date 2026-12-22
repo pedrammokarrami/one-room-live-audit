@@ -237,7 +237,7 @@ export class CharacterSystem {
     const m = baseMat.clone();
     const recolored = this._recolorMap(baseMat.map, hex, baseName);
     if (recolored) m.map = recolored;
-    m.color.set(0xffffff); m.roughness = rough; m.metalness = 0.0; m.envMapIntensity = 0.75;
+    m.color.set(0xffffff); m.roughness = rough; m.metalness = 0.0; m.envMapIntensity = 0.95;
     m.emissive = new THREE.Color(0x000000); m.emissiveMap = null; m.emissiveIntensity = 0;
     m.transparent = false; m.opacity = 1; m.depthWrite = true;
     return m;
@@ -257,7 +257,7 @@ export class CharacterSystem {
       else if (/Headwear/i.test(name)) palette[name] = this._clothMat(name, base, mixHex(suitHex, 0.6), 0.68);
       else {
         const m = base.clone();
-        m.envMapIntensity = /Skin|Body/i.test(name) ? 0.7 : 0.9;
+        m.envMapIntensity = /Skin|Body/i.test(name) ? 1.0 : 1.05;
         if (/Skin|Head/i.test(name)) m.roughness = Math.min(0.85, base.roughness ?? 0.7);
         palette[name] = m;
       }

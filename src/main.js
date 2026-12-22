@@ -1,10 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
-import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -16,10 +10,13 @@ import { buildLayout } from './departments.js';
 import { CharacterSystem } from './characters.js';
 import { UI } from './ui.js';
 import { IDENTITIES, getIdentity, getDept, ORDER } from './data.js';
-import { setTextureAnisotropy, setTextureRenderer } from './textures.js';
+import { setTextureAnisotropy, setTextureRenderer, setTextureQualityScale, setTextureRoughnessMaps, textureRegistryBytes } from './textures.js';
+import { probeCapabilities, decideProfile, getProfile, describeProfile, readStoredOverride, storeOverride } from './quality.js';
+import { RealismEngine } from './realism.js';
 
-const QUALITY = (() => { try { return new URLSearchParams(window.location.search).get('quality'); } catch (e) { return null; } })();
-const IS_MOBILE = QUALITY === 'desktop' ? false : QUALITY === 'mobile' ? true : (((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 900));
+const QUERY = (() => { try { return new URLSearchParams(window.location.search); } catch (e) { return null; } })();
+const QUALITY_OVERRIDE = (QUERY && QUERY.get('quality')) || readStoredOverride();
+const STILL_MODE = !!(QUERY && (QUERY.get('still') === '1' || QUERY.get('capture') === '1'));
 const MOVE_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const clamp = THREE.MathUtils.clamp;
 const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -28,11 +25,14 @@ const easeInCubic = (t) => t * t * t;
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
 function baseFov() { return state.deptId === 'all' ? 42 : 50; }
 
-const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0 };
+const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0, timing: {} };
 window.addEventListener('error', (ev) => { dbg.errors.push(String(ev.message || ev.error || 'error')); });
 window.addEventListener('unhandledrejection', (ev) => { dbg.errors.push(String(ev.reason || 'rejection')); });
+/* Named load marks so boot cost is measurable instead of guessed. */
+const T0 = (typeof performance !== 'undefined' ? performance.now() : 0);
+function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - T0); }
 
-let renderer, scene, camera, composer, ssaoPass, bloomPass, smaaPass;
+let renderer, scene, camera, realism, caps, profileInfo;
 let mats, K, arch, screenManager, characters;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
@@ -59,6 +59,11 @@ const ui = new UI({
   onInspectorClose: () => { state.inspecting = false; },
   onInspectorOpen: () => { state.inspecting = true; hidePrompt(); },
   onCinematic: onCinematicClick,
+  onQualityCycle: () => {
+    const order = ['low', 'medium', 'high'];
+    const i = order.indexOf(realism ? realism.profile.id : 'medium');
+    setQuality(order[(i + 1) % order.length]);
+  },
   onHelpOpen: () => { state.helpOpen = true; },
   onHelpClose: () => { state.helpOpen = false; }
 });
@@ -74,20 +79,20 @@ init().catch((err) => { console.error(err); handleFatal(err); });
 async function init() {
   const canvas = document.getElementById('scene');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
+  caps = probeCapabilities(renderer);
+  profileInfo = decideProfile(caps, QUALITY_OVERRIDE);
+  const profile = getProfile(profileInfo.id);
   // WebKit sometimes returns null from getProgramInfoLog() on the first draw of a
   // freshly linked program, which makes three.js throw while reading shader logs and
   // drops that frame. Mobile drops the diagnostic check; uniforms are still cached.
-  if (IS_MOBILE) renderer.debug.checkShaderErrors = false;
-  pixelRatio = IS_MOBILE ? 0.95 : Math.min(window.devicePixelRatio || 1, 1.55);
-  renderer.setPixelRatio(pixelRatio);
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  setTextureAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  if (profile.rank === 0) renderer.debug.checkShaderErrors = false;
+
+  // Texture authoring resolution is fixed before any material is built, so a low
+  // profile pays for small maps instead of uploading large ones and filtering them.
+  setTextureQualityScale(profile.texture.scale);
+  setTextureRoughnessMaps(profile.texture.roughnessMaps);
   setTextureRenderer(renderer);
+  setTextureAnisotropy(Math.min(profile.texture.anisotropy, renderer.capabilities.getMaxAnisotropy()));
 
   scene = new THREE.Scene();
   scene.background = new THREE.Color('#0a0d13');
@@ -95,35 +100,31 @@ async function init() {
   camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.08, 620);
   camera.position.set(10.0, 5.2, -34); camera.lookAt(0, 2.8, -9);
 
+  realism = new RealismEngine({ renderer, scene, camera, profileId: profile.id, caps });
+  realism.configureRenderer();
+  pixelRatio = realism.pixelRatio;
+
   await Promise.race([document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve(), new Promise(r => setTimeout(r, 1400))]);
   ui.setLoading(0.08, 'Mixing stone, timber, metal and glass');
   await nextFrame();
 
-  mats = createMaterials();
+  mats = createMaterials(profile);
+  mark('materials');
   ui.setLoading(0.16, 'Raising the architecture');
   await nextFrame();
 
-  arch = buildArchitecture(scene, mats, renderer);
-  if (IS_MOBILE) {
-    // RectAreaLights are the most expensive lights on mobile GPUs; keep the
-    // sun, HDR image lighting, screens and a lifted hemisphere/ambient fill.
-    arch.lights.sun.shadow.mapSize.set(1024, 1024);
-    arch.lights.sun.shadow.radius = 1.5;
-    arch.lights.rectN.visible = false;
-    arch.lights.rectE.visible = false;
-    arch.lights.cove.forEach(l => { l.visible = false; });
-    arch.lights.entryFill.visible = false;
-  }
-
+  arch = buildArchitecture(scene, mats, renderer, { profile, realism });
+  mark('architecture');
   ui.setLoading(0.23, 'Lighting the sky');
   await nextFrame();
   await loadEnvironment();
+  mark('environment');
   ui.setLoading(0.33, 'Framing the quiet details');
   await nextFrame();
 
   screenManager = new ScreenManager();
   K = createFurnitureKit(mats, screenManager);
-  if (!IS_MOBILE) setupComposer();
+  realism.setupComposer();
 
   // characters
   characters = new CharacterSystem(scene, renderer);
@@ -137,6 +138,7 @@ async function init() {
   }
   ui.setLoading(0.86, 'Casting the people');
   await nextFrame();
+  mark('characters');
 
   const identity = getIdentity('startup');
   applyIdentityVisuals(identity);
@@ -148,6 +150,7 @@ async function init() {
   await nextFrame();
 
   activateInitialLayout(identity, 'all');
+  mark('layout');
   state.identityId = identity.id; state.deptId = 'all';
   ui.setIdentity(identity, 'all');
   state.ready = true; dbg.ready = true;
@@ -161,20 +164,50 @@ async function init() {
   bindInput(canvas);
   renderer.setAnimationLoop(tick);
   loopStarted = true;
+  ui.setQuality(profileReport());
   ui.setLoading(1, 'The room is ready');
   ui.setReady();
   updateDrawerDebugInfo();
+  mark('ready');
+
+  if (STILL_MODE) enterStillMode();
+}
+
+/* Deterministic framing for before/after evidence. Used by ?still=1 and by the
+   screenshot harness; it never runs for a normal visit. */
+function enterStillMode() {
+  const q = QUERY || new URLSearchParams('');
+  const identity = getIdentity(q.get('identity') || 'startup');
+  const dept = q.get('dept') || 'all';
+  const px = parseFloat(q.get('x') || '4.2'), py = parseFloat(q.get('y') || '1.62'), pz = parseFloat(q.get('z') || '7.8');
+  const lx = parseFloat(q.get('lx') || '-1.2'), ly = parseFloat(q.get('ly') || '1.3'), lz = parseFloat(q.get('lz') || '-7.0');
+  state.entered = true;
+  state.introActive = false;
+  ui.el.gate.style.display = 'none';
+  ui.el.hud.classList.add('is-hidden');
+  const idEl = document.getElementById('veil'); if (idEl) idEl.style.display = 'none';
+  instantSwitch(identity.id, dept);
+  cam.mode = 'boot';
+  if (characters && characters.main && characters.main.group) characters.main.group.visible = q.get('character') === '1';
+  camera.position.set(px, py, pz);
+  camera.fov = parseFloat(q.get('fov') || '60');
+  camera.updateProjectionMatrix();
+  camera.lookAt(lx, ly, lz);
+  dbg.still = true;
 }
 
 async function loadEnvironment() {
+  // The HDRI is used for the sky beyond the glazing and for grazing reflections
+  // on the glass. The room's *interior* reflections come from a probe built from
+  // the identity palette (see RealismEngine.buildInteriorProbe), because a stock
+  // outdoor HDRI can never reflect this room's own window wall.
   try {
     const hdr = await new RGBELoader().loadAsync('assets/hdr/venice_sunset_1k.hdr');
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
     const rt = pmrem.fromEquirectangular(hdr);
-    scene.environment = rt.texture;
-    scene.environmentIntensity = 1.0;
+    realism.useEnvironmentTexture(rt.texture);
     hdr.dispose(); pmrem.dispose();
   } catch (err) {
     console.warn('[ONE ROOM] HDR environment unavailable, using generated studio environment.', err);
@@ -183,36 +216,22 @@ async function loadEnvironment() {
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envScene = new RoomEnvironment();
       const rt = pmrem.fromScene(envScene, 0.04);
-      scene.environment = rt.texture; scene.environmentIntensity = 1.0; pmrem.dispose();
+      realism.useEnvironmentTexture(rt.texture);
+      pmrem.dispose();
     } catch (e2) { dbg.errors.push('environment: ' + String(e2)); }
   }
 }
 
 function setupComposer() {
-  composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
-  if (!IS_MOBILE) {
-    ssaoPass = new SSAOPass(scene, camera, window.innerWidth, window.innerHeight);
-    ssaoPass.kernelRadius = 9;
-    ssaoPass.minDistance = 0.0022;
-    ssaoPass.maxDistance = 0.11;
-    composer.addPass(ssaoPass);
-  }
-  bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.22, 0.58, 0.88);
-  composer.addPass(bloomPass);
-  composer.addPass(new OutputPass());
-  smaaPass = new SMAAPass(window.innerWidth * pixelRatio, window.innerHeight * pixelRatio);
-  composer.addPass(smaaPass);
-  composer.setPixelRatio(pixelRatio);
-  composer.setSize(window.innerWidth, window.innerHeight);
+  if (realism) realism.setupComposer();
 }
 
 function onWindowResize() {
   if (!renderer) return;
   const w = window.innerWidth, h = window.innerHeight;
   camera.aspect = w / h; camera.updateProjectionMatrix();
-  renderer.setPixelRatio(pixelRatio); renderer.setSize(w, h);
-  if (composer) { composer.setPixelRatio(pixelRatio); composer.setSize(w, h); }
+  if (realism) { realism.resize(w, h); pixelRatio = realism.pixelRatio; }
+  else { renderer.setPixelRatio(pixelRatio); renderer.setSize(w, h); }
 }
 
 function handleFatal(err) {
@@ -229,13 +248,9 @@ function applyIdentityVisuals(identity) {
   if (arch) {
     arch.applyArchPreset(identity.arch);
     arch.applyLighting(identity.lighting);
-    // Mobile skips the costly area/cove fixtures, so lift the cheap hemisphere
-    // and ambient fills to keep shaded areas readable without losing contrast.
-    if (IS_MOBILE) {
-      const c = identity.lighting;
-      arch.lights.hemi.intensity = c.hemiIntensity * 1.7;
-      arch.lights.ambient.intensity = c.ambient * 2.1;
-    }
+    // The indirect probe follows the identity: each room reflects its own
+    // palette and its own window wall instead of a shared stock environment.
+    if (realism) realism.buildInteriorProbe(identity.lighting, identity.arch, { windowGain: identity.arch === 'techlab' ? 1.15 : 1 });
   }
   if (characters && characters.available && characters.main) characters.setMainIdentity(identity);
 }
@@ -256,13 +271,17 @@ function createLayout(identity, deptId) {
   const furnRoot = built.root; furnRoot.name = 'LayoutFurniture';
   const npcRoot = new THREE.Group(); npcRoot.name = 'LayoutPeople';
   scene.add(furnRoot); scene.add(npcRoot);
-  const castLimit = IS_MOBILE ? 4 : 6;
-  const maxNpc = IS_MOBILE ? 13 : 30;
+  const castLimit = realism.profile.cast.shadowCastLimit;
+  const maxNpc = realism.profile.cast.maxNpc;
   if (characters && characters.available) characters.spawnNPCs(npcRoot, built.characters, identity, { castLimit, maxNpc });
   screenManager.setActive(built.screens);
   furnRoot.updateMatrixWorld(true);
+  // Contact occlusion is measured from the un-merged meshes: per-piece bounds are
+  // still available here, and it costs one instanced draw call afterwards.
+  if (realism) realism.buildLayoutContactShadows(furnRoot);
   const merged = mergeLayoutGeometry(furnRoot);
   if (merged.mergedCount) dbg.warnings.push('merged ' + merged.removedCount + ' static meshes into ' + merged.mergedCount + ' batches');
+  if (realism) realism.initNpcContactShadows(npcRoot, maxNpc);
   const interactions = collectInteractions(furnRoot);
   return {
     identity, identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id, mode: built.mode, dept: built.dept || null,
@@ -316,6 +335,7 @@ function mergeLayoutGeometry(root) {
 
 function removeActiveLayout() {
   if (activeLayout) {
+    if (realism) { realism.clearLayoutContactShadows(); realism.disposeNpcContactShadows(); }
     if (activeLayout.furnRoot) {
       // Merged batches and per-layout pieces go; cached kit geometries stay.
       const geos = new Set();
@@ -804,10 +824,11 @@ function tickInner(ts) {
 
   // frame timing
   dbg.acc += dt; dbg.frameCount++;
+  if (realism) realism.sampleFrame(rawDt);
   if (dbg.acc >= 0.5) {
     dbg.fps = Math.round(dbg.frameCount / dbg.acc); dbg.frameCount = 0; dbg.acc = 0;
     if (dbg.enteredAt && !dbg.degraded && now - dbg.enteredAt > 8 && cam.mode === 'orbit') {
-      if (dbg.fps < 23) { dbg.lowFrames = (dbg.lowFrames || 0) + 0.5; if (dbg.lowFrames >= 2.5) degradeGraphics(); }
+      if (dbg.fps < 24) { dbg.lowFrames = (dbg.lowFrames || 0) + 0.5; if (dbg.lowFrames >= 2.5) degradeGraphics(); }
       else dbg.lowFrames = 0;
     }
   }
@@ -825,6 +846,7 @@ function tickInner(ts) {
   if (screenManager) screenManager.update(now, animDt);
   if (arch) arch.update(now, animDt);
   if (state.entered) updatePrompt();
+  if (realism && characters && characters.npcs.length) realism.updateNpcContactShadows(characters.npcs);
 
   renderAll();
   // debug info updates at 1Hz
@@ -832,19 +854,64 @@ function tickInner(ts) {
 }
 
 function renderAll() {
-  if (composer) composer.render(); else renderer.render(scene, camera);
+  if (realism) realism.render(); else renderer.render(scene, camera);
   dbg.drawCalls = renderer.info.render.calls;
   renderer.setRenderTarget(null);
   if (arch) arch.renderOverlay(renderer, camera);
 }
 
+/* Adaptive fallback steps the whole profile down one level, so what the user is
+   told in the HUD is always what is actually rendering. */
 function degradeGraphics() {
-  if (dbg.degraded) return;
+  if (dbg.degraded || !realism) return;
+  if (!realism.degrade()) { dbg.degraded = true; return; }
   dbg.degraded = true;
-  if (ssaoPass) ssaoPass.enabled = false;
-  if (bloomPass) bloomPass.strength = 0.18;
-  if (pixelRatio > 1.05) { pixelRatio = Math.max(1.0, pixelRatio * 0.78); onWindowResize(); }
-  dbg.warnings.push('adaptive quality: SSAO disabled / resolution lowered at ' + dbg.fps + ' fps');
+  pixelRatio = realism.pixelRatio;
+  applyProfileToScene();
+  onWindowResize();
+  dbg.warnings.push('adaptive quality → ' + realism.profile.id + ' at ' + dbg.fps + ' fps');
+  ui.setQuality(profileReport());
+  ui.toast('Rendering quality reduced to <b>' + realism.profile.label + '</b> to hold frame rate.', 4200);
+}
+
+/* Re-apply everything that depends on the active profile. */
+function applyProfileToScene() {
+  if (!realism) return;
+  const p = realism.profile;
+  realism.configureRenderer();
+  realism.setupComposer();
+  setTextureAnisotropy(Math.min(p.texture.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+  if (arch) {
+    arch.applyLightBudget();
+    realism.applyShadowQuality(arch.lights.sun);
+    arch.applyLighting(getIdentity(state.identityId).lighting);
+  }
+}
+
+function profileReport() {
+  const p = realism.profile;
+  return {
+    id: p.id, label: p.label, source: profileInfo.source, reason: profileInfo.reason,
+    detail: describeProfile(p), blurb: p.blurb, features: realism.features,
+    degraded: realism.degraded, caps: { gpu: caps.gpu, family: caps.gpuFamily, cores: caps.cores, memoryGB: caps.deviceMemory || null, dpr: caps.dpr, webgl: caps.webgl }
+  };
+}
+
+function setQuality(id, persist = true) {
+  if (!realism) return false;
+  const next = getProfile(id);
+  if (next.id === realism.profile.id) return false;
+  realism.profile = next;
+  realism.degraded = false; realism.degradeReason = null;
+  dbg.degraded = false;
+  profileInfo = { id: next.id, source: 'manual', reason: 'chosen in the quality control' };
+  applyProfileToScene();
+  pixelRatio = realism.pixelRatio;
+  onWindowResize();
+  if (persist) storeOverride(next.id);
+  ui.setQuality(profileReport());
+  ui.toast('Quality <b>' + next.label + '</b> — ' + describeProfile(next), 3600);
+  return true;
 }
 
 function updateDrawerDebugInfo() {
@@ -853,7 +920,9 @@ function updateDrawerDebugInfo() {
   dbg.stats = {
     fps: dbg.fps, drawCalls: dbg.drawCalls, triangles: renderer.info.render.triangles,
     npcCount: characters ? characters.npcs.length : 0, interactions: activeInteractions.length,
-    colliders: activeLayout ? activeLayout.colliders.length : 0, charsLoaded: characters ? characters.available : false
+    colliders: activeLayout ? activeLayout.colliders.length : 0, charsLoaded: characters ? characters.available : false,
+    profile: realism ? realism.profile.id : null, contactDecals: realism ? realism.contact.count : 0,
+    textureMB: +(textureRegistryBytes() / (1024 * 1024)).toFixed(1)
   };
 }
 
@@ -890,8 +959,13 @@ window.ONE_ROOM = {
   get stats() { return dbg.stats || { fps: dbg.fps, npcCount: 0, interactions: 0, colliders: 0, drawCalls: 0, clips: dbg.clips, characters: dbg.characters }; },
   get errors() { return dbg.errors.slice(); },
   get warnings() { return dbg.warnings.slice(); },
-  get quality() { return { degraded: !!dbg.degraded, pixelRatio, ssao: !!(ssaoPass && ssaoPass.enabled) }; },
+  get quality() { return profileReport(); },
+  get performance() { return realism ? realism.stats() : null; },
+  get exposure() { return realism ? realism.calibrated : null; },
+  recalibrate: () => (realism ? realism.calibrateExposure({ targetHigh: 0.84 }) : null),
+  get timing() { return { marks: dbg.timing, t0: Math.round(T0) }; },
   get debug() { return { dbg, state, orbit, player: { x: player.x, z: player.z, yaw: player.yaw }, cam }; },
+  setQuality: (id) => setQuality(id),
   enter: () => onEnterRoom(),
   setIdentity: (id) => { if (!state.entered) return instantSwitch(id, 'all'); onIdentityClick(id); return true; },
   setDepartment: (deptId) => { if (!state.entered) return instantSwitch(state.identityId, deptId); onDepartmentClick(deptId); return true; },
@@ -913,5 +987,6 @@ window.ONE_ROOM = {
   get scene() { return scene; },
   get camera() { return camera; },
   get characters() { return characters; },
+  get realism() { return realism; },
   get layouts() { return { identity: state.identityId, dept: state.deptId, mode: activeLayout ? activeLayout.mode : null, screens: activeLayout ? activeLayout.screens.length : 0 }; }
 };

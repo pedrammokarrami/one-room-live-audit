@@ -222,9 +222,19 @@ export function createFurnitureKit(mats, screenManager) {
   K.uploadTexture = T.keepTexture;
 
   K.matOf = (v) => (v && v.isMaterial) ? v : (mats[v] || mats.walnut);
+  /* Accent light lines used to be unlit, unexposed colour — which is what made
+     strips and halos read as neon. They are now tone-mapped emitters so the
+     room's exposure and grade govern how bright they can be. */
   K.glowMat = (color = '#ffd6a4', opacity = 1) => {
     const key = color + '_' + opacity;
-    if (!glowCache.has(key)) glowCache.set(key, new THREE.MeshBasicMaterial({ color, toneMapped: false, transparent: opacity < 1, opacity, fog: false }));
+    if (!glowCache.has(key)) {
+      const m = new THREE.MeshStandardMaterial({
+        color: 0x050505, emissive: new THREE.Color(color), emissiveIntensity: 1.35 * (0.55 + 0.45 * opacity),
+        roughness: 0.45, metalness: 0.0, envMapIntensity: 0.4,
+        transparent: opacity < 1, opacity, depthWrite: opacity >= 1
+      });
+      glowCache.set(key, m);
+    }
     return glowCache.get(key);
   };
   K.add = (parent, mesh, x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0) => {
@@ -357,7 +367,7 @@ export function createFurnitureKit(mats, screenManager) {
     K.add(g, K.rbox(w + 0.04, h + 0.04, 0.045, 0.014, mats.screenBezel, true, true), 0, 0, -0.014);
     K.add(g, K.box(w + 0.015, h + 0.015, 0.012, mats.screenBezel), 0, 0, 0.011);
     let mat;
-    if (o.item) mat = new THREE.MeshBasicMaterial({ map: o.item.texture, toneMapped: false });
+    if (o.item) mat = mats.screenPanel(o.item.texture, { intensity: o.glow ?? 1.25 });
     else mat = mats.screenOff;
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     screen.position.set(0, 0, 0.019); g.add(screen);
@@ -391,7 +401,7 @@ export function createFurnitureKit(mats, screenManager) {
     let mat;
     if (o.spec) {
       const item = screenManager.create(o.spec); if (o.screens) o.screens.push(item);
-      mat = new THREE.MeshBasicMaterial({ map: item.texture, toneMapped: false });
+      mat = mats.screenPanel(item.texture, { intensity: o.glow ?? 1.2 });
       if (o.interaction) { /* caller handles */ }
       g.userData.screenItem = item;
     } else mat = mats.screenOff;
@@ -677,7 +687,7 @@ export function createFurnitureKit(mats, screenManager) {
     if (o.blank !== true) {
       const item = screenManager.create(o.spec || { kind: 'strategy', title: 'Live Wall', subtitle: 'ONE ROOM', accent, style: o.style || 'dark' });
       if (o.screens) o.screens.push(item);
-      const mat = new THREE.MeshBasicMaterial({ map: item.texture, toneMapped: false });
+      const mat = mats.screenPanel(item.texture, { intensity: o.glow ?? 1.15 });
       const scr = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); scr.position.set(0, cy, 0.016); g.add(scr);
       scr.userData.screenItem = item;
       scr.userData.interaction = o.interaction || K.screenInteraction(item, o.spec || { title: 'Live Wall' }, o.kicker || (o.spec && o.spec.subtitle) || 'DISPLAY');
@@ -968,7 +978,10 @@ export function createFurnitureKit(mats, screenManager) {
     const key = [JSON.stringify(o.colors || []), o.style || 'bands', o.seed || 1].join('|');
     if (!rugCache.has(key)) {
       const tex = T.rugTexture(o.colors || ['#c9b79f', '#3c3a36', '#b38358'], o.seed || 1, o.style || 'bands');
-      rugCache.set(key, new THREE.MeshStandardMaterial({ map: tex.map, normalMap: tex.normal, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.96, metalness: 0.0, envMapIntensity: 0.25 }));
+      rugCache.set(key, new THREE.MeshStandardMaterial({
+        map: tex.map, normalMap: tex.normal, normalScale: new THREE.Vector2(0.5, 0.5),
+        roughnessMap: tex.roughness || null, roughness: 0.97, metalness: 0.0, envMapIntensity: 0.28
+      }));
     }
     const m = new THREE.Mesh(rboxGeo(w, 0.018, d, 0.008, 2), rugCache.get(key)); m.position.set(x, 0.011, z); m.rotation.y = ry; m.receiveShadow = true; m.castShadow = false; parent.add(m); return m;
   };

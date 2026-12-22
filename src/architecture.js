@@ -1,8 +1,21 @@
 import * as THREE from 'three';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import * as T from './textures.js';
+import { worldTileMaterial } from './materials.js';
 
 export const ROOM = { W: 28, D: 18, H: 6.4, MIN_X: -14, MAX_X: 14, MIN_Z: -9, MAX_Z: 9 };
+
+/* Surfaces whose texture must be tiled to a physical size. A BoxGeometry face
+   always carries 0..1 UVs, so tiling has to be derived from the real extent of
+   the surface or a 1024² map is stretched across the whole room. */
+const TILE_SURFACES = {
+  floor: [ROOM.W, ROOM.D],
+  wall: [ROOM.W, ROOM.H],
+  ceiling: [ROOM.W, ROOM.D],
+  wallAccent: [ROOM.H, ROOM.H],
+  column: [ROOM.H, ROOM.H],
+  beam: [ROOM.W, 0.4]
+};
 
 function pleatedPlane(w, h, pleats = 10, amp = 0.045) {
   const geo = new THREE.PlaneGeometry(w, h, pleats * 6, 1);
@@ -44,8 +57,10 @@ function makeDustTexture() {
 /* =========================================================
    PERSISTENT ARCHITECTURE
    ========================================================= */
-export function buildArchitecture(scene, mats, renderer) {
+export function buildArchitecture(scene, mats, renderer, opts = {}) {
   RectAreaLightUniformsLib.init();
+  const profile = opts.profile || null;
+  const realism = opts.realism || null;
   const group = new THREE.Group(); group.name = 'PersistentArchitecture';
   scene.add(group);
   const roles = [];
@@ -263,41 +278,75 @@ export function buildArchitecture(scene, mats, renderer) {
 
   /* =========================================================
      LIGHTING RIG
+
+     Physical units, not magic numbers: a single directional sun for direct
+     daylight, a hemisphere term for sky/ground bounce, two area sources that
+     represent the glazing itself, cove strips for artificial light and — on the
+     profiles that can afford it — a pair of low bounce fills that stand in for
+     the light the floor throws back at the ceiling.
      ========================================================= */
-  const sun = new THREE.DirectionalLight(0xffd1a1, 4.2);
-  sun.position.set(11, 16, -24);
+  const sun = new THREE.DirectionalLight(0xffdcb8, 3.2);
+  // Keep the light far away along its own direction so the shadow frustum is
+  // stable and every caster in the room fits inside it.
+  sun.position.set(22, 30, -42);
   sun.target.position.set(0, 0.8, 2);
   sun.castShadow = true;
   const maxTex = renderer.capabilities.maxTextureSize >= 4096 ? 2048 : 1024;
   sun.shadow.mapSize.set(maxTex, maxTex);
-  sun.shadow.camera.left = -19; sun.shadow.camera.right = 19;
-  sun.shadow.camera.top = 16; sun.shadow.camera.bottom = -13;
-  sun.shadow.camera.near = 1; sun.shadow.camera.far = 70;
-  sun.shadow.bias = -0.00035; sun.shadow.normalBias = 0.035; sun.shadow.radius = 2.2;
+  sun.shadow.camera.left = -16.5; sun.shadow.camera.right = 16.5;
+  sun.shadow.camera.top = 12.5; sun.shadow.camera.bottom = -12.5;
+  sun.shadow.camera.near = 4; sun.shadow.camera.far = 92;
+  sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.045; sun.shadow.radius = 2.0;
   sun.shadow.camera.updateProjectionMatrix();
   scene.add(sun); scene.add(sun.target);
 
-  const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x5a4030, 0.5);
+  const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x5a4030, 0.35);
   scene.add(hemi);
-  const ambient = new THREE.AmbientLight(0xffe8d2, 0.12);
+  // Kept deliberately tiny: with a room-matched environment probe, a large flat
+  // ambient term is what flattens an interior and kills contact depth.
+  const ambient = new THREE.AmbientLight(0xffe8d2, 0.03);
   scene.add(ambient);
 
-  const rectN = new THREE.RectAreaLight(0xffd4a8, 7.5, 24.5, 5.2);
+  const rectN = new THREE.RectAreaLight(0xffd4a8, 11.0, 24.5, 5.2);
   rectN.position.set(0, 3.2, -8.45); rectN.lookAt(0, 2.4, 0);
   scene.add(rectN);
-  const rectE = new THREE.RectAreaLight(0xffd4a8, 5.0, 16, 5.2);
+  const rectE = new THREE.RectAreaLight(0xffd4a8, 7.5, 16, 5.2);
   rectE.position.set(13.45, 3.2, 0); rectE.lookAt(0, 2.4, 0);
   scene.add(rectE);
 
   const cove = [];
-  const covePos = [[-8, 5.35, -3.3], [8, 5.35, -3.3], [-8, 5.35, 3.3], [8, 5.35, 3.3]];
+  // The cove wash sits at 4.2 m rather than tucked under the soffit: at 1 m below
+  // the baffles an inverse-square point light clips them to white, while at human
+  // height it fills the room and lifts the people standing in it.
+  const covePos = [[-8, 4.2, -3.3], [8, 4.2, -3.3], [-8, 4.2, 3.3], [8, 4.2, 3.3]];
   covePos.forEach(([x, y, z]) => {
-    const pl = new THREE.PointLight(0xffc78f, 26, 16, 2);
+    const pl = new THREE.PointLight(0xffc78f, 55, 18, 2);
     pl.position.set(x, y, z); scene.add(pl); cove.push(pl);
   });
   // soft fill near the entrance
-  const entryFill = new THREE.PointLight(0xffe2c4, 14, 13, 2);
+  const entryFill = new THREE.PointLight(0xffe2c4, 30, 14, 2);
   entryFill.position.set(0, 4.2, 6.5); scene.add(entryFill);
+
+  // Indirect bounce: warm light coming back off the floor into the ceiling.
+  const bounce = [];
+  const bouncePos = [[-6.5, 0.5, 0.4], [6.5, 0.5, 0.4]];
+  bouncePos.forEach(([x, y, z]) => {
+    const pl = new THREE.PointLight(0xffd9b0, 18, 15, 2);
+    pl.position.set(x, y, z); scene.add(pl); bounce.push(pl);
+  });
+
+  /* Profile-driven light budget. Nothing is decided per frame. */
+  function applyLightBudget() {
+    const p = profile;
+    const useArea = !p || p.lights.area;
+    rectN.visible = useArea; rectE.visible = useArea;
+    const coveCount = p ? p.lights.cove : cove.length;
+    cove.forEach((l, i) => { l.visible = i < coveCount; });
+    entryFill.visible = !p || p.lights.cove > 0;
+    const bounceCount = p ? p.lights.bounce : bounce.length;
+    bounce.forEach((l, i) => { l.visible = i < bounceCount; });
+  }
+  applyLightBudget();
 
   /* =========================================================
      SKY & CITY (part of the persistent shell)
@@ -440,32 +489,48 @@ export function buildArchitecture(scene, mats, renderer) {
     const preset = mats.arch[key] || mats.arch.startup;
     for (const obj of roles) {
       const role = obj.userData.archRole;
-      if (preset[role]) obj.material = preset[role];
+      if (!preset[role]) continue;
+      const dims = TILE_SURFACES[role];
+      // Re-tile to a real size in metres, once per material+size, then share it.
+      obj.material = dims ? worldTileMaterial(preset[role], dims[0], dims[1], mats.tileMetres[role]) : preset[role];
     }
   }
 
   function applyLighting(cfg) {
     if (!cfg) return;
+    const areaScale = profile ? profile.lights.areaIntensity : 1;
+    // LOW runs no area lights, so the cheap hemisphere/ambient terms carry the
+    // interior. That lift is a published part of the profile, not a hidden hack.
+    const fill = profile && profile.lights.interiorFill ? profile.lights.interiorFill : 1;
     sun.color.set(cfg.sunColor); sun.intensity = cfg.sunIntensity;
-    if (cfg.sunPos) sun.position.set(...cfg.sunPos);
+    if (cfg.sunPos) {
+      // sunPos is authored as a direction hint (relative to the room centre);
+      // push it far out so shadow projection stays stable.
+      const d = new THREE.Vector3(cfg.sunPos[0], cfg.sunPos[1], cfg.sunPos[2]).normalize().multiplyScalar(58);
+      sun.position.set(d.x, d.y, d.z);
+    }
     sun.target.position.set(0, 0.8, 2); sun.target.updateMatrixWorld();
     sun.shadow.needsUpdate = true;
-    hemi.color.set(cfg.hemiSky); hemi.groundColor.set(cfg.hemiGround); hemi.intensity = cfg.hemiIntensity;
-    ambient.color.set(cfg.ambientColor || '#ffe8d2'); ambient.intensity = cfg.ambient ?? 0.12;
-    rectN.color.set(cfg.rectColor); rectN.intensity = cfg.rectN;
-    rectE.color.set(cfg.rectColor); rectE.intensity = cfg.rectE;
+    hemi.color.set(cfg.hemiSky); hemi.groundColor.set(cfg.hemiGround); hemi.intensity = cfg.hemiIntensity * fill;
+    ambient.color.set(cfg.ambientColor || '#ffe8d2'); ambient.intensity = (cfg.ambient ?? 0.03) * fill;
+    rectN.color.set(cfg.rectColor); rectN.intensity = (cfg.rectN ?? 11) * areaScale;
+    rectE.color.set(cfg.rectColor); rectE.intensity = (cfg.rectE ?? 7.5) * areaScale;
     cove.forEach(l => { l.color.set(cfg.coveColor); l.intensity = cfg.coveIntensity; });
-    entryFill.color.set(cfg.coveColor); entryFill.intensity = (cfg.coveIntensity || 26) * 0.55;
+    entryFill.color.set(cfg.coveColor); entryFill.intensity = (cfg.coveIntensity || 55) * 0.5;
+    bounce.forEach(l => { l.color.set(cfg.bounceColor || cfg.coveColor || '#ffd9b0'); l.intensity = cfg.bounceIntensity ?? 18; });
     skyUniforms.uTop.value.set(cfg.skyTop); skyUniforms.uHorizon.value.set(cfg.skyHorizon); skyUniforms.uBottom.value.set(cfg.skyBottom);
     skyUniforms.uSunColor.value.set(cfg.skySun || cfg.sunColor);
     skyUniforms.uCloud.value.set(cfg.skyCloud || '#f4d3bd'); skyUniforms.uCloudAmt.value = cfg.cloudAmt ?? 0.5;
     if (cfg.sunDir) skyUniforms.uSunDir.value.set(...cfg.sunDir).normalize();
     cityMats.forEach(m => { m.emissiveIntensity = cfg.cityLight ?? 1.0; m.color.set(cfg.cityTint || 0xbfb7ae); m.emissive.set(cfg.cityGlow || 0xffe0b8); });
-    shaftMats.forEach(m => { const base = cfg.shaftOpacity ?? 0.11; m.color.set(cfg.shaftColor || '#ffd4a4'); m.opacity = base; m.userData.baseOpacity = base; });
+    const shaftScale = profile ? profile.shafts.opacityScale : 1;
+    shaftMats.forEach(m => { const base = (cfg.shaftOpacity ?? 0.11) * shaftScale; m.color.set(cfg.shaftColor || '#ffd4a4'); m.opacity = base; m.userData.baseOpacity = base; });
     dustMat.color.set(cfg.dustColor || '#ffe1bd'); dustMat.opacity = cfg.dustOpacity ?? 0.46;
+    dust.visible = !profile || profile.shafts.dust;
     if (scene.fog) { scene.fog.color.set(cfg.fogColor); scene.fog.density = cfg.fogDensity; }
-    scene.environmentIntensity = cfg.envIntensity ?? 1.0;
-    renderer.toneMappingExposure = cfg.exposure ?? 1.0;
+    scene.environmentIntensity = (cfg.envIntensity ?? 1.0) * (profile ? profile.environment.intensity : 1);
+    if (realism) realism.setExposure(cfg.exposure ?? 1.0);
+    else renderer.toneMappingExposure = cfg.exposure ?? 1.0;
   }
 
   function update(time, dt) {
@@ -482,10 +547,11 @@ export function buildArchitecture(scene, mats, renderer) {
   }
 
   applyArchPreset('startup');
+  if (realism) realism.applyShadowQuality(sun);
 
   return {
     group, roles, overlayScene, cityGroup, sky, cityMats, cityTextures, shaftMats, dust, dustMat,
-    lights: { sun, hemi, ambient, rectN, rectE, cove, entryFill },
-    skyUniforms, skyMat, applyArchPreset, applyLighting, update, renderOverlay
+    lights: { sun, hemi, ambient, rectN, rectE, cove, entryFill, bounce },
+    skyUniforms, skyMat, applyArchPreset, applyLighting, applyLightBudget, update, renderOverlay
   };
 }

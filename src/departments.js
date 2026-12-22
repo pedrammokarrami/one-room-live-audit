@@ -16,6 +16,12 @@ function rugColors(identity) {
 
 function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
   const colliders = [], screens = [], lights = [], characterSpecs = [];
+  /* Accent lights are authored per department, but in the `All` overview five to
+     ten pods share one floor: unchained, they summed into a white blow-out. They
+     are now scoped like the practical fixtures they represent — a local wash per
+     pod, not room lighting — so the sum stays inside the exposure. */
+  const ACCENT_GAIN = 0.34;
+  const ACCENT_REACH = 6.5;
   const ctx = {
     identity, dept, mode, mats, K, screenManager,
     accent: dept.accent || identity.accent,
@@ -36,7 +42,8 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
       return Object.assign({ screens, ctx: ctx.ctx, lights, accent: ctx.accent, style: ctx.style, deptName: dept.name, seed: 1 }, extra);
     },
     light(root, color, intensity, distance, x, y, z) {
-      const pl = new THREE.PointLight(color, intensity, distance, 2); pl.position.set(x, y, z); root.add(pl); lights.push(pl); return pl;
+      const pl = new THREE.PointLight(color, intensity * ACCENT_GAIN, Math.min(distance, ACCENT_REACH), 2);
+      pl.position.set(x, y, z); root.add(pl); lights.push(pl); return pl;
     }
   };
   return ctx;
@@ -157,7 +164,6 @@ const strategy = {
   },
   pod(ctx, root) {
     const K = ctx.K, C = rugColors(ctx.identity);
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: C, style: 'organic', seed: 13 }));
     const { g: wall } = heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'walnut', success: 'Strategy views advanced.' });
     const d = { x: -1.0, z: -0.38, ry: -0.04, w: 1.45, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', monitors: 1, monitorSpec: ctx.spec({ title: 'Strategy Desk', subtitle: 'FOUNDER WORKSPACE' }), lamp: true, drawerSide: 1, mug: false })));
@@ -213,7 +219,6 @@ const product = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#c5c0b7', '#363c45', ctx.accent], style: 'check', seed: 23 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'whiteLacquer', success: 'Design views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.03, w: 1.5, d: 0.62, h: 0.74 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'whiteLacquer', body: 'whiteLacquer', base: 'blackMetal', monitors: 2, monitorSpecs: [ctx.spec(), ctx.secondarySpec()], lamp: false, drawerSide: -1, mug: false })));
@@ -277,7 +282,6 @@ const lab = {
   },
   pod(ctx, root) {
     const K = ctx.K, C = rugColors(ctx.identity);
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: C, style: 'bands', seed: 33 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'graphite', success: 'Research views advanced.' });
     const rack = K.serverRack(root, ctx.opt({ x: 1.68, z: -1.02, ry: -0.38, accent: ctx.accent, col: false }));
     rack.scale.setScalar(0.78);
@@ -334,7 +338,6 @@ const marketing = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#decabd', '#5c4648', ctx.accent], style: 'organic', seed: 43 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'whiteLacquer', success: 'Campaign views advanced.' });
     const ring = K.ringLight(root, { x: 1.62, z: -0.35, ry: -0.45, h: 1.55 }); ring.scale.setScalar(0.62);
     K.productPlinth(root, ctx.opt({ x: 1.28, z: -0.98, h: 0.82, shape: 'round', mat: 'creamLacquer', top: 'marbleLight', type: 'bottle', color: 0xe7b59a, accent: ctx.accent, productScale: 0.95 }));
@@ -382,7 +385,6 @@ const sales = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#cdbca6', '#2f343d', ctx.accent], style: 'bands', seed: 53 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'walnut', success: 'Revenue views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.02, w: 1.5, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec(), ctx.secondarySpec()], lamp: true, drawerSide: 1, mug: false })));
@@ -435,7 +437,6 @@ const support = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#c4cbc5', '#2f3a3a', ctx.accent], style: 'check', seed: 63 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.34, w: 3.25, h: 1.66, back: 'oakLight', success: 'Queue views advanced.' });
     const d = { x: -0.9, z: -0.38, ry: 0.02, w: 1.55, d: 0.62, h: 0.74 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'whiteLacquer', body: 'whiteLacquer', base: 'blackMetal', monitors: 1, monitorSpec: ctx.spec({ title: 'Agent Console', subtitle: 'LIVE QUEUE' }), lamp: false, drawerSide: -1, mug: false })));
@@ -489,7 +490,6 @@ const finance = {
   },
   pod(ctx, root) {
     const K = ctx.K, mats = ctx.mats;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: rugColors(ctx.identity), style: 'bands', seed: 73 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'walnut', success: 'Finance views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.02, w: 1.5, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec(), ctx.secondarySpec()], lamp: true, drawerSide: 1, mug: false })));
@@ -541,7 +541,6 @@ const hr = {
   },
   pod(ctx, root) {
     const K = ctx.K, mats = ctx.mats;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#d8ccbb', '#6d665d', ctx.accent], style: 'organic', seed: 82 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'oakLight', success: 'People views advanced.' });
     const d = { x: -0.92, z: -0.38, ry: 0.02, w: 1.5, d: 0.6, h: 0.74 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'oakLight', body: 'oakLight', base: 'walnut', legs: 'wood', monitors: 1, monitorSpec: ctx.spec({ title: 'Talent Desk', subtitle: 'PEOPLE & TALENT' }), lamp: false, drawerSide: -1, mug: false })));
@@ -596,7 +595,9 @@ const meeting = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.6, d: 2.4, colors: rugColors(ctx.identity), style: 'bands', seed: 93 }));
+    // No rug in the overview: ten pods abreast put ten pale 3.6 x 2.4 m rugs in
+    // one continuous field, which reads as a white band across the whole floor.
+    // The focused layouts keep their rug; the overview uses the architecture floor.
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.34, w: 3.25, h: 1.66, back: 'walnut', success: 'Conference views advanced.' });
     K.meetingTable(root, ctx.opt({ x: 0, z: -0.25, ry: 0, w: 2.5, d: 0.8, h: 0.74, top: 'walnut', base: 'blackMetal', chairs: 4, oneSide: true, chairMaterial: 'leatherCharcoal', chairLegs: 'walnut', settings: true, centerpiece: true }));
     addWorker(ctx, 0.25, -0.99, PI, { role: 'presenter', activity: 'present', suit: 0, height: 1.8 });
@@ -651,7 +652,6 @@ const ceo = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.6, d: 2.3, colors: rugColors(ctx.identity), style: 'bands', seed: 102 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.15, h: 1.66, back: 'walnutDark', success: 'Executive views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.02, w: 1.5, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', modesty: 'wood', monitors: 1, monitorSpec: ctx.spec({ title: 'Founder Desk', subtitle: 'CEO OFFICE' }), lamp: true, drawerSide: 1, mug: false })));

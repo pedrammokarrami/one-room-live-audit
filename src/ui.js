@@ -16,7 +16,7 @@ export class UI {
   }
 
   _cache() {
-    const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError'];
+    const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'qualityBtn', 'qualityLabel', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError'];
     for (const id of ids) this.el[id] = document.getElementById(id);
   }
 
@@ -24,6 +24,7 @@ export class UI {
     const e = this.el;
     e.enterBtn.addEventListener('click', () => { if (this.cb.onEnter) this.cb.onEnter(); });
     e.cinematicBtn.addEventListener('click', () => { if (this.cb.onCinematic) this.cb.onCinematic(); });
+    if (e.qualityBtn) e.qualityBtn.addEventListener('click', () => { if (this.cb.onQualityCycle) this.cb.onQualityCycle(); });
     e.helpBtn.addEventListener('click', () => this.openHelp());
     e.helpClose.addEventListener('click', () => this.closeHelp());
     e.helpDone.addEventListener('click', () => this.closeHelp());
@@ -67,6 +68,21 @@ export class UI {
   }
 
   /* ---------- Navigation ---------- */
+  /* The quality chip always states the profile that is actually rendering,
+     including the reason it was chosen and what that profile includes. */
+  setQuality(report) {
+    if (!report || !this.el.qualityBtn) return;
+    const btn = this.el.qualityBtn;
+    this.qualityReport = report;
+    btn.dataset.profile = report.id;
+    if (this.el.qualityLabel) this.el.qualityLabel.textContent = report.label;
+    btn.title = report.label + ' quality — ' + report.detail +
+      '\n' + report.reason +
+      (report.degraded ? '\nReduced automatically to hold frame rate.' : '') +
+      '\nTap to change';
+    btn.setAttribute('aria-label', 'Rendering quality: ' + report.label + '. Tap to change.');
+  }
+
   setupIdentityNav(identities) {
     const nav = this.el.identityNav; nav.innerHTML = '';
     identities.forEach(id => {
