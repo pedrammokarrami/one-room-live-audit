@@ -246,3 +246,45 @@ specs), `src/furniture.js` (armchair/sofa register seats), `index.html`
     - No walking on stairs (the room is a single floor).
     - Only one layout's screenshots were re-captured this session; the full
       34-layout screenshot set is still the earlier realism pass.
+
+
+
+## Mission 03 — natural locomotion, NPC intelligence and animation transitions
+
+Built on the same architecture (Rapier physics + Recast TileCache + Three.js
+AnimationMixer); nothing was replaced or duplicated.
+
+- **Animation set** (`src/characters.js`): Idle, Walk, Run, **Turn**,
+  **StartWalk**, **StopWalk**, **Sit** (fades in over 0.9 s), **SitIdle**,
+  **StandUp** (fades out over 0.9 s), Type, Talk, Listen, Present,
+  **Interact** — all authored as quaternion tracks on the avatar's skeleton.
+  `LocomotionController` treats Sit/StandUp/StartWalk/StopWalk/Interact as timed
+  one-shots and the rest as loops, with cross-fades.
+- **Natural locomotion** (`src/character/runtime.js`): the player accelerates and
+  decelerates through an exponential ramp, plays StartWalk out of idle and
+  StopWalk into a stop, and turns in place with the Turn clip at a limited yaw
+  rate. NPCs turn toward their wanted facing at a limited rate while held
+  (4.2 rad/s) and while walking (6.5 rad/s); no sudden rotation.
+- **NPC intelligence**: the role state machines now include `idle` (waiting),
+  `patrol`, `walk` (commute/approach/toSeat/avoid), `atStation` (working),
+  `observe` (scan the room, Turn clip, then Idle), `interact` (Interact clip at
+  the desk), `turnToSeat`, `sitDown`, `seated` (SitIdle), `standUp`, `avoid`,
+  `talk`/`converse`, `replan`. Workers cycle atStation → interact → observe →
+  atStation; they never wander aimlessly.
+- **Sitting is a move, not a teleport**: toSeat (walk to the NavMesh approach
+  point) → turnToSeat (limited-rate turn to the chair's facing) → sitDown
+  (eased glide of the capsule from the approach into the anchor over the Sit
+  clip) → seated (SitIdle) → standUp (eased glide back out over StandUp) →
+  avoid → idle. Measured in the phone preview: 0 errors, 0 penetrations, 0
+  interaction faults, sitters in `seated/SitIdle`, workers in `atStation/Type`,
+  walker `patrol/Walk`, talkers `converse/Talk`, cached NavMesh import (0 ms).
+- **Mission 03 tests** — `tests/e2e/mission03.spec.js`: smooth acceleration /
+  deceleration with StartWalk/StopWalk; turn in place with the Turn clip and a
+  bounded yaw step; sitting without a teleport (max 50 ms step < 0.35 m, on the
+  anchor, facing the chair, occupying the seat); behaviour coverage (cycling,
+  observing, interacting); and a changed destination mid-walk. Each test records
+  Playwright video with the Debug overlay visible.
+
+Remaining limitations: the same as Mission 02 (CI is the source of truth; the
+TileCache update is main-thread; a driven obstacle can be nudged; the worker,
+office and sofa seats have not yet been seen in a green CI run).

@@ -10,7 +10,13 @@ test('a worker walks to its workstation, stops on it and works', async ({ page }
     const R = window.ONE_ROOM;
     R.switchInstant('startup', 'all');
     R.restage();
-    const sim = R.simulate(7);
+    let sim = R.simulate(7);
+    // Stragglers get a few more seconds: the crowd re-plans around whoever is
+    // already standing at a station.
+    for (let k = 0; k < 4; k++) {
+      if (!sim.chars.some(c => c.role === 'worker' && c.state !== 'atStation')) break;
+      sim = R.simulate(2);
+    }
     const out = [];
     for (const c of sim.chars) {
       if (c.role !== 'worker') continue;

@@ -172,7 +172,7 @@ test('S6 — the player approaches another NPC', async ({ page }, testInfo) => {
   const r = await page.evaluate(() => {
     const R = window.ONE_ROOM;
     const worker = R.snapshot.chars.find(c => c.role === 'worker' && c.state === 'atStation');
-    if (!worker) return { skip: true };
+    if (!worker) return { skip: true, errors: R.errors };
     R.teleport(worker.x, worker.z + 1.4);
     let pens = 0, minP = Infinity;
     const yaw = Math.atan2(-(worker.x - worker.x), -(worker.z - (worker.z + 1.4)));

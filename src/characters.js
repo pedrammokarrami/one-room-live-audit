@@ -17,7 +17,10 @@ const FPS = 30;
 const CLIP_DEFS = [
   { name: 'Idle', dur: 4.0 }, { name: 'Walk', dur: 1.0 }, { name: 'Run', dur: 0.64 },
   { name: 'Type', dur: 1.8 }, { name: 'Talk', dur: 3.2 }, { name: 'Listen', dur: 2.8 },
-  { name: 'Present', dur: 3.0 }, { name: 'Sit', dur: 2.4 }, { name: 'StandUp', dur: 0.9 }
+  { name: 'Present', dur: 3.0 }, { name: 'Turn', dur: 1.0 },
+  { name: 'StartWalk', dur: 0.5 }, { name: 'StopWalk', dur: 0.55 },
+  { name: 'Sit', dur: 0.9 }, { name: 'SitIdle', dur: 3.6 }, { name: 'StandUp', dur: 0.9 },
+  { name: 'Interact', dur: 1.1 }
 ];
 
 function hexToRgb(hex) {
@@ -173,12 +176,43 @@ export class CharacterSystem {
       rot('RightForeArm', AX, -0.28 + 0.14 * Math.sin(P * 3 + 0.5)); upd();
       rot('RightHand', AX, 0.15 * Math.sin(P * 3 + 0.8)); upd();
       rot('Head', AY, 0.18 * Math.sin(P)); rot('Spine2', AY, 0.05 * Math.sin(P * 2)); upd();
-    } else if (kind === 'Sit' || kind === 'StandUp') {
+    } else if (kind === 'Turn') {
+      // In-place turning steps: the weight shifts to alternating feet while the
+      // body turns, so a turn never looks like a sliding model.
+      const s = Math.sin(P);
+      armsDown(1.11, 0.24);
+      rot('Hips', AY, 0.16 * s); rot('Spine2', AY, -0.1 * s); rot('Head', AY, 0.12 * s); upd();
+      rot('LeftUpLeg', AX, -0.3 * Math.max(0, s)); rot('RightUpLeg', AX, -0.3 * Math.max(0, -s)); upd();
+      rot('LeftLeg', AX, 0.5 * Math.max(0, s)); rot('RightLeg', AX, 0.5 * Math.max(0, -s)); upd();
+      pos.x += 0.006 * s;
+    } else if (kind === 'StartWalk' || kind === 'StopWalk') {
+      // First step out of idle / the last step into a stop: the walk pose is
+      // faded in (StartWalk) or out (StopWalk) over the clip.
+      const u = P / (Math.PI * 2);
+      const s = kind === 'StartWalk' ? Math.sin(Math.PI * u) : Math.sin(P) * (1 - u);
+      armsDown(1.1, 0.34);
+      rot('RightArm', AX, -0.36 * s); rot('LeftArm', AX, 0.36 * s); upd();
+      rot('LeftUpLeg', AX, -0.62 * s); rot('RightUpLeg', AX, 0.62 * s); upd();
+      rot('LeftLeg', AX, Math.max(0, -s) * 0.9 + 0.08); rot('RightLeg', AX, Math.max(0, s) * 0.9 + 0.08); upd();
+      rot('Spine2', AX, 0.05 * Math.abs(s)); rot('Hips', AY, 0.05 * s); rot('Head', AY, 0.04 * s); upd();
+      pos.x += 0.012 * s; pos.y += -0.014 * Math.abs(s);
+    } else if (kind === 'Interact') {
+      // Reach out, touch, return: the right arm leads and the torso follows.
+      const u = P / (Math.PI * 2);
+      const reach = Math.sin(Math.PI * Math.min(1, Math.max(0, u)));
+      armsDown(1.08, 0.2);
+      rot('Spine2', AX, 0.1 * reach); upd();
+      rot('RightArm', AX, -0.95 * reach); upd();
+      rot('RightForeArm', AX, -0.5 * reach); upd();
+      rot('RightHand', AX, 0.12 * reach); upd();
+      rot('Head', AX, 0.14 * reach); rot('Head', AY, 0.05 * Math.sin(P)); upd();
+    } else if (kind === 'Sit' || kind === 'SitIdle' || kind === 'StandUp') {
       // The seated pose is built from the standing rest pose: hips drop onto
       // the seat and travel back, thighs come forward, shins drop, the torso
       // leans and the hands rest near the knees. StandUp blends it out.
       const u = Math.min(1, Math.max(0, P / (Math.PI * 2)));
-      const k = kind === 'StandUp' ? easeInOut(u) : 0;   // 0 seated .. 1 standing
+      // 1 = standing, 0 = seated: Sit fades in, StandUp fades out, SitIdle holds.
+      const k = kind === 'StandUp' ? easeInOut(u) : kind === 'Sit' ? 1 - easeInOut(u) : 0;
       const seat = 1 - k;
       pos.y += -0.46 * seat; pos.z += -0.17 * seat;
       armsDown(1.1 - 0.18 * seat, 0.3);

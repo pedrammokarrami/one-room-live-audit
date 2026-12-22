@@ -62,7 +62,30 @@ function makeWorkerBehavior(rt, ch, animName) {
       enter(rt2, c) { rt2.hold(c); rt2.faceYaw(c, home.ry); rt2.setAnim(c, animName); c.interaction = { kind: animName === 'Type' ? 'workstation' : 'stage', x: home.x, z: home.z }; },
       update(rt2, c) { rt2.hold(c); },
       exit(rt2, c) { c.interaction = null; },
-      next(rt2, c) { return c.recovered ? 'replan' : null; }
+      next(rt2, c, t) {
+        if (c.recovered) return 'replan';
+        // A worker glances around now and then, and reaches for the desk.
+        if (t > 36 + (c.seed % 7) * 4) return 'observe';
+        if (t > 17 + (c.seed % 5) * 3) return 'interact';
+        return null;
+      }
+    },
+    observe: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Turn', 0.3); },
+      update(rt2, c, dt, t) {
+        rt2.hold(c);
+        // Scan the room either side of the desk, then face it again.
+        const sweep = Math.sin(t * 1.5) * 0.7;
+        rt2.faceYaw(c, home.ry + sweep);
+        if (t > 2.4) rt2.setAnim(c, 'Idle', 0.22);
+      },
+      exit(rt2, c) { rt2.faceYaw(c, home.ry, false); },
+      next(rt2, c, t) { return t > 3.2 ? 'atStation' : null; }
+    },
+    interact: {
+      enter(rt2, c) { rt2.hold(c); rt2.faceYaw(c, home.ry); rt2.setAnim(c, 'Interact', 0.12); },
+      update(rt2, c) { rt2.hold(c); },
+      next(rt2, c) { return c.anim.finishedOneShot() ? 'atStation' : null; }
     },
     replan: {
       enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); c.replanned = false; },
@@ -141,59 +164,83 @@ function makePatrolBehavior(rt, ch) {
   }, 'patrol');
 }
 
-/* A seat is resolved once by the runtime: anchor (where the sitter sits),
-   the facing the sitter takes (the seat's own facing), an approach point on
-   the NavMesh nearest the seat and an exit point used when standing up. The
-   seat is reserved by exactly one sitter and occupied while seated. */
+/* A seat is resolved once by the runtime: anchor (where the sitter sits), the
+   facing the sitter takes (the seat's own facing), an approach point on the
+   NavMesh nearest the seat and an exit point used when standing up. The sitter
+   walks to the approach, turns to the chair, lowers into the anchor over the
+   Sit clip and rises over StandUp — no teleport, no coordinate jump. The seat
+   is reserved by exactly one sitter and occupied while seated. */
 function makeSitterBehavior(rt, ch) {
   const seat = ch.seat;
   const appr = seat.approach;
+  const SIT_TIME = 0.9, STAND_TIME = 0.7;
+  const glide = (rt2, c, dt) => {
+    const g = c.seatGlide; if (!g) return;
+    const u = Math.min(1, g.t / g.dur);
+    const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+    rt2.glideChar(c, g.fromX + (g.toX - g.fromX) * e, g.fromZ + (g.toZ - g.fromZ) * e);
+    g.t += dt;
+  };
   return new StateMachine(rt, ch, {
     toSeat: {
-      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, appr.x, appr.z, { tol: 0.2, speed: 1.05 }); },
+      enter(rt2, c) { rt2.setAnim(c, 'Walk'); rt2.requestGoal(c, appr.x, appr.z, { tol: 0.18, speed: 1.05 }); },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
-      next(rt2, c, t) { if (rt2.arrived(c)) return 'sitDown'; return c.recovered ? 'toSeat' : (t > 30 ? 'replan' : null); }
+      next(rt2, c, t) { if (rt2.arrived(c)) return 'turnToSeat'; return c.recovered ? 'toSeat' : (t > 30 ? 'replan' : null); }
+    },
+    turnToSeat: {
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Turn', 0.25); c.seatGlide = null; },
+      update(rt2, c) { rt2.hold(c); rt2.faceYaw(c, seat.ry); },
+      next(rt2, c) {
+        if (seat.occupiedBy && seat.occupiedBy !== c) return 'avoid';
+        return Math.abs(angleTo(c.yaw, seat.ry)) < 0.1 ? 'sitDown' : null;
+      }
     },
     sitDown: {
       enter(rt2, c) {
         rt2.hold(c);
-        if (seat.occupiedBy && seat.occupiedBy !== c) { c.seatTaken = true; return; }
-        c.seatTaken = false;
+        c.seatTaken = !!(seat.occupiedBy && seat.occupiedBy !== c);
+        if (c.seatTaken) return;
         seat.occupiedBy = c;
-        rt2.teleportChar(c, seat.x, seat.z, false);
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, t: 0, dur: SIT_TIME };
         rt2.faceYaw(c, seat.ry, true);
-        rt2.setAnim(c, 'Sit', 0.16);
-        c.interaction = { kind: 'seat', x: seat.x, z: seat.z, seat: seat.id };
+        rt2.setAnim(c, 'Sit', 0.12);
       },
-      update(rt2, c) { rt2.hold(c); },
-      exit(rt2, c) { c.interaction = null; },
-      next(rt2, c) { if (c.seatTaken) return 'stepAside'; return c.anim.finishedOneShot() ? 'seated' : null; }
+      update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
+      exit(rt2, c) { c.seatGlide = null; },
+      next(rt2, c) {
+        if (c.seatTaken) return 'avoid';
+        return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'seated' : null;
+      }
     },
     seated: {
-      enter(rt2, c) { rt2.hold(c); c.interaction = { kind: 'seat', x: seat.x, z: seat.z, seat: seat.id }; },
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'SitIdle', 0.3); c.interaction = { kind: 'seat', x: seat.x, z: seat.z, seat: seat.id }; },
       update(rt2, c) { rt2.hold(c); },
       exit(rt2, c) { c.interaction = null; },
       next(rt2, c, t) { return t > 9 + (c.seed % 4) * 3.0 ? 'standUp' : null; }
     },
     standUp: {
-      enter(rt2, c) { rt2.hold(c); rt2.teleportChar(c, appr.x, appr.z, false); rt2.setAnim(c, 'StandUp', 0.12); },
-      update(rt2, c) { rt2.hold(c); },
-      exit(rt2, c) { if (seat.occupiedBy === c) seat.occupiedBy = null; },
-      next(rt2, c) { return c.anim.finishedOneShot() ? 'stepAside' : null; }
+      enter(rt2, c) {
+        rt2.hold(c);
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, t: 0, dur: STAND_TIME };
+        rt2.setAnim(c, 'StandUp', 0.12);
+      },
+      update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
+      exit(rt2, c) { c.seatGlide = null; if (seat.occupiedBy === c) seat.occupiedBy = null; },
+      next(rt2, c) { return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'avoid' : null; }
     },
-    stepAside: {
+    avoid: {
       enter(rt2, c) { rt2.setAnim(c, 'Walk'); const n = rt2.nav.nearestPoint(appr.x + (appr.x - seat.x) * 0.6, appr.z + (appr.z - seat.z) * 0.6); rt2.requestGoal(c, n.success ? n.point.x : appr.x, n.success ? n.point.z : appr.z, { tol: 0.3, speed: 1.0 }); },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
-      next(rt2, c, t) { if (rt2.arrived(c) || c.recovered) return 'pause'; return t > 8 ? 'pause' : null; }
+      next(rt2, c, t) { if (rt2.arrived(c) || c.recovered) return 'idle'; return t > 8 ? 'idle' : null; }
     },
-    pause: {
+    idle: {
       enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); },
       update(rt2, c) { rt2.hold(c); },
       next(rt2, c, t) { return t > 2.2 ? 'toSeat' : null; }
     },
     replan: {
       enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle'); c.replanned = false; },
-      update(rt2, c, dt, t) { rt2.hold(c); if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, appr.x, appr.z, { tol: 0.2, speed: 1.05 }); } },
+      update(rt2, c, dt, t) { rt2.hold(c); if (t > 0.4 && !c.replanned) { c.replanned = true; rt2.requestGoal(c, appr.x, appr.z, { tol: 0.18, speed: 1.05 }); } },
       next(rt2, c, t) { return t > 0.7 ? 'toSeat' : null; },
       exit(rt2, c) { c.replanned = false; }
     }
@@ -454,7 +501,8 @@ export class CharacterRuntime {
     p.vy = 0; p.speed = 0; p.goal = null; p.vx = 0; p.vz = 0;
     if (p.actor) this.physics.teleportCharacter(p.actor, p.x, 0, p.z);
     if (p.group) { p.group.position.set(p.x, 0, p.z); p.group.rotation.y = p.yaw; }
-    if (p.anim) p.anim.play('Idle', 0);
+    if (p.anim) { p.anim.play('Idle', 0); p.gait = 'Idle'; }
+    p.seatGlide = null;
   }
 
   playerState() {
@@ -503,6 +551,13 @@ export class CharacterRuntime {
     if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, 0, ch.z);
     if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
     if (ch.agent) { const ap = ch.agent.position(); if (Math.hypot(ap.x - ch.x, ap.z - ch.z) > 0.05) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z }); }
+  }
+  /* A per-step glide: part of a move (sitting down / standing up), never a
+     jump — the body is set to a point a few centimetres along an eased path. */
+  glideChar(ch, x, z) {
+    ch.x = x; ch.z = z;
+    if (ch.actor) this.physics.teleportCharacter(ch.actor, x, 0, z);
+    if (ch.group) ch.group.position.set(x, 0, z);
   }
   arrived(ch) {
     if (!ch.goal) return true;
@@ -690,7 +745,21 @@ export class CharacterRuntime {
     if (p.anim) {
       const sp = p.speed;
       const want = sp > 2.2 ? 'Run' : sp > 0.14 ? 'Walk' : 'Idle';
-      p.anim.play(want, 0.2);
+      // Natural gait transitions: a first step out of idle, a last step into a
+      // stop, and turning in place when the body rotates with no speed.
+      const turning = sp < 0.35 && Math.abs(angleTo(p.yaw, p.wantYaw)) > 0.2;
+      if (want !== p.gait) {
+        if (want === 'Walk' && (p.gait === 'Idle' || !p.gait)) p.anim.play('StartWalk', 0.08);
+        else if (want === 'Idle' && (p.gait === 'Walk' || p.gait === 'Run')) p.anim.play('StopWalk', 0.08);
+        else p.anim.play(want, 0.2);
+        p.gait = want;
+      }
+      const cur = p.anim.current;
+      if (cur === 'StartWalk' && p.anim.finishedOneShot()) p.anim.play(want, 0.14);
+      else if (cur === 'StopWalk' && p.anim.finishedOneShot()) p.anim.play(turning ? 'Turn' : 'Idle', 0.14);
+      else if (cur === 'Turn' && !turning) p.anim.play(want, 0.2);
+      else if (turning && (cur === 'Idle' || cur === 'StopWalk')) p.anim.play('Turn', 0.2);
+      else if (cur !== 'StartWalk' && cur !== 'StopWalk' && cur !== 'Turn') p.anim.play(want, 0.2);
       p.anim.setSpeed(sp);
     }
   }
@@ -701,7 +770,11 @@ export class CharacterRuntime {
         const res = this.physics.moveCharacter(ch.actor, 0, -0.06, 0);
         ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
         ch.speed = 0;
-        if (ch.anim && ch.anim.current && ch.anim.current !== 'Sit' && ch.anim.current !== 'StandUp') ch.anim.setSpeed(0);
+        // A held character still turns toward its wanted facing, at a limited
+        // rate (turning in place: glancing around, turning to a chair).
+        const diff = angleTo(ch.yaw, ch.wantYaw);
+        if (Math.abs(diff) > 0.006) ch.yaw += diff * Math.min(1, h * 4.2);
+        if (ch.anim && ch.anim.current && !['Sit', 'StandUp', 'SitIdle', 'Turn', 'Interact', 'StartWalk', 'StopWalk'].includes(ch.anim.current)) ch.anim.setSpeed(0);
       }
       return;
     }
@@ -917,8 +990,9 @@ export class CharacterRuntime {
       ch.recoverCount = 0; ch.recovered = false; ch.stuckTime = 0;
       if (ch.sm) {
         const cur = ch.sm.currentName || 'patrol';
+        const resting = ['atStation', 'seated', 'sitDown', 'standUp', 'turnToSeat', 'avoid', 'stepAside', 'pause', 'idle', 'observe', 'interact'];
         const back = (cur === 'converse' || cur === 'replan') ? (ch.seat ? 'toSeat' : (ch.partner ? 'approach' : 'commute'))
-          : (cur === 'atStation' || cur === 'seated' || cur === 'sitDown' || cur === 'standUp' || cur === 'stepAside' || cur === 'pause') ? (ch.seat ? 'toSeat' : (ch.spec.activity === 'walk' ? 'patrol' : 'commute')) : cur;
+          : resting.includes(cur) ? (ch.seat ? 'toSeat' : (ch.spec.activity === 'walk' ? 'patrol' : 'commute')) : cur;
         ch.sm.go(back, true);
       }
     }

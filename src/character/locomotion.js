@@ -12,6 +12,8 @@ import * as THREE from 'three';
 
 const WALK_CLIP_SPEED = 2.08;   // m/s the authored Walk cadence covers
 const RUN_CLIP_SPEED = 3.45;    // m/s the authored Run cadence covers
+const ONE_SHOT_CLIPS = ['Sit', 'StandUp', 'StartWalk', 'StopWalk', 'Interact'];
+const LOOP_CLIPS = ['Idle', 'Walk', 'Run', 'Type', 'Talk', 'Listen', 'Present', 'Turn', 'SitIdle'];
 
 export class LocomotionController {
   constructor(char) {
@@ -32,7 +34,7 @@ export class LocomotionController {
     const next = this.clip(name);
     if (!next) return;
     const prev = this.current ? this.clip(this.current) : null;
-    const oneShot = (name === 'Sit' || name === 'StandUp');
+    const oneShot = ONE_SHOT_CLIPS.includes(name);
     next.reset();
     next.enabled = true;
     next.setEffectiveWeight(1);

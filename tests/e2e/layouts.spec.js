@@ -22,7 +22,7 @@ test('all 34 layouts: navigation, collision and animation free of faults', async
       R.restage();
       const sim = R.simulate(5);
       const s = sim.simulation;
-      const snap = R.snapshot();
+      const snap = R.snapshot;
       const cols = snap.colliders.filter(c => c.tag === 'furniture' || c.tag === 'column');
       let inside = 0;
       for (const c of snap.chars) {
