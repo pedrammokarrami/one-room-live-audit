@@ -1,5 +1,6 @@
 import { StateMachine, faceYawTo } from '../state-machine.js';
-import { chooseConsultHost, consultPoint, chooseVisitPoint } from '../assignments.js';
+import { chooseConsultHost, consultPoint, chooseVisitPoint, chooseHelpHost } from '../assignments.js';
+import { interactionKind } from '../ai/intelligence.js';
 
 /* =========================================================
    EMPLOYEE BEHAVIOUR
@@ -100,11 +101,66 @@ export function makeEmployeeBehavior(rt, ch) {
     c.sm.go('walkTo', true);
   };
 
-  const finishIntent = (rt2, c, ok = true) => {
-    if (brain && c.intent) brain.completeTask(c.intent, { time: rt2.time });
-    if (c.place && c.place.host && rt2.events) rt2.events.finish(c.place.host, rt2.time, ok ? 'resolved' : 'interrupted');
-    c.intent = null; c.place = null; c.workLabel = null;
+  /* Ask a colleague for help when the task is blocked. The blocker is
+     recorded by the brain, the colleague is chosen from the employee's own
+     relationships and help-seeking preference, and the visible trip is the
+     same walk/perform/ask loop a consultation uses. The task is not
+     dropped: after the colleague answers it continues and completes. */
+  const requestHelp = (rt2, c, reason, exclude = null, alreadyBlocked = false) => {
+    const intent = c.intent || (brain && brain.currentTask);
+    if (!intent || !brain) return null;
+    const helper = chooseHelpHost(rt2, c, exclude);
+    if (!helper) return null;
+    const point = consultPoint(rt2, helper, c);
+    if (!alreadyBlocked) brain.blockTask(intent, reason, { time: rt2.time });
+    const rel = helper.profile && brain.relationships ? brain.relationships.get(helper.profile.id) : null;
+    const ruleTopic = brain.rules && brain.rules.helpTopic;
+    intent.helpRequest = true;
+    intent.place = 'colleague';
+    intent.hostId = helper.id;
+    intent.hostProfileId = helper.profile ? helper.profile.id : null;
+    intent.anim = 'Talk';
+    intent.topic = ruleTopic || (rel && rel.topic) || ('asks ' + (helper.profile ? helper.profile.profession : 'a colleague') + ' for help with ' + (intent.label || 'the blocked task'));
+    intent.duration = 9 + ((c.seed || 1) % 4) * 1.25;
+    c.place = { kind: 'colleague', host: helper, point };
+    c.helpTried = true;
+    return helper;
   };
+
+  const finishIntent = (rt2, c, ok = true) => {
+    const intent = c.intent;
+    const host = c.place && c.place.host;
+    if (brain && intent) {
+      if (intent.helpRequest && host) brain.resolveBlocker(host.profile ? host.profile.id : null, { time: rt2.time });
+      brain.completeTask(intent, { time: rt2.time, ok });
+      if (ok && host && !intent.helpRequest) brain.handoffTask(intent, host, { time: rt2.time });
+    }
+    if (host && rt2.events) rt2.events.finish(host, rt2.time, ok ? (intent && intent.helpRequest ? 'helped' : 'resolved') : 'interrupted');
+    c.intent = null; c.place = null; c.workLabel = null; c.helpTried = false;
+  };
+
+  /* A blocked work block: record the blocker, ask a real colleague and
+     leave the desk to do it. With no free colleague the blocker is still
+     recorded and the behaviour recovers through its own return home. */
+  const triggerBlock = (reason = 'blocked') => {
+    if (!brain) return false;
+    const c = ch;
+    const intent = c.intent || brain.currentTask || brain.intent;
+    if (!intent) return false;
+    const phase = c.sm ? c.sm.currentName : null;
+    if (!c.sm || !['atStation', 'observe', 'walkTo', 'perform'].includes(phase)) return false;
+    const helper = requestHelp(rt, c, reason, null, false);
+    if (!helper) {
+      brain.completeTask(intent, { time: rt.time, ok: false, reason });
+      c.intent = null; c.place = null; c.helpTried = false;
+      if (phase === 'atStation' || phase === 'observe') c.sm.go('standUp', true);
+      return true;
+    }
+    if (phase === 'atStation' || phase === 'observe') c.sm.go('standUp', true);
+    else if (phase === 'walkTo') c.sm.go('walkTo', true);
+    return true;
+  };
+  ch.blockHandler = triggerBlock;
 
   return new StateMachine(rt, ch, {
     /* Walk to the workstation approach; the seat is this employee's own. */
@@ -171,7 +227,7 @@ export function makeEmployeeBehavior(rt, ch) {
             // first anyway, then act on the intent.
             c.pendingIntent = first;
             c.workAnim = behavior.workAnim || 'SitType';
-            c.sessionSeconds = Math.min(24, first.duration || 24);
+            c.sessionSeconds = Math.max(16, Math.min(24, first.duration || 24));
             c.workLabel = 'Settling in at the workstation';
           } else {
             c.workAnim = behavior.workAnim || 'SitType';
@@ -182,6 +238,7 @@ export function makeEmployeeBehavior(rt, ch) {
         c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id };
         c.responding = false;
         c.serveUntil = 0;
+        c.helpTried = false;
       },
       update(rt2, c, dt) {
         rt2.hold(c);
@@ -192,10 +249,10 @@ export function makeEmployeeBehavior(rt, ch) {
           if (visitor && Math.hypot(visitor.x - c.x, visitor.z - c.z) < 2.6) {
             if (!c.responding) {
               c.responding = true;
-              c.serveUntil = rt2.time + 7.5;
+              c.serveUntil = rt2.time + (brain ? brain.responseDuration(7.5) : 7.5);
               rt2.setAnim(c, behavior.idleAnim || 'SitIdle', 0.35);
               if (rt2.events) rt2.events.answer(c, rt2.time);
-              if (brain) brain.serving = req;
+              if (brain) { brain.serving = req; brain.interruptTask('answered a colleague\u2019s request', { time: rt2.time }); }
             }
             rt2.faceYaw(c, faceYawTo(c.x, c.z, visitor.x, visitor.z) + Math.PI);
           } else if (!c.responding && rt2.time > req.time + 3.5) {
@@ -236,6 +293,7 @@ export function makeEmployeeBehavior(rt, ch) {
         c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id };
         c.workCycles = (c.workCycles || 0) + 1;
         c.pauseSeconds = 1.8 + ((c.seed || 1) % 4) * 0.5;
+        c.helpTried = false;
         if (!c.pendingIntent) decide(rt2, c);
         else { c.intent = c.pendingIntent; c.pendingIntent = null; }
       },
@@ -271,14 +329,25 @@ export function makeEmployeeBehavior(rt, ch) {
         c.performStart = 0;
         rt2.setAnim(c, 'Walk');
         const p = c.place.point;
-        rt2.requestGoal(c, p.x, p.z, { tol: ARRIVE, speed: (behavior.walkSpeed || 1.2) });
+        const speed = (c.intent && c.intent.walkSpeed) || (behavior.walkSpeed || 1.2);
+        rt2.requestGoal(c, p.x, p.z, { tol: ARRIVE, speed });
         c.walkStart = rt2.time;
       },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
       next(rt2, c, t) {
-        if (c.recovered) return 'returnHome';
         if (rt2.arrived(c)) return 'perform';
-        return t > 26 ? 'returnHome' : null;
+        if (c.recovered || t > 26) {
+          // The way there was blocked or took too long: record the blocker
+          // and ask another colleague for help once; if that is not
+          // possible (or that walk also fails) finish the block and return.
+          if (!c.helpTried && requestHelp(rt2, c, c.recovered ? 'way to the task was blocked' : 'walk timed out')) {
+            rt2.hold(c); rt2.setAnim(c, 'Idle');
+            c.sm.go('walkTo', true);
+            return null;
+          }
+          return 'returnHome';
+        }
+        return null;
       }
     },
     /* Perform the task where it belongs. This is the visible difference
@@ -294,13 +363,34 @@ export function makeEmployeeBehavior(rt, ch) {
           rt2.faceYaw(c, faceYawTo(c.x, c.z, host.x, host.z) + Math.PI);
           rt2.setAnim(c, 'Talk', 0.25);
           c.consultingWith = host.id;
+          let req = null;
           if (rt2.events && intent) {
-            rt2.events.request({
+            req = rt2.events.request({
               from: c, host, topic: intent.topic || (prof.profession + ' asks for input'),
-              kind: 'consult', time: rt2.time, duration: Math.max(6, intent.duration)
+              kind: interactionKind(prof, intent), time: rt2.time, duration: Math.max(6, intent.duration)
             });
-            if (brain) brain.beginTask(intent);
           }
+          if (!req && intent && !intent.helpRequest) {
+            // The host took another request between the decision and the
+            // arrival: a real blocker; ask a different colleague for help.
+            if (brain) brain.blockTask(intent, 'host-busy', { time: rt2.time });
+            if (!c.helpTried && requestHelp(rt2, c, 'host-busy', host, true)) {
+              c.sm.go('walkTo', true);
+              return;
+            }
+            if (brain) brain.completeTask(intent, { time: rt2.time, ok: false, reason: 'host-busy' });
+            c.intent = null; c.place = null; c.consultingWith = null; c.helpTried = false;
+            rt2.sm.go('returnHome', true);
+            return;
+          }
+          if (!req && intent && intent.helpRequest) {
+            // The helper is busy too: the blocker could not be resolved here.
+            if (brain) brain.completeTask(intent, { time: rt2.time, ok: false, reason: 'helper-busy' });
+            c.intent = null; c.place = null; c.consultingWith = null; c.helpTried = false;
+            rt2.sm.go('returnHome', true);
+            return;
+          }
+          if (brain) brain.beginTask(intent);
           c.interaction = { kind: 'conversation', partner: host.id };
         } else {
           if (c.place && c.place.face !== null && c.place.face !== undefined) rt2.faceYaw(c, c.place.face);
@@ -384,10 +474,56 @@ export function makeStageEmployeeBehavior(rt, ch) {
     return { kind: 'stand', point: wp.desk || fallback, face: home.ry };
   };
 
+  const requestHelp = (rt2, c, reason, exclude = null, alreadyBlocked = false) => {
+    const intent = c.intent || (brain && brain.currentTask);
+    if (!intent || !brain) return null;
+    const helper = chooseHelpHost(rt2, c, exclude);
+    if (!helper) return null;
+    const point = consultPoint(rt2, helper, c);
+    if (!alreadyBlocked) brain.blockTask(intent, reason, { time: rt2.time });
+    const rel = helper.profile && brain.relationships ? brain.relationships.get(helper.profile.id) : null;
+    const ruleTopic = brain.rules && brain.rules.helpTopic;
+    intent.helpRequest = true;
+    intent.place = 'colleague';
+    intent.hostId = helper.id;
+    intent.hostProfileId = helper.profile ? helper.profile.id : null;
+    intent.anim = 'Talk';
+    intent.topic = ruleTopic || (rel && rel.topic) || ('asks ' + (helper.profile ? helper.profile.profession : 'a colleague') + ' for help with ' + (intent.label || 'the blocked task'));
+    intent.duration = 9 + ((c.seed || 1) % 4) * 1.25;
+    c.place = { kind: 'colleague', host: helper, point };
+    c.helpTried = true;
+    return helper;
+  };
+
+  const triggerBlock = (reason = 'blocked') => {
+    if (!brain) return false;
+    const c = ch;
+    const intent = c.intent || brain.currentTask || brain.intent;
+    if (!intent) return false;
+    const phase = c.sm ? c.sm.currentName : null;
+    if (!c.sm || !['atStage', 'observe', 'walkTo', 'perform'].includes(phase)) return false;
+    const helper = requestHelp(rt, c, reason, null, false);
+    if (!helper) {
+      brain.completeTask(intent, { time: rt.time, ok: false, reason });
+      c.intent = null; c.place = null; c.helpTried = false;
+      if (phase === 'atStage' || phase === 'observe') c.sm.go('observe', true);
+      return true;
+    }
+    c.sm.go('walkTo', true);
+    return true;
+  };
+  ch.blockHandler = triggerBlock;
+
   const finishIntent = (rt2, c, ok) => {
-    if (brain && c.intent) brain.completeTask(c.intent, { time: rt2.time });
-    if (c.place && c.place.host && rt2.events) rt2.events.finish(c.place.host, rt2.time, ok ? 'resolved' : 'interrupted');
-    c.intent = null; c.place = null;
+    const intent = c.intent;
+    const host = c.place && c.place.host;
+    if (brain && intent) {
+      if (intent.helpRequest && host) brain.resolveBlocker(host.profile ? host.profile.id : null, { time: rt2.time });
+      brain.completeTask(intent, { time: rt2.time, ok });
+      if (ok && host && !intent.helpRequest) brain.handoffTask(intent, host, { time: rt2.time });
+    }
+    if (host && rt2.events) rt2.events.finish(host, rt2.time, ok ? (intent && intent.helpRequest ? 'helped' : 'resolved') : 'interrupted');
+    c.intent = null; c.place = null; c.helpTried = false;
   };
 
   return new StateMachine(rt, ch, {
@@ -419,6 +555,7 @@ export function makeStageEmployeeBehavior(rt, ch) {
         rt2.setAnim(c, behavior.gesture || 'Present', 0.25);
         c.interaction = { kind: 'stage', x: home.x, z: home.z };
         c.responding = false;
+        c.helpTried = false;
       },
       update(rt2, c) {
         rt2.hold(c);
@@ -426,12 +563,18 @@ export function makeStageEmployeeBehavior(rt, ch) {
         if (req) {
           const visitor = rt2.byId.get(req.from);
           if (visitor && Math.hypot(visitor.x - c.x, visitor.z - c.z) < 2.6) {
-            if (!c.responding) { c.responding = true; rt2.setAnim(c, behavior.idleAnim || 'Idle', 0.3); if (rt2.events) rt2.events.answer(c, rt2.time); }
+            if (!c.responding) {
+              c.responding = true;
+              c.serveUntil = rt2.time + (brain ? brain.responseDuration(7.5) : 7.5);
+              rt2.setAnim(c, behavior.idleAnim || 'Idle', 0.3);
+              if (rt2.events) rt2.events.answer(c, rt2.time);
+              if (brain) { brain.serving = req; brain.interruptTask('answered a colleague\u2019s request', { time: rt2.time }); }
+            }
             rt2.faceYaw(c, faceYawTo(c.x, c.z, visitor.x, visitor.z) + Math.PI);
           } else if (!c.responding && rt2.time > req.time + 3.5) {
             if (rt2.events) rt2.events.finish(c, rt2.time, 'expired');
           }
-        } else if (c.responding) { c.responding = false; rt2.faceYaw(c, home.ry); rt2.setAnim(c, behavior.gesture || 'Present', 0.3); }
+        } else if (c.responding) { c.responding = false; if (brain) brain.serving = null; rt2.faceYaw(c, home.ry); rt2.setAnim(c, behavior.gesture || 'Present', 0.3); }
       },
       exit(rt2, c) { c.interaction = null; c.responding = false; },
       next(rt2, c, t) {
@@ -444,6 +587,7 @@ export function makeStageEmployeeBehavior(rt, ch) {
         rt2.hold(c); rt2.setAnim(c, 'Idle', 0.3);
         c.interaction = { kind: 'stage', x: home.x, z: home.z };
         c.pauseSeconds = 1.6 + ((c.seed || 1) % 4) * 0.4;
+        c.helpTried = false;
         if (!c.pendingIntent) decide(rt2, c);
         else { c.intent = c.pendingIntent; c.pendingIntent = null; }
       },
@@ -462,10 +606,22 @@ export function makeStageEmployeeBehavior(rt, ch) {
         if (!c.place) { c.sm.go('returnHome', true); return; }
         c.performStart = 0;
         rt2.setAnim(c, 'Walk');
-        rt2.requestGoal(c, c.place.point.x, c.place.point.z, { tol: ARRIVE, speed: behavior.walkSpeed || 1.2 });
+        const speed = (c.intent && c.intent.walkSpeed) || (behavior.walkSpeed || 1.2);
+        rt2.requestGoal(c, c.place.point.x, c.place.point.z, { tol: ARRIVE, speed });
       },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
-      next(rt2, c, t) { if (c.recovered) return 'returnHome'; if (rt2.arrived(c)) return 'perform'; return t > 26 ? 'returnHome' : null; }
+      next(rt2, c, t) {
+        if (rt2.arrived(c)) return 'perform';
+        if (c.recovered || t > 26) {
+          if (!c.helpTried && requestHelp(rt2, c, c.recovered ? 'way to the task was blocked' : 'walk timed out')) {
+            rt2.hold(c); rt2.setAnim(c, 'Idle');
+            c.sm.go('walkTo', true);
+            return null;
+          }
+          return 'returnHome';
+        }
+        return null;
+      }
     },
     perform: {
       enter(rt2, c) {
@@ -476,7 +632,30 @@ export function makeStageEmployeeBehavior(rt, ch) {
           rt2.faceYaw(c, faceYawTo(c.x, c.z, host.x, host.z) + Math.PI);
           rt2.setAnim(c, 'Talk', 0.25);
           c.consultingWith = host.id;
-          if (rt2.events && intent) rt2.events.request({ from: c, host, topic: intent.topic || ((prof.profession || 'A colleague') + ' asks for input'), kind: 'consult', time: rt2.time, duration: Math.max(6, intent.duration) });
+          let req = null;
+          if (rt2.events && intent) {
+            req = rt2.events.request({
+              from: c, host, topic: intent.topic || ((prof.profession || 'A colleague') + ' asks for input'),
+              kind: interactionKind(prof, intent), time: rt2.time, duration: Math.max(6, intent.duration)
+            });
+          }
+          if (!req && intent && !intent.helpRequest) {
+            if (brain) brain.blockTask(intent, 'host-busy', { time: rt2.time });
+            if (!c.helpTried && requestHelp(rt2, c, 'host-busy', host, true)) {
+              c.sm.go('walkTo', true);
+              return;
+            }
+            if (brain) brain.completeTask(intent, { time: rt2.time, ok: false, reason: 'host-busy' });
+            c.intent = null; c.place = null; c.consultingWith = null; c.helpTried = false;
+            rt2.sm.go('returnHome', true);
+            return;
+          }
+          if (!req && intent && intent.helpRequest) {
+            if (brain) brain.completeTask(intent, { time: rt2.time, ok: false, reason: 'helper-busy' });
+            c.intent = null; c.place = null; c.consultingWith = null; c.helpTried = false;
+            rt2.sm.go('returnHome', true);
+            return;
+          }
           if (brain) brain.beginTask(intent);
           c.interaction = { kind: 'conversation', partner: host.id };
         } else {

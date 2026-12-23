@@ -31,8 +31,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Female_02', height: 1.69, build: 0.97, torso: 1.0, arms: 0.98,
       skin: '#c99a76', hair: '#241a14', suit: '#2c3a46', shirt: '#dfe9ee', accent: '#52dfd1',
-      accessories: ['tablet', 'glasses', 'badge']
+      accessories: ['tablet', 'glasses', 'badge'],
+      hairStyle: 'bun', faceWidth: 0.97, faceDepth: 0.99, posture: 'upright'
     },
+    archetype: 'independent-researcher',
+    seniority: 'Principal', experience: 11,
+    communication: { style: 'precise', pace: 'measured', candor: 0.78, formality: 0.42, channel: 'written-first', note: 'writes the finding down before asking for a review' },
+    workPreferences: { mode: 'deep-focus', collaboration: 0.36, autonomy: 0.84, peak: 'morning', environment: 'quiet-lab' },
+    skills: [
+      { name: 'representation learning', level: 5 }, { name: 'evaluation design', level: 5 },
+      { name: 'alignment', level: 4 }, { name: 'inference efficiency', level: 4 }
+    ],
+    responsibilities: ['own the evaluation harness', 'mentor the two research associates', 'report the alignment score to the lab'],
+    behavioralPreferences: { interruption: 'pause-and-answer', helpSeeking: 'trusted-peer', breakStyle: 'short-walk', handoff: 'written report' },
     personality: p({ curiosity: 0.96, focus: 0.9, sociability: 0.38, pace: 0.52, diligence: 0.92, precision: 0.9, creativity: 0.72, empathy: 0.58 }),
     expertise: ['representation learning', 'evaluation design', 'alignment', 'inference efficiency'],
     knowledge: [
@@ -62,8 +73,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Male_03', height: 1.81, build: 1.02, torso: 1.02, arms: 1.0,
       skin: '#a9764f', hair: '#3a2a1b', suit: '#28324a', shirt: '#e7edf4', accent: '#79aaff',
-      accessories: ['headphones', 'badge', 'wristband']
+      accessories: ['headphones', 'badge', 'wristband'],
+      hairStyle: 'short-crop', faceWidth: 1.02, faceDepth: 1.01, posture: 'forward'
     },
+    archetype: 'analytical-problem-solver',
+    seniority: 'Staff', experience: 8,
+    communication: { style: 'direct', pace: 'steady', candor: 0.72, formality: 0.3, channel: 'pull-request', note: 'puts the failing trace next to the question' },
+    workPreferences: { mode: 'pair-and-debug', collaboration: 0.58, autonomy: 0.5, peak: 'afternoon', environment: 'build-bench' },
+    skills: [
+      { name: 'TypeScript', level: 5 }, { name: 'real-time rendering pipelines', level: 4 },
+      { name: 'test automation', level: 4 }, { name: 'API design', level: 4 }
+    ],
+    responsibilities: ['ship the deterministic replay harness', 'keep the atlas build green', 'triage input regressions with QA'],
+    behavioralPreferences: { interruption: 'finish-thought-then-answer', helpSeeking: 'evidence-first', breakStyle: 'coffee-run', handoff: 'pull request' },
     personality: p({ curiosity: 0.72, focus: 0.88, sociability: 0.6, pace: 0.78, diligence: 0.86, precision: 0.84, creativity: 0.58, empathy: 0.5 }),
     expertise: ['TypeScript', 'real-time rendering pipelines', 'test automation', 'API design'],
     knowledge: [
@@ -93,8 +115,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Female_04', height: 1.74, build: 1.03, torso: 0.99, arms: 1.01,
       skin: '#e2b48d', hair: '#8d7a62', suit: '#3c4650', shirt: '#dfe6e8', accent: '#f0a05a',
-      accessories: ['toolPouch', 'glasses', 'badge']
+      accessories: ['toolPouch', 'glasses', 'badge'],
+      hairStyle: 'braid', faceWidth: 0.98, faceDepth: 1.0, posture: 'upright'
     },
+    archetype: 'detail-oriented-perfectionist',
+    seniority: 'Senior', experience: 9,
+    communication: { style: 'exact', pace: 'deliberate', candor: 0.66, formality: 0.48, channel: 'bench-notes', note: 'writes the tolerance before touching the actuator' },
+    workPreferences: { mode: 'measure-twice', collaboration: 0.44, autonomy: 0.72, peak: 'morning', environment: 'robot-bay' },
+    skills: [
+      { name: 'motion control', level: 5 }, { name: 'sensor fusion', level: 4 },
+      { name: 'safety envelopes', level: 5 }, { name: 'actuator maintenance', level: 4 }
+    ],
+    responsibilities: ['keep the bay arm inside its safety envelope', 'own the calibration log', 'qualify every gripper before the demo'],
+    behavioralPreferences: { interruption: 'mark-the-place-first', helpSeeking: 'same-discipline', breakStyle: 'walk-the-bay', handoff: 'calibration note' },
     personality: p({ curiosity: 0.82, focus: 0.84, sociability: 0.48, pace: 0.62, diligence: 0.9, precision: 0.93, creativity: 0.62, empathy: 0.56 }),
     expertise: ['motion control', 'sensor fusion', 'safety envelopes', 'actuator maintenance'],
     knowledge: [
@@ -124,8 +157,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Female_01', height: 1.66, build: 0.96, torso: 0.98, arms: 0.97,
       skin: '#d3a17c', hair: '#1d1712', suit: '#5a3340', shirt: '#f0e6e8', accent: '#ff839d',
-      accessories: ['tablet', 'badge']
+      accessories: ['tablet', 'badge'],
+      hairStyle: 'side-part', faceWidth: 0.96, faceDepth: 0.99, posture: 'relaxed'
     },
+    archetype: 'creative-innovator',
+    seniority: 'Senior', experience: 7,
+    communication: { style: 'visual', pace: 'quick', candor: 0.58, formality: 0.24, channel: 'show-and-tell', note: 'brings the render to the conversation instead of describing it' },
+    workPreferences: { mode: 'iterate-in-studio', collaboration: 0.6, autonomy: 0.46, peak: 'afternoon', environment: 'look-dev-studio' },
+    skills: [
+      { name: 'hard-surface modelling', level: 5 }, { name: 'PBR look development', level: 5 },
+      { name: 'lighting', level: 4 }, { name: 'asset optimisation', level: 4 }
+    ],
+    responsibilities: ['deliver the campaign hero asset', 'keep the brand palette on every render', 'hand the visual system to UX'],
+    behavioralPreferences: { interruption: 'answer-with-a-sketch', helpSeeking: 'cross-discipline', breakStyle: 'studio-reset', handoff: 'visual handoff' },
     personality: p({ curiosity: 0.84, focus: 0.8, sociability: 0.56, pace: 0.7, diligence: 0.8, precision: 0.86, creativity: 0.95, empathy: 0.66 }),
     expertise: ['hard-surface modelling', 'PBR look development', 'lighting', 'asset optimisation'],
     knowledge: [
@@ -155,8 +199,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Male_05', height: 1.84, build: 1.04, torso: 1.01, arms: 1.02,
       skin: '#7d5238', hair: '#1d1712', suit: '#1c222c', shirt: '#dfe3e8', accent: '#ff5c7a',
-      accessories: ['headset', 'badge', 'wristband']
+      accessories: ['headset', 'badge', 'wristband'],
+      hairStyle: 'buzz', faceWidth: 1.03, faceDepth: 1.02, posture: 'guarded'
     },
+    archetype: 'quiet-specialist',
+    seniority: 'Head', experience: 13,
+    communication: { style: 'guarded', pace: 'slow', candor: 0.5, formality: 0.62, channel: 'encrypted-thread', note: 'states the risk once, then waits for the evidence' },
+    workPreferences: { mode: 'sealed-focus', collaboration: 0.3, autonomy: 0.82, peak: 'early-morning', environment: 'secured-desk' },
+    skills: [
+      { name: 'threat modelling', level: 5 }, { name: 'zero-trust architecture', level: 5 },
+      { name: 'incident response', level: 4 }, { name: 'supply-chain assurance', level: 4 }
+    ],
+    responsibilities: ['close the supply-chain findings', 'hold the incident desk response time', 'sign every model checkpoint before it reaches inference'],
+    behavioralPreferences: { interruption: 'single-line-answer', helpSeeking: 'trusted-peer', breakStyle: 'patrol', handoff: 'security finding' },
     personality: p({ curiosity: 0.74, focus: 0.9, sociability: 0.3, pace: 0.58, diligence: 0.94, precision: 0.96, creativity: 0.4, empathy: 0.44 }),
     expertise: ['threat modelling', 'zero-trust architecture', 'incident response', 'supply-chain assurance'],
     knowledge: [
@@ -186,8 +241,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Female_03', height: 1.72, build: 1.0, torso: 1.0, arms: 0.99,
       skin: '#a9764f', hair: '#5a4632', suit: '#3f4a3c', shirt: '#eef1e8', accent: '#5ad8e6',
-      accessories: ['tablet', 'glasses', 'badge']
+      accessories: ['tablet', 'glasses', 'badge'],
+      hairStyle: 'long-back', faceWidth: 0.97, faceDepth: 1.0, posture: 'focused'
     },
+    archetype: 'curious-experimentalist',
+    seniority: 'Senior', experience: 6,
+    communication: { style: 'inquisitive', pace: 'brisk', candor: 0.62, formality: 0.28, channel: 'dashboard-comment', note: 'asks the question the chart avoids' },
+    workPreferences: { mode: 'test-and-check', collaboration: 0.52, autonomy: 0.56, peak: 'midday', environment: 'data-lab' },
+    skills: [
+      { name: 'causal inference', level: 4 }, { name: 'forecasting', level: 4 },
+      { name: 'experiment design', level: 5 }, { name: 'cost telemetry', level: 4 }
+    ],
+    responsibilities: ['publish the forecasting model', 'give every team a self-serve metric', 'watch the utilisation and cost telemetry'],
+    behavioralPreferences: { interruption: 'answer-with-the-metric', helpSeeking: 'cross-discipline', breakStyle: 'dashboard-walk', handoff: 'validated forecast' },
     personality: p({ curiosity: 0.88, focus: 0.86, sociability: 0.52, pace: 0.6, diligence: 0.88, precision: 0.94, creativity: 0.54, empathy: 0.6 }),
     expertise: ['causal inference', 'forecasting', 'experiment design', 'cost telemetry'],
     knowledge: [
@@ -217,8 +283,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Male_01', height: 1.76, build: 1.05, torso: 0.98, arms: 1.02,
       skin: '#c99a76', hair: '#3a2a1b', suit: '#4a3a2c', shirt: '#eadfd2', accent: '#e7bf6a',
-      accessories: ['toolPouch', 'badge', 'wristband']
+      accessories: ['toolPouch', 'badge', 'wristband'],
+      hairStyle: 'swept', faceWidth: 1.02, faceDepth: 1.0, posture: 'open'
     },
+    archetype: 'fast-paced-executor',
+    seniority: 'Staff', experience: 5,
+    communication: { style: 'terse', pace: 'fast', candor: 0.75, formality: 0.22, channel: 'bench-call', note: 'says what failed and what he needs next' },
+    workPreferences: { mode: 'rapid-prototype', collaboration: 0.5, autonomy: 0.58, peak: 'morning', environment: 'prototype-bench' },
+    skills: [
+      { name: 'board bring-up', level: 4 }, { name: 'power integrity', level: 4 },
+      { name: 'mechanical tolerances', level: 4 }, { name: 'design for assembly', level: 4 }
+    ],
+    responsibilities: ['get the demo board through thermal soak', 'cut assembly time', 'hand the failed board to QA with its tolerance stack'],
+    behavioralPreferences: { interruption: 'drop-and-answer', helpSeeking: 'immediate-colleague', breakStyle: 'parts-run', handoff: 'failed board' },
     personality: p({ curiosity: 0.78, focus: 0.82, sociability: 0.54, pace: 0.68, diligence: 0.86, precision: 0.9, creativity: 0.62, empathy: 0.5 }),
     expertise: ['board bring-up', 'power integrity', 'mechanical tolerances', 'design for assembly'],
     knowledge: [
@@ -248,8 +325,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Male_02', height: 1.78, build: 1.01, torso: 1.01, arms: 1.0,
       skin: '#d3a17c', hair: '#241a14', suit: '#22314d', shirt: '#eef1f6', accent: '#8ea8ff',
-      accessories: ['tablet', 'badge']
+      accessories: ['tablet', 'badge'],
+      hairStyle: 'ponytail', faceWidth: 1.01, faceDepth: 1.01, posture: 'upright'
     },
+    archetype: 'confident-team-leader',
+    seniority: 'Lead', experience: 12,
+    communication: { style: 'decisive', pace: 'brisk', candor: 0.8, formality: 0.44, channel: 'stand-up', note: 'asks for the decision and the date it lands' },
+    workPreferences: { mode: 'floor-first', collaboration: 0.82, autonomy: 0.6, peak: 'midday', environment: 'meeting-loop' },
+    skills: [
+      { name: 'roadmap planning', level: 5 }, { name: 'risk management', level: 5 },
+      { name: 'cross-team delivery', level: 4 }, { name: 'decision records', level: 4 }
+    ],
+    responsibilities: ['land the quarter on plan', 'turn the roadmap into a decision log', 'unblock the prototype studio'],
+    behavioralPreferences: { interruption: 'turn-and-answer', helpSeeking: 'leadership-peer', breakStyle: 'floor-sweep', handoff: 'decision record' },
     personality: p({ curiosity: 0.66, focus: 0.8, sociability: 0.86, pace: 0.74, diligence: 0.88, precision: 0.8, creativity: 0.58, empathy: 0.82 }),
     expertise: ['roadmap planning', 'risk management', 'cross-team delivery', 'decision records'],
     knowledge: [
@@ -280,8 +368,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Male_04', height: 1.73, build: 0.98, torso: 0.99, arms: 1.0,
       skin: '#e2b48d', hair: '#8d7a62', suit: '#4b3a52', shirt: '#f1e9f0', accent: '#d8a6a2',
-      accessories: ['tablet', 'badge', 'glasses']
+      accessories: ['tablet', 'badge', 'glasses'],
+      hairStyle: 'wavy', faceWidth: 0.98, faceDepth: 1.02, posture: 'open'
     },
+    archetype: 'friendly-collaborator',
+    seniority: 'Senior', experience: 8,
+    communication: { style: 'warm', pace: 'measured', candor: 0.6, formality: 0.2, channel: 'whiteboard', note: 'asks what the person saw before showing the design' },
+    workPreferences: { mode: 'research-with-people', collaboration: 0.8, autonomy: 0.46, peak: 'afternoon', environment: 'studio-and-floor' },
+    skills: [
+      { name: 'interaction design', level: 5 }, { name: 'usability research', level: 4 },
+      { name: 'design systems', level: 4 }, { name: 'accessibility', level: 4 }
+    ],
+    responsibilities: ['ship the onboarding redesign', 'run research with design partners', 'keep the system accessible by default'],
+    behavioralPreferences: { interruption: 'welcome-the-question', helpSeeking: 'any-colleague', breakStyle: 'reflection-walk', handoff: 'design tokens' },
     personality: p({ curiosity: 0.86, focus: 0.72, sociability: 0.78, pace: 0.64, diligence: 0.8, precision: 0.78, creativity: 0.9, empathy: 0.9 }),
     expertise: ['interaction design', 'usability research', 'design systems', 'accessibility'],
     knowledge: [
@@ -311,8 +410,19 @@ export const EMPLOYEES = [
     persona: {
       model: 'Business_Male_06', height: 1.8, build: 1.0, torso: 1.02, arms: 0.99,
       skin: '#a9764f', hair: '#5a4632', suit: '#333b42', shirt: '#e3e8e6', accent: '#66d6b1',
-      accessories: ['clipboard', 'headset', 'badge']
+      accessories: ['clipboard', 'headset', 'badge'],
+      hairStyle: 'undercut', faceWidth: 1.03, faceDepth: 0.99, posture: 'focused'
     },
+    archetype: 'strategic-thinker',
+    seniority: 'Staff', experience: 6,
+    communication: { style: 'methodical', pace: 'steady', candor: 0.7, formality: 0.34, channel: 'bug-report', note: 'leads with the reproduction, then the release risk' },
+    workPreferences: { mode: 'gate-and-verify', collaboration: 0.56, autonomy: 0.58, peak: 'morning', environment: 'test-lab' },
+    skills: [
+      { name: 'test strategy', level: 5 }, { name: 'reproduction discipline', level: 4 },
+      { name: 'release gating', level: 4 }, { name: 'accessibility QA', level: 4 }
+    ],
+    responsibilities: ['close the release gate gaps', 'get reproduction below ten minutes', 'report defects to the owning engineer'],
+    behavioralPreferences: { interruption: 'finish-the-trace-first', helpSeeking: 'same-discipline', breakStyle: 'queue-watch', handoff: 'reproduced defect' },
     personality: p({ curiosity: 0.7, focus: 0.88, sociability: 0.62, pace: 0.72, diligence: 0.95, precision: 0.95, creativity: 0.4, empathy: 0.64 }),
     expertise: ['test strategy', 'reproduction discipline', 'release gating', 'accessibility QA'],
     knowledge: [
@@ -378,11 +488,21 @@ function supportSchedule(index) {
   return cycles[index % cycles.length];
 }
 
+export const HAIRSTYLES = ['short-crop', 'bun', 'side-part', 'wavy', 'swept', 'ponytail', 'buzz', 'braid', 'long-back', 'undercut'];
+export const POSTURES = ['upright', 'forward', 'focused', 'relaxed', 'guarded', 'open'];
+const ARCHETYPE_IDS = [
+  'independent-researcher', 'analytical-problem-solver', 'detail-oriented-perfectionist',
+  'creative-innovator', 'quiet-specialist', 'curious-experimentalist',
+  'fast-paced-executor', 'confident-team-leader', 'friendly-collaborator', 'strategic-thinker'
+];
+
 export function supportProfile(seed = 1) {
-  const base = SUPPORT[Math.abs(seed) % SUPPORT.length];
-  const n = (a, b, k = 0) => a + ((Math.abs(seed) * (k + 7) * 9301 + 49297) % 1000) / 1000 * (b - a);
+  const s = Math.abs(seed);
+  const base = SUPPORT[s % SUPPORT.length];
+  const n = (a, b, k = 0) => a + ((s * (k + 7) * 9301 + 49297) % 1000) / 1000 * (b - a);
+  const suffix = ((s * 2654435761) >>> 0) % 100000;
   return {
-    id: base.id + '-' + (Math.abs(seed) % 97),
+    id: base.id + '-' + suffix,
     support: true,
     name: base.name,
     profession: base.profession,
@@ -390,10 +510,27 @@ export function supportProfile(seed = 1) {
     callsign: base.name.split(' ')[0].toUpperCase(),
     dept: { startup: null, techlab: null, psychology: null, hq: null },
     persona: {
-      model: base.model, height: n(1.66, 1.84, 1), build: n(0.96, 1.05, 2), torso: n(0.98, 1.03, 3), arms: n(0.97, 1.03, 4),
+      model: base.model, height: n(1.66, 1.84, 1), build: n(0.96, 1.05, 2), torso: n(0.98, 1.03, 3), arms: n(0.98, 1.02, 4),
       skin: base.skin, hair: base.hair, suit: base.suit, accent: base.accent,
-      accessories: ['badge', ...(seed % 3 === 0 ? ['glasses'] : seed % 3 === 1 ? ['headset'] : [])]
+      accessories: ['badge', ...(s % 3 === 0 ? ['glasses'] : s % 3 === 1 ? ['headset'] : [])],
+      hairStyle: HAIRSTYLES[(s + 3) % HAIRSTYLES.length],
+      faceWidth: n(0.97, 1.03, 12), faceDepth: n(0.98, 1.02, 13),
+      posture: POSTURES[s % POSTURES.length]
     },
+    archetype: ARCHETYPE_IDS[(s + 2) % ARCHETYPE_IDS.length],
+    seniority: s % 3 === 0 ? 'Associate' : 'Specialist',
+    experience: Math.round(n(2, 8, 14) * 10) / 10,
+    communication: {
+      style: 'collegial', pace: 'steady', candor: 0.55, formality: 0.3,
+      channel: 'desk-handoff', note: 'keeps the hand-off note short and factual'
+    },
+    workPreferences: {
+      mode: 'support-the-queue', collaboration: n(0.45, 0.75, 15), autonomy: n(0.4, 0.65, 16),
+      peak: s % 2 === 0 ? 'morning' : 'afternoon', environment: 'shared-desk'
+    },
+    skills: base.expertise.map((name, i) => ({ name, level: i === 0 ? 4 : 3 })),
+    responsibilities: ['finish the day’s queue', 'keep the hand-offs clean', 'flag blockers to the owning employee'],
+    behavioralPreferences: { interruption: 'pause-the-queue', helpSeeking: 'any-colleague', breakStyle: 'admin-break', handoff: 'desk hand-off' },
     personality: Object.assign({}, supportBase, {
       curiosity: n(0.45, 0.78, 5), focus: n(0.5, 0.8, 6), sociability: n(0.35, 0.8, 7),
       diligence: n(0.55, 0.85, 8), precision: n(0.5, 0.82, 9)
@@ -406,6 +543,20 @@ export function supportProfile(seed = 1) {
     relationships: [],
     performance: { quality: n(0.76, 0.92, 11), deliverables: 0, note: 'supporting the team' }
   };
+}
+
+/* A stable, unique signature of everything that makes a person look like
+   themselves: model, hairstyle, facial proportions, palette, build, posture
+   and worn accessories. Two people with the same signature would be clones. */
+export function appearanceSignature(persona) {
+  if (!persona) return '';
+  const f = (v, d = 1) => (Number.isFinite(v) ? v : d).toFixed(2);
+  return [
+    persona.model || '', persona.hairStyle || 'short-crop', f(persona.faceWidth), f(persona.faceDepth),
+    persona.skin || '', persona.hair || '', persona.suit || '', persona.shirt || '', persona.accent || '',
+    f(persona.build), f(persona.torso), f(persona.arms), persona.posture || 'upright',
+    (Array.isArray(persona.accessories) ? persona.accessories : []).slice().sort().join(',')
+  ].join('|');
 }
 
 /* Resolve the profile a character spec should carry. Employee specs carry

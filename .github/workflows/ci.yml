@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [feature/character-ai]
+    branches: [feature/character-ai, feature/mission-05-npc-identity-intelligence]
   pull_request:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   character-engine:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

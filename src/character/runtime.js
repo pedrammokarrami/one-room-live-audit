@@ -8,7 +8,7 @@ import { NpcBrain, plannerInfo } from './ai/brain.js';
 import { InteractionBus } from './interactions/events.js';
 import { assignWorkforce, planWorkplace, describeAssignment } from './assignments.js';
 import { makeEmployeeBehavior, makeStageEmployeeBehavior } from './behaviors/employee.js';
-import { profileForSpec } from './roster.js';
+import { profileForSpec, appearanceSignature } from './roster.js';
 import { setCarriedVisible } from './appearance.js';
 
 /* =========================================================
@@ -36,6 +36,7 @@ const _ikPole = new THREE.Vector3(), _ikV1 = new THREE.Vector3(), _ikV2 = new TH
 const _ikM = new THREE.Matrix4(), _ikQ = new THREE.Quaternion(), _ikQ1 = new THREE.Quaternion();
 const _ikQ2 = new THREE.Quaternion(), _ikQP = new THREE.Quaternion(), _ikQF = new THREE.Quaternion();
 const _headQ = new THREE.Quaternion(), _headAxis = new THREE.Vector3(), _headYaw = new THREE.Quaternion();
+const _typeQ = new THREE.Quaternion(), _typeAxis = new THREE.Vector3();
 
 function hashSeedFor(s) {
   let h = 2166136261 >>> 0;
@@ -704,6 +705,7 @@ export class CharacterRuntime {
       if (ch.actor) this.physics.removeCharacter(ch.actor);
       if (ch.agent && this.crowd) { try { this.crowd.removeAgent(ch.agent); } catch (e) { /* noop */ } }
       ch.brain = null; ch.profile = null; ch.workplace = null; ch.intent = null; ch.consultRequest = null;
+      ch.blockHandler = null; ch.typing = false; ch.typingAmp = 0;
     }
     this.list = []; this.byId.clear(); this.player = null;
     this.seats = []; this.seatById.clear();
@@ -936,9 +938,52 @@ export class CharacterRuntime {
       // Gaze: the clips carry head motion of their own; a small procedural
       // head offset on top makes an employee glance between the screen, the
       // room and the colleague they are helping without a face rig.
-      if (!ch.isPlayer) this._applyGaze(ch, dt);
+      if (!ch.isPlayer) {
+        this._applyGaze(ch, dt);
+        // Typing: the seated Rocketbox clip (SitType) breathes at the desk
+        // but has no finger animation. A small post-mixer wrist/forearm
+        // motion stands in for keystrokes; it is applied after the mixer
+        // wrote this frame's pose, so it never accumulates.
+        this._applyTyping(ch, dt);
+      }
     }
     this._syncVisuals();
+  }
+
+  /* A small procedural typing overlay for an employee seated at their own
+     workstation. It is only a wrist/forearm motion (no invented prop or
+     clip); the honest limitation is that the Rocketbox clips have no
+     finger bones. The amplitude follows precision and the stroke rate
+     follows diligence, so two people do not type in unison. */
+  _applyTyping(ch, dt) {
+    ch.typing = false;
+    ch.typingAmp = 0;
+    if (ch.isPlayer || !ch.seat || !ch.sm) return;
+    if (ch.sm.currentName !== 'atStation' || ch.responding) return;
+    if (!ch.anim || ch.anim.current !== 'SitType') return;
+    const B = ch.bones;
+    if (!B) return;
+    const rh = B.Bip01_R_Hand, lh = B.Bip01_L_Hand;
+    const rf = B.Bip01_R_Forearm, lf = B.Bip01_L_Forearm;
+    if (!rh && !lh) return;
+    const p = (ch.profile && ch.profile.personality) || {};
+    const speed = 2.6 + (p.diligence ?? 0.7) * 2.8;
+    const amp = 0.012 + (p.precision ?? 0.7) * 0.014;
+    const t = this.time * speed + (ch.id % 5) * 0.63;
+    const key = (phase) => 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3.1 + phase));
+    const apply = (bone, a, b) => {
+      if (!bone) return;
+      _typeAxis.set(0, 0, 1); _typeQ.setFromAxisAngle(_typeAxis, (a - 0.5) * amp * 1.4);
+      bone.quaternion.multiply(_typeQ);
+      _typeAxis.set(1, 0, 0); _typeQ.setFromAxisAngle(_typeAxis, (b - 0.5) * amp);
+      bone.quaternion.multiply(_typeQ);
+    };
+    apply(rh, key(0), key(1));
+    apply(rf, key(1), key(0));
+    apply(lh, key(2), key(3));
+    apply(lf, key(3), key(2));
+    ch.typing = true;
+    ch.typingAmp = +amp.toFixed(3);
   }
 
   _applyGaze(ch, dt) {
@@ -948,7 +993,12 @@ export class CharacterRuntime {
     const seated = ch.seat && ['atStation', 'observe'].includes(ch.sm ? ch.sm.currentName : '');
     const amount = ch.responding ? 0.02 : seated ? 0.035 : 0.05;
     const yaw = Math.sin(t * 0.31) * amount + (ch.responding ? angleTo(ch.yaw, ch.wantYaw) * 0.25 : 0);
-    const pitch = Math.sin(t * 0.23 + 1.3) * amount * 0.5;
+    // Natural posture from the persona: a focused worker looks down at the
+    // screen, an upright one keeps the head level, a relaxed one leans back.
+    const posture = ch.profile && ch.profile.persona && ch.profile.persona.posture;
+    const bias = posture === 'focused' ? -0.055 : posture === 'forward' ? -0.03
+      : posture === 'relaxed' ? 0.025 : posture === 'guarded' ? 0.04 : 0;
+    const pitch = bias + Math.sin(t * 0.23 + 1.3) * amount * 0.5;
     _headAxis.set(0, 1, 0); _headYaw.setFromAxisAngle(_headAxis, yaw);
     head.quaternion.multiply(_headYaw);
     _headAxis.set(1, 0, 0); _headYaw.setFromAxisAngle(_headAxis, pitch);
@@ -1475,7 +1525,9 @@ export class CharacterRuntime {
           host: ch.intent.hostProfileId || null, phase: ch.intent.phase
         } : null,
         consulting: ch.consultingWith || null,
-        responding: !!ch.responding
+        responding: !!ch.responding,
+        typing: !!ch.typing,
+        typingAmp: ch.typingAmp || 0
       });
     }
     return {
@@ -1512,27 +1564,162 @@ export class CharacterRuntime {
   workforceReport() {
     const employees = [];
     let brains = 0, decisions = 0, tasks = 0;
+    const progress = {
+      planned: 0, started: 0, completed: 0, failed: 0,
+      blocked: 0, resolved: 0, interruptions: 0, handoffs: 0
+    };
+    const reports = [];
     for (const ch of this.list) {
       if (ch.isPlayer || !ch.profile) continue;
-      if (ch.brain) { brains++; decisions += ch.brain.decisions; tasks += ch.brain.performance.tasks; }
+      if (ch.brain) {
+        brains++; decisions += ch.brain.decisions; tasks += ch.brain.performance.tasks;
+        for (const k of Object.keys(progress)) {
+          if (Number.isFinite(ch.brain.progress[k])) progress[k] += ch.brain.progress[k];
+        }
+        for (const e of ch.brain.progressLog) reports.push(Object.assign({ charId: ch.id }, e));
+      }
       if (ch.profile.support) continue;
       const a = describeAssignment(ch);
       employees.push(Object.assign(a, {
         charId: ch.id,
         state: ch.sm ? ch.sm.currentName : null,
         anim: ch.anim ? ch.anim.current : null,
+        typing: !!ch.typing,
         brain: ch.brain ? ch.brain.summary() : null
       }));
     }
+    reports.sort((a, b) => a.t - b.t);
     return {
       identity: this.identityId, dept: this.deptId,
       employees: employees.sort((a, b) => a.name.localeCompare(b.name)),
       employeeCount: employees.length,
       brains, decisions, tasks,
-      interactions: this.events ? this.events.snapshot() : { open: 0, completed: 0, events: [] },
+      progress,
+      reports: reports.slice(-24),
+      identities: this.list.filter(c => c.profile).length,
+      typing: this.list.filter(c => !c.isPlayer && c.typing).length,
+      interactions: this.events ? this.events.snapshot() : { open: 0, completed: 0, kinds: {}, scenarios: 0, events: [] },
       offline: !plannerInfo().configured && this.planCalls === 0,
       planner: plannerInfo(),
       profiles: this.list.filter(c => !c.isPlayer && c.profile).length
+    };
+  }
+
+  /* The Mission 05 identity registry export: one record per NPC in the
+     current layout with the profile the roster authored, their appearance
+     signature, their live work state and whether continuity was restored
+     from the local store. Nothing is invented here. */
+  registryExport() {
+    const out = [];
+    for (const ch of this.list) {
+      if (ch.isPlayer || !ch.profile) continue;
+      const p = ch.profile;
+      const persona = ch.persona || p.persona || {};
+      out.push({
+        charId: ch.id,
+        profileId: p.id,
+        name: p.name,
+        profession: p.profession,
+        title: p.title || p.profession,
+        support: !!p.support,
+        employee: !p.support,
+        department: ch.spec && ch.spec.employeeDept ? ch.spec.employeeDept : null,
+        archetype: p.archetype || null,
+        seniority: p.seniority || null,
+        experience: p.experience ?? null,
+        communication: p.communication || null,
+        workPreferences: p.workPreferences || null,
+        skills: p.skills || [],
+        responsibilities: p.responsibilities || [],
+        behavioralPreferences: p.behavioralPreferences || null,
+        persona: {
+          model: persona.model || null, hairStyle: persona.hairStyle || null,
+          faceWidth: persona.faceWidth ?? null, faceDepth: persona.faceDepth ?? null,
+          posture: persona.posture || null, skin: persona.skin || null,
+          hair: persona.hair || null, suit: persona.suit || null, accent: persona.accent || null,
+          build: persona.build ?? null, accessories: persona.accessories || []
+        },
+        signature: appearanceSignature(persona),
+        persisted: !!(ch.brain && ch.brain.restored),
+        tasksDone: ch.brain ? ch.brain.tasksDone : 0,
+        decisions: ch.brain ? ch.brain.decisions : 0
+      });
+    }
+    return out.sort((a, b) => a.profileId.localeCompare(b.profileId));
+  }
+
+  /* Test hook: inject a real blocked-task condition on one employee. The
+     employee's own behaviour handler records the blocker, walks to a real
+     colleague for help and continues — the same code path a blocked walk
+     or a busy host uses. Returns false when the person cannot be blocked
+     right now (no intent or not in a work state). */
+  blockTask(nameOrId, reason = 'blocked') {
+    if (!this.ready || !this.layoutReady) return false;
+    const ch = this.list.find(c => !c.isPlayer && c.profile &&
+      (c.profile.id === nameOrId || c.profile.name === nameOrId || String(c.id) === String(nameOrId)));
+    if (!ch || !ch.blockHandler) return false;
+    return !!ch.blockHandler(reason);
+  }
+
+  /* Real performance measurement in the running browser: the utility engine
+     is benchmarked on every employee's own task library (no mock scoring),
+     then a short real simulation window is timed for step cost and the AI
+     share of that window. Live FPS/heap are read by the caller from the
+     renderer stats after this returns. */
+  benchmark(opts = {}) {
+    if (!this.ready || !this.layoutReady) return null;
+    const clock = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
+    const iterations = opts.iterations || 200;
+    const perBrain = [];
+    let scoreMs = 0, scoreDecisions = 0, scoreCalls = 0;
+    for (const ch of this.list) {
+      if (!ch.brain || !ch.brain.benchmarkScoring) continue;
+      const r = ch.brain.benchmarkScoring(iterations);
+      if (!r) continue;
+      scoreMs += r.totalMs; scoreDecisions += r.iterations; scoreCalls += r.calls;
+      perBrain.push({ id: ch.profile.id, name: ch.profile.name, msPerDecision: r.msPerDecision });
+    }
+    perBrain.sort((a, b) => b.msPerDecision - a.msPerDecision);
+    const simSeconds = opts.seconds || 4;
+    const brains = this.list.filter(c => c.brain).length;
+    const stepsBefore = this.fixedSteps;
+    let aiBefore = 0, decisionsBefore = 0;
+    for (const ch of this.list) {
+      if (!ch.brain) continue;
+      aiBefore += ch.brain.decisionMs;
+      decisionsBefore += ch.brain.decisions;
+    }
+    const t0 = clock();
+    this.simulate(simSeconds);
+    const wallMs = Math.max(0, clock() - t0);
+    const fixed = this.fixedSteps - stepsBefore;
+    let aiAfter = 0, decisionsAfter = 0;
+    for (const ch of this.list) {
+      if (!ch.brain) continue;
+      aiAfter += ch.brain.decisionMs;
+      decisionsAfter += ch.brain.decisions;
+    }
+    const aiMs = Math.max(0, aiAfter - aiBefore);
+    return {
+      profile: this.profile ? this.profile.id : null,
+      npcs: this.list.filter(c => !c.isPlayer).length,
+      brains,
+      scoring: {
+        iterations, decisionSamples: scoreDecisions, scoreCalls,
+        totalMs: +scoreMs.toFixed(3),
+        avgMsPerDecision: +(scoreMs / Math.max(1, scoreDecisions)).toFixed(4),
+        slowest: perBrain.slice(0, 3)
+      },
+      simulation: {
+        simulatedSeconds: simSeconds, fixedSteps: fixed,
+        wallMs: +wallMs.toFixed(1),
+        msPerFixedStep: +(wallMs / Math.max(1, fixed)).toFixed(3),
+        simulatedSecondsPerWallSecond: +(simSeconds / Math.max(0.001, wallMs / 1000)).toFixed(2),
+        decisionsInWindow: decisionsAfter - decisionsBefore,
+        aiDecisionMsInWindow: +aiMs.toFixed(3),
+        aiSharePercent: +((aiMs / Math.max(0.001, wallMs)) * 100).toFixed(3)
+      },
+      typing: this.list.filter(c => !c.isPlayer && c.typing).length
     };
   }
 

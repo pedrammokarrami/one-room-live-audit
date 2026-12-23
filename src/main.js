@@ -1171,7 +1171,10 @@ window.ONE_ROOM = {
   get interactions() { return activeInteractions.map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
   get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
   get workforce() { return runtime ? runtime.workforceReport() : null; },
-  get roster() { return EMPLOYEES.map(e => ({ id: e.id, name: e.name, profession: e.profession, title: e.title, dept: e.dept, persona: e.persona, personality: e.personality, expertise: e.expertise, goals: e.goals })); },
+  get roster() { return EMPLOYEES.map(e => ({ id: e.id, name: e.name, profession: e.profession, title: e.title, dept: e.dept, persona: e.persona, personality: e.personality, expertise: e.expertise, goals: e.goals, archetype: e.archetype, seniority: e.seniority, experience: e.experience, communication: e.communication, workPreferences: e.workPreferences, skills: e.skills, responsibilities: e.responsibilities, behavioralPreferences: e.behavioralPreferences })); },
+  get npcRegistry() { return runtime ? runtime.registryExport() : []; },
+  blockTask: (nameOrId, reason) => (runtime ? runtime.blockTask(nameOrId, reason) : false),
+  benchmark: (opts) => (runtime ? runtime.benchmark(opts) : null),
   inspectEmployee: (nameOrId) => {
     if (!runtime) return null;
     const ch = runtime.list.find(c => c.profile && (c.profile.id === nameOrId || c.profile.name === nameOrId));

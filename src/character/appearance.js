@@ -111,9 +111,57 @@ function sphere(r, hex, x = 0, y = 0, z = 0) {
    (Bip01_REye / Bip01_LEye) with the gaze forward along their local +X, which
    is where the eyeballs belong. `eyes` carries their model-space positions
    relative to the head bone so the brows, frames and temples follow them. */
-function headParts(ids, accent, skin, hair, eyes) {
+/* Hair silhouette per persona. The Rocketbox FBX carries a hair material
+   slot but no hairstyle geometry of its own, so a small vertex-coloured
+   hair cap and the style's own silhouette (a bun, a ponytail, a long fall,
+   a braid, a side part, a swept fringe, waves, an undercut, a crop) are
+   built on the head bone. The crown sits above the modelled brows and
+   behind the eye plane, never over the face. */
+function hairParts(style, hair) {
+  const parts = [];
+  const cap = sphere(0.096, hair, 0, 0.168, -0.012);
+  cap.scale(1.02, 0.7, 1.04);
+  parts.push(cap);
+  if (style === 'bun') {
+    const b = sphere(0.046, hair, 0, 0.222, -0.082);
+    b.scale(1.0, 0.94, 1.0);
+    parts.push(b);
+  } else if (style === 'ponytail') {
+    parts.push(sphere(0.034, hair, 0, 0.165, -0.108));
+    parts.push(box(0.072, 0.16, 0.042, hair, 0, 0.085, -0.135, 0.34, 0, 0));
+  } else if (style === 'long-back') {
+    parts.push(box(0.165, 0.25, 0.05, hair, 0, 0.01, -0.105, 0.05, 0, 0));
+    parts.push(box(0.05, 0.12, 0.045, hair, -0.078, 0.095, -0.07, 0.08, 0, 0));
+    parts.push(box(0.05, 0.12, 0.045, hair, 0.078, 0.095, -0.07, 0.08, 0, 0));
+  } else if (style === 'braid') {
+    for (let i = 0; i < 4; i++) parts.push(sphere(0.03 - i * 0.003, hair, 0.052, 0.142 - i * 0.05, -0.108));
+  } else if (style === 'side-part') {
+    parts.push(box(0.15, 0.034, 0.03, hair, -0.012, 0.193, 0.056, 0, 0, -0.2));
+  } else if (style === 'swept') {
+    parts.push(box(0.15, 0.034, 0.03, hair, 0.012, 0.197, 0.058, 0, 0, 0.24));
+    parts.push(box(0.036, 0.085, 0.032, hair, 0.088, 0.13, -0.028));
+  } else if (style === 'wavy') {
+    for (let i = 0; i < 4; i++) {
+      const s = sphere(0.056 - i * 0.004, hair, -0.085 + i * 0.056, 0.088 + (i % 2) * 0.012, -0.085, 0);
+      s.scale(1.05, 0.8, 0.9);
+      parts.push(s);
+    }
+  } else if (style === 'undercut') {
+    parts.push(box(0.165, 0.062, 0.105, hair, 0, 0.205, -0.012, 0, 0, 0));
+  } else if (style === 'short-crop') {
+    parts.push(box(0.125, 0.03, 0.06, hair, 0, 0.202, -0.015));
+  } else if (style === 'buzz') {
+    const crown = sphere(0.092, hair, 0, 0.176, -0.012);
+    crown.scale(1.0, 0.52, 1.0);
+    parts.push(crown);
+  }
+  return parts;
+}
+
+function headParts(ids, accent, skin, hair, eyes, hairStyle) {
   const parts = [];
   const brow = hair || '#2a2018';
+  parts.push(...hairParts(hairStyle || 'short-crop', brow));
   for (const e of eyes) {
     parts.push(box(0.048, 0.010, 0.009, brow, e.x, e.y + 0.022, e.z + 0.008, 0, 0, e.x < 0 ? -0.10 : 0.10));
   }
@@ -268,7 +316,7 @@ export function createAccessories(model, persona) {
     meshes.push(mesh);
   }
   // The face and head props share the head anchor.
-  if (head) attach(['Bip01_Head'], headParts(ids, accent, skin, hair, eyes));
+  if (head) attach(['Bip01_Head'], headParts(ids, accent, skin, hair, eyes, persona.hairStyle));
   attach(ANCHOR.leftHand, leftHandParts(ids, accent));
   attach(ANCHOR.chest, chestParts(ids, accent, shirt, suit));
   attach(ANCHOR.hip, hipParts(ids, accent, suit));
@@ -300,6 +348,10 @@ export function applyProportions(model, persona) {
   const arms = Math.max(0.94, Math.min(1.06, persona.arms || 1));
   if (bones.Bip01_Spine) bones.Bip01_Spine.scale.set(1, torso, 1);
   if (bones.Bip01_Spine1) bones.Bip01_Spine1.scale.set(1, 1 + (torso - 1) * 0.6, 1);
+  // Facial structure: a slightly narrower or wider head, never a caricature.
+  const faceW = Math.max(0.95, Math.min(1.05, persona.faceWidth || 1));
+  const faceD = Math.max(0.96, Math.min(1.04, persona.faceDepth || 1));
+  if (bones.Bip01_Head) bones.Bip01_Head.scale.set(faceW, 1, faceD);
   for (const n of ['Bip01_L_UpperArm', 'Bip01_R_UpperArm', 'Bip01_L_Forearm', 'Bip01_R_Forearm']) {
     if (bones[n]) bones[n].scale.setScalar(arms);
   }

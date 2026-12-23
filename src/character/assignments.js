@@ -46,6 +46,7 @@ export function assignWorkforce(specs, identityId) {
     out.push(Object.assign({}, spec, {
       profile,
       employee: profile.support ? undefined : profile.id,
+      archetype: profile.archetype || null,
       persona,
       height: persona.height || spec.height || 1.78,
       employeeDept: spec.employeeDept || null
@@ -133,6 +134,39 @@ export function chooseConsultHost(rt, ch) {
     if (rel) score += 0.8 + rel.strength * 0.6;
     if (other.profile.support) score -= 0.35;
     if (brain && brain.memory.some(m => m.host === other.profile.id)) score -= 0.2;
+    if (score > bestScore) { bestScore = score; best = other; }
+  }
+  return best;
+}
+
+/* Pick a colleague to ask when a task is blocked. The choice follows the
+   employee's own relationships and their behavioural help-seeking preference
+   ('trusted-peer', 'same-discipline', 'cross-discipline', 'any-colleague').
+   Only a free, seated/working colleague is a valid host. */
+export function chooseHelpHost(rt, ch, exclude = null) {
+  if (!rt || !ch || !ch.profile) return null;
+  const brain = ch.brain;
+  const rels = brain ? brain.relationships : new Map();
+  const pref = ch.profile.behavioralPreferences && ch.profile.behavioralPreferences.helpSeeking;
+  const ownDept = ch.spec && ch.spec.employeeDept;
+  let best = null, bestScore = -Infinity;
+  for (const other of rt.list) {
+    if (other === ch || other === exclude || other.isPlayer || !other.profile || !other.brain) continue;
+    if (other.consultRequest || other.responding || other.consultingWith) continue;
+    if (other.sm && !['atStation', 'seated', 'atStage', 'observe'].includes(other.sm.currentName)) continue;
+    const d = Math.hypot(other.x - ch.x, other.z - ch.z);
+    if (d > 22) continue;
+    let score = 2.0 - d / 14;
+    const rel = rels.get(other.profile.id);
+    if (rel) score += 1.2 + rel.strength * 0.6;
+    else if (pref === 'trusted-peer') score -= 0.75;
+    if (pref === 'same-discipline') {
+      if (other.profile.id === ch.profile.id) score += 0.4;
+      if (other.profile.profession === ch.profile.profession) score += 0.5;
+    } else if (pref === 'cross-discipline') {
+      if (other.spec && ownDept && other.spec.employeeDept && other.spec.employeeDept !== ownDept) score += 0.5;
+    }
+    if (other.profile.support) score -= 0.25;
     if (score > bestScore) { bestScore = score; best = other; }
   }
   return best;

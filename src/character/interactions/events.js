@@ -40,7 +40,9 @@ export class InteractionBus {
     return req;
   }
 
-  /* The host answers: keep the request open, mark it answered. */
+  /* The host answers: keep the request open, mark it answered. The time
+     between the request and the answer is the response time recorded on
+     the finished event. */
   answer(host, time = 0) {
     const req = this.open.get(host.id);
     if (!req) return null;
@@ -60,7 +62,9 @@ export class InteractionBus {
     this.log.push({
       id: req.id, t: +time.toFixed(1), from: req.from, to: req.to,
       fromProfile: req.fromProfile, toProfile: req.toProfile,
-      topic: req.topic, kind: req.kind, duration: +(time - req.time).toFixed(1), outcome
+      topic: req.topic, kind: req.kind,
+      answered: req.answeredAt !== undefined ? +(req.answeredAt - req.time).toFixed(1) : null,
+      duration: +(time - req.time).toFixed(1), outcome
     });
     if (this.log.length > 120) this.log.shift();
     return req;
@@ -79,10 +83,14 @@ export class InteractionBus {
   }
 
   snapshot() {
+    const kinds = {};
+    for (const e of this.log) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
     return {
       open: this.open.size,
       completed: this.completed,
-      events: this.log.slice(-24)
+      kinds,
+      scenarios: Object.keys(kinds).length,
+      events: this.log.slice(-48)
     };
   }
 }
