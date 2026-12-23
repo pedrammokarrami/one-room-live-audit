@@ -148,8 +148,11 @@ test('S5 — the player walks into a wall', async ({ page }, testInfo) => {
   const r = await page.evaluate(() => {
     const R = window.ONE_ROOM;
     R.teleport(0, 2.75);
+    // Drive the player straight into the west wall. The walk is given 7 s so a
+    // colleague crossing the floor can delay it but never leave it short of the
+    // wall; the assertions below still require the wall to stop the player.
     let oob = 0, minX = 0;
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 28; i++) {
       const sim = R.simulate(0.25, { input: { f: 0, s: -1, sprint: true, canMove: true, yaw: 0 } });
       const p = sim.chars.find(c => c.isPlayer);
       if (p.x < -13.45 || p.x > 13.45 || p.z < -8.45 || p.z > 8.52) oob++;

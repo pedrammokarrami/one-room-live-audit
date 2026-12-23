@@ -56,7 +56,12 @@ test('every NPC carries an independent brain and a profession task library', asy
     const R = window.ONE_ROOM;
     const rt = R.runtime;
     R.restage();
-    for (let i = 0; i < 8; i++) R.simulate(0.5);
+    // Wait up to 30 s for every employee to make its first decision: the walk
+    // from a restaged start to the workstation must finish before deciding.
+    for (let i = 0; i < 60; i++) {
+      R.simulate(0.5);
+      if (rt.list.every(c => !c.employee || (c.brain && c.brain.decisions > 0))) break;
+    }
     const npcs = rt.list.filter(c => !c.isPlayer);
     const brains = npcs.map(c => c.brain).filter(Boolean);
     return {
