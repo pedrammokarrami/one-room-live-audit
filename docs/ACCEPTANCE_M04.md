@@ -13,10 +13,13 @@ browser (LOW profile), not inferred from unit tests.
   (5 failed, 10 passed, 10 did not run). Failures: `engine.spec.js` worker
   test, `scenarios.spec.js` S8, `mission03.spec.js` player turn-in-place,
   `dynamic.spec.js` seat kinds, `layouts.spec.js` 34-layout sweep.
-- CI for `5bceda9`: **green** (fixes: worker tests measure the workstation
-  anchor, the player turns in place toward the camera, the seat anchor check
-  runs once seated, teleports land at `groundOffset + 2 mm` and keep the step
-  after a warp, seats are reserved desk workers first).
+- CI for `5bceda9`: **failed** — run
+  https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51175468683
+  (both jobs; 3 failed, 13 passed, 9 did not run): `dynamic.spec.js:65` seat
+  kinds, `engine.spec.js:43` walker, `mission03.spec.js:21` player walk
+  (speed jump 2.08 m/s in one 50 ms step). The fixes of `5bceda9` (worker
+  anchor, player turn, seat timing, teleport grounding, seat order) did not
+  touch these three; the three faults are diagnosed in the bullet below.
 - CI for `b27d7a4` (Rocketbox): **failed**, 3 failed / 13 passed / 9 did not
   run (both jobs, runs 51192124634 and 51192132994):
   1. `dynamic.spec.js:65` "every registered seating kind …" — the desk
