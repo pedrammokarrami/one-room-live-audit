@@ -1,7 +1,8 @@
 # Acceptance M05 — NPC Identity, Specialized Intelligence & Autonomous Workforce
 
 Branch: `feature/mission-05-npc-identity-intelligence`
-Code commit: `abffdd7` (includes `e669fd0` + the consultation-opening follow-up; CI green — see section 4)
+Final code commit: `22ac9d5` (CI green — see section 4); it includes
+`2d6bf3e`, `abffdd7` and `e669fd0`.
 Base: `3fab638` (Mission 04 seating acceptance `8735e1f` + the `828c6eb`
 docs commit + the ten-person workforce commits are ancestors; Mission 04
 history is not modified; the later `d58f312` layout/workforce-test commit was
@@ -9,7 +10,7 @@ included before the Mission 05 commit).
 Mission 04 acceptance: `docs/ACCEPTANCE_M04.md` (34 layouts, seating, moving
 obstacles and animation regressions must keep passing).
 
-Status: **PASS** on code commit `abffdd7` (CI run recorded in section 4).
+Status: **PASS** on code commit `22ac9d5` (CI run recorded in section 4).
 
 ## 1. Implementation scope verified
 
@@ -191,16 +192,61 @@ dynamic obstacles, layouts and scenarios) runs in the same CI job.
   `audit-live-acceptance`. The branch push trigger in `.github/workflows/ci.yml`
   was added exactly for this branch.
 
-### 4.2 Follow-up commit `abffdd7` (consultation opening + acceptance text)
+### 4.2 Final code commit `22ac9d5` (CI green)
 
-`abffdd7` adds the consultation-opening tweak in `NpcBrain.scoreTask`: when a
-colleague host is free, a consult task's utility grows with the time since
-the last consultation (capped at 3.4×), and `completeTask` records
-`lastConsultAt`. It also carried the corrected wording of section 2.2 in
-this file. Its CI run is recorded below once it completes; the acceptance
-status above is for this final code commit.
+- Run: https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51384789179
+  (branch `feature/mission-05-npc-identity-intelligence`, head
+  `22ac9d534d7b3c5d88afc73db28ae4827a23f10f`, event `push`, run number 42).
+- `character-engine` job **158763607306**: **success**, 42m 47s total
+  (started 2026-12-23 16:41:57 UTC, completed 17:24:44 UTC). Checks API for
+  `22ac9d5`: **1 passed**.
+- Steps:
+  - `NavMesh build pipeline — generate, store and validate all 34 layouts`:
+    **success** (16:42:25–16:45:52 UTC).
+  - `Character engine — collision, navigation, behaviour and animation`:
+    **success** (16:45:52–17:24:36 UTC; full e2e suite with `retries: 0`,
+    including both `tests/e2e/mission05.spec.js` tests, `workforce.spec.js`,
+    Mission 03, Mission 04 dynamic obstacles/engine/layouts/scenarios).
+  - `Upload Playwright evidence`: **success** (17:24:36–17:24:40 UTC).
+- Evidence artifact: `playwright-results`, id `17686828952`, 72,682,579 bytes,
+  digest `sha256:16ef8c83a7cc3ad060de460b61800c4332172690698cc1d3bb668bac73968d84`,
+  not expired. It contains the Playwright HTML/JSON report, 48 files (video
+  recordings for the Mission 05 tests, screenshots `M05-before-shift.png`,
+  `M05-after-shift.png`, `M05-techlab-workforce.png`,
+  `M05-before-reload.png`, `M05-after-reload.png`, and the JSON telemetry
+  attachments `M05-shift-report.json` and
+  `M05-continuity-performance-report.json`). As before, anonymous artifact
+  zip download and raw job logs are 401/403 from the public API, so the exact
+  CI benchmark numbers are inside that artifact; the job conclusion is the
+  public result and the preview numbers in section 2 are the numbers quoted
+  here.
 
-FOLLOW_UP_CI_PENDING
+### 4.3 What changed between the runs (honest history)
+
+- `e669fd0` (run 51354076009, job 158656914956) passed in 35m 17s.
+- `abffdd7` (run 51362849580, job 158687408395) failed in 44m 35s:
+  the consultation-opening boost (kept in the final tree) changed timing;
+  the new Mission 05 test had a `completed > 20` assertion while its own
+  loop break used `completed >= 20` (received exactly 20), and a different,
+  existing dynamic test (`multiple simultaneous moving obstacles`) hit the
+  240 s boot timeout on a slow runner. Neither was a product failure.
+- `2d6bf3e` made the interaction bus keep cumulative per-kind counts and the
+  last event per kind beyond the bounded rolling log, so a long shift cannot
+  hide which scenarios happened; it also resolves a blocker only when the
+  help perform actually completed. The Mission 05 test now aligns its
+  threshold and reads the cumulative scenario counts.
+- `22ac9d5` fixed a boolean-coercion bug in the Mission 05 help-event
+  assertion and raised the test boot timeout from 240 s to 360 s for loaded
+  runners. Its CI run passed every test (42m 47s, no retries).
+
+### 4.4 Scope and non-merging
+
+- No pull request was opened and nothing was merged into main or
+  `audit-live-acceptance`. The branch push trigger in `.github/workflows/ci.yml`
+  was added exactly for this branch; `feature/character-ai` was not changed by
+  this mission's commits (the branch's own commits there are the other chat's).
+- The final docs-only commit that records these results follows `22ac9d5`;
+  as in Mission 04, the accepted code commit is the one whose CI run is green.
 
 ## 5. Remaining limitations
 
