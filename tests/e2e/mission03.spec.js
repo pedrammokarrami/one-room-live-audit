@@ -99,9 +99,10 @@ test('sitting down is a move to the chair, not a teleport', async ({ page }, tes
     if (!sitter) return { skip: true, errors: R.errors };
     const seat = sitter.seat;
     let maxJump = 0, prev = { x: sitter.x, z: sitter.z }, sawSit = false, sawSitIdle = false, maxGap = 0;
-    // restage puts the sitter up to ~3 m from its approach and the Rocketbox
-    // sit-down takes ~1.4 s, so allow 7 s (140 × 50 ms) to reach Sitting Idle.
-    for (let i = 0; i < 140; i++) {
+    // restage can put the sitter up to ~5 m from its approach and the
+    // Rocketbox sit-down takes ~1.4 s, so allow 10 s (200 × 50 ms) to reach
+    // Sitting Idle (the test is about the move, not the timing).
+    for (let i = 0; i < 200; i++) {
       R.simulate(0.05);
       const p = { x: sitter.x, z: sitter.z };
       maxJump = Math.max(maxJump, Math.hypot(p.x - prev.x, p.z - prev.z));

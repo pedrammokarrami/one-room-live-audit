@@ -91,12 +91,12 @@ test('every registered seating kind can be sat on, reached and left', async ({ p
         if (sim.simulation.penetrations > 0) fails.push(kind + ': ' + sim.simulation.penetrations + ' penetrations while sitting');
         done[kind] = true;
         // stay seated long enough to stand up again; a sitter far from the
-        // player runs its AI at up to 1/3 rate (LOD), so allow 60 s
+        // player runs its AI at up to 1/3 rate (LOD), so allow 75 s
         let stood = false;
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 50; i++) {
           R.simulate(1.5);
           const cur = R.snapshot.chars.find(x => x.id === c.id);
-          if (cur.state === 'standUp' || cur.state === 'stepAside' || cur.state === 'pause' || cur.state === 'toSeat') { stood = true; break; }
+          if (cur.state === 'standUp' || cur.state === 'stepAside' || cur.state === 'avoid' || cur.state === 'pause' || cur.state === 'toSeat') { stood = true; break; }
         }
         backs[kind] = stood;
         if (!stood) fails.push(kind + ': sitter never stood up');

@@ -329,20 +329,9 @@ export class NavEngine {
     return r;
   }
 
-  /* A random walkable point near (x, z). Detour can hand back a point
-     outside the circle when the circle crosses a navmesh gap, so a point
-     outside the radius is drawn again (a bounded number of times). */
   randomNear(x, z, radius) {
     if (!this.query) return { success: false, randomPoint: { x, y: 0, z } };
-    let best = null, bestD = Infinity;
-    for (let i = 0; i < 6; i++) {
-      const r = this.query.findRandomPointAroundCircle({ x, y: 0, z }, radius, { halfExtents: { x: 2, y: 2, z: 2 } });
-      if (!r || !r.randomPoint) continue;
-      const d = Math.hypot(r.randomPoint.x - x, r.randomPoint.z - z);
-      if (d <= radius + 0.05) return r;
-      if (d < bestD) { bestD = d; best = r; }
-    }
-    return best || { success: false, randomPoint: { x, y: 0, z } };
+    return this.query.findRandomPointAroundCircle({ x, y: 0, z }, radius, { halfExtents: { x: 2, y: 2, z: 2 } });
   }
 
   /* Smooth path between two world positions, for debug drawing and for

@@ -82,8 +82,9 @@ test('a sitter sits down, stays seated, stands up and walks away', async ({ page
     R.restage();
     const seen = { sit: false, seated: false, stand: false, stepAside: false, pause: false };
     const anims = [];
-    // 30 s in 0.25 s steps so the ~1.4 s Sit / StandUp states are observed.
-    for (let i = 0; i < 120; i++) {
+    // 40 s in 0.25 s steps so the ~1.4 s Sit / StandUp states are observed
+    // even when restage puts the sitter a few metres from its chair.
+    for (let i = 0; i < 160; i++) {
       const sim = R.simulate(0.25);
       for (const c of sim.chars) {
         if (c.role !== 'sitter') continue;

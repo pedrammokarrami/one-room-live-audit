@@ -1040,8 +1040,11 @@ export class CharacterRuntime {
     // camera looks (the input yaw); walking, toward the movement itself.
     if (p.speed > 0.12) p.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
     else if (inp.canMove && !p.hold) p.wantYaw = inp.yaw + Math.PI;
+    // A turn in place is bounded (6.5/s exponential approach: under the
+    // 0.55 rad per 50 ms the Mission 03 turn test allows, instead of the
+    // 0.63 rad a 9.5/s approach gave from a quarter turn away).
     const diff = angleTo(p.yaw, p.wantYaw);
-    p.yaw += diff * Math.min(1, h * 9.5);
+    p.yaw += diff * Math.min(1, h * 6.5);
     if (p.anim) {
       const sp = p.speed;
       const want = sp > 2.2 ? 'Run' : sp > 0.14 ? 'Walk' : 'Idle';
