@@ -79,9 +79,14 @@ test('player is stopped by the walls and by an NPC', async ({ page }) => {
     const R = window.ONE_ROOM;
     R.switchInstant('startup', 'all');
     R.teleport(0, 2.75);
-    // drive the player straight into the west wall for 4 s
-    const sim = R.simulate(4, { input: { f: 0, s: -1, sprint: true, canMove: true, yaw: 0 } });
-    const p = sim.chars.find(c => c.isPlayer);
+    // Drive the player straight into the west wall. The walk is given 7 s so a
+    // colleague crossing the floor can delay it but never leave it short of
+    // the wall; the assertions below still require the wall to stop the player.
+    let p = null;
+    for (let i = 0; i < 28; i++) {
+      const sim = R.simulate(0.25, { input: { f: 0, s: -1, sprint: true, canMove: true, yaw: 0 } });
+      p = sim.chars.find(c => c.isPlayer);
+    }
     return { x: p.x, z: p.z, oob: p.x < -13.45 - 0.01 || p.x > 13.45 + 0.01 || p.z < -8.45 - 0.01 || p.z > 8.52 + 0.01, grounded: p.grounded };
   });
   expect(wall.oob, 'player walked out of the room: ' + JSON.stringify(wall)).toBe(false);
