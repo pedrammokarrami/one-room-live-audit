@@ -82,14 +82,16 @@ src/character/         AIGAMERIA character engine: physics.js (Rapier), navigati
                        assignments.js, appearance.js (face, equipment, proportions)
 tests/e2e/             Playwright: 34-layout sweep, collision, navigation, behaviour, animation, workforce
 tests/pipeline/        Playwright: NavMesh build/store/validate for all layouts
-tools/serve.mjs        local static server for the tests
+tools/serve.mjs        local server for the tests; also serves the same-origin NVIDIA AI proxy
+tools/ai-proxy.mjs     server-side NVIDIA proxy: key from NVIDIA_API_KEY, model choice, retries, limits
+Dockerfile             serves the room and the AI proxy (HOST=0.0.0.0, PORT=8080; key never baked in)
 assets/                local Rocketbox FBX cast + animations, fallback GLB + HDR assets
 tests/selftest.html    20 pure-logic checks (profiles, detection, materials, texture pipeline)
 docs/REALISM.md        architecture decisions, evidence, licences, honest limitations
 docs/PERFORMANCE.md    measurements for LOW/MEDIUM/HIGH and all 34 layouts
 docs/CHARACTERS.md     character engine architecture, test plan and final report
 docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipment, limitations
-docs/WORKFORCE_M06.md  Mission 06: real task execution, tools, shared tasks, workflow and tests
+docs/WORKFORCE_M06.md  Mission 06: real task execution, NVIDIA AI-native brain, tools, tasks, workflow, tests
 ```
 
 ### Asset / scene contract (future GLB replacement)
@@ -129,6 +131,10 @@ ONE_ROOM.inspectEmployee(name) // one employee: brain state, memories, relations
 ONE_ROOM.aiEvents             // consultation log (from, to, topic, duration, outcome)
 ONE_ROOM.work                 // Mission 06: runWorkflow(), createTask(), run(), cancel(), recover(),
                               //   callTool(), registerTool(), setProvider(), snapshot(), history()
+                              //   AI-native brain: connectAi(), askAi(), aiRun(prompt), aiResume(),
+                              //   aiStatus(), aiRuns(), workers(), workerState()
+                              //   server proxy: GET /api/ai/health, GET /api/ai/models, POST /api/ai/chat
+                              //   (key from NVIDIA_API_KEY; see docs/WORKFORCE_M06.md)
 ONE_ROOM.setPlanner(fn)       // optional async high-level planner; never required
 ONE_ROOM.timing               // load marks in ms (materials, architecture, ... ready)
 ```

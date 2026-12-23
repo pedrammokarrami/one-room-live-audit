@@ -41,7 +41,7 @@ const TOOL_SCHEMAS = {
 const TOOL_GUIDE = [
   'Controlled repository "petros-pricing" (an isolated in-browser Worker): files package.json, README.md, src/pricing.js, test/pricing.test.js.',
   'src/pricing.js currently has a rounding defect on this exact line: "  const discount = Math.round(amount * percent / 100);"',
-  'The correct line is: "  const discount = roundMoney(amount * percent / 100);"',
+  'The correct line is: "  const discount = amount * percent / 100;" — the discount is subtracted exactly and the total is rounded by the existing "return roundMoney(amount - discount);" line.',
   'test/pricing.test.js has 6 tests; 2 fail before the fix and all 6 pass after it. test.run executes the suite and returns per-test results.',
   'Tool name and exact args shape (use these exact keys):',
   'repo.read {"path":"src/pricing.js"}',
@@ -54,7 +54,7 @@ const TOOL_GUIDE = [
   'data.analyse {}',
   'security.scan {"paths":["index.html"]}',
   'knowledge.publish {"title":"...","summary":"...","sources":[{"path":"docs/WORKFORCE.md","line":1}]}',
-  'A correct fix plan for the pricing defect is: repo.read src/pricing.js, then code.patch with find "  const discount = Math.round(amount * percent / 100);" and replace "  const discount = roundMoney(amount * percent / 100);", then git.commit, then test.run.'
+  'A correct fix plan for the pricing defect is: repo.read src/pricing.js, then code.patch with find "  const discount = Math.round(amount * percent / 100);" and replace "  const discount = amount * percent / 100;", then git.commit, then test.run.'
 ].join('\n');
 
 function cap(value, n = MAX_STAGE_TEXT) {
@@ -633,6 +633,9 @@ export class AiWorkforce {
           this._wsApproveAgain(item.taskId, item.assignee, info2, opts, approvals);
           ws._setAiActivity(item.assignee, 'working', { label: 'retrying with the repaired plan' });
           try {
+            // A failed step may already have changed the repository, so a
+            // repaired full plan is retried from the pristine controlled repo.
+            if (ws.executor) await ws.executor.reset();
             const res2 = await ws.recover(item.taskId, { employee: item.assignee, plan: { deliverable: run.plan.deliverable, steps: item.steps } });
             run.results.push({ taskId: item.taskId, status: res2.status, attempt: item.retries + 1, tools: (res2.stepResults || []).map(s => s.key) });
           } catch (e2) {

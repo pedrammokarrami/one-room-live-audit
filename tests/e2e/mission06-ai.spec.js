@@ -12,7 +12,7 @@ import { boot } from './helpers.js';
 test.describe.configure({ mode: 'serial' });
 
 const PATCH_FIND = '  const discount = Math.round(amount * percent / 100);';
-const PATCH_REPLACE = '  const discount = roundMoney(amount * percent / 100);';
+const PATCH_REPLACE = '  const discount = amount * percent / 100;';
 
 const FIX_PLAN = [
   { key: 'read', label: 'Read src/pricing.js', tool: 'repo.read', args: { path: 'src/pricing.js' } },
@@ -48,10 +48,12 @@ async function installNvidiaStub(page, opts = {}) {
     const body = req.postDataJSON();
     const system = body.messages && body.messages[0] ? String(body.messages[0].content) : '';
     const user = body.messages && body.messages[1] ? String(body.messages[1].content) : '';
-    log.push({ system: system.slice(0, 60), user: user.slice(0, 200) });
-    if (opts.chatFail) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, provider: 'nvidia', code: 'upstream', error: 'NVIDIA unreachable in test', attempts: 1, model: 'test/reasoner' }) });
     let promptText = user;
     try { const j = JSON.parse(user); if (j.request) promptText = String(j.request); } catch (e) { /* plain prompt */ }
+    log.push({ system: system.slice(0, 120), user: user.slice(0, 200) });
+    if (opts.chatFail || (opts.chatFailWhen && opts.chatFailWhen({ system, user, promptText }))) {
+      return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, provider: 'nvidia', code: 'upstream', error: 'NVIDIA unreachable in test', attempts: 1, model: 'test/reasoner' }) });
+    }
     const isProbe = /tool calling probe/i.test(promptText);
     if (/understand a work request/i.test(system)) {
       let assignee = 'software-engineer';
@@ -217,7 +219,7 @@ test('AI-native brain: understands, analyses, plans, runs real tools, verifies i
 test('AI failure handling: a tool failure is repaired and retried, a false model claim does not pass verification, and an unavailable provider falls back offline (E, F, H)', async ({ page }) => {
   test.setTimeout(900000);
   await open(page);
-  await installNvidiaStub(page);
+  await installNvidiaStub(page, { chatFailWhen: ({ promptText }) => /research the model confidence/i.test(promptText) });
   const r = await page.evaluate(async () => {
     const R = window.ONE_ROOM;
     const out = {};
