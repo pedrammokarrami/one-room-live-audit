@@ -72,7 +72,14 @@ async function installNvidiaStub(page, opts = {}) {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(chatBody(null, [{ id: 'call_1', name: 'data.analyse', arguments: '{}' }])) });
       }
       let steps = FIX_PLAN;
-      if (/repair the broken pricing patch/i.test(promptText)) {
+      let subtasks = [];
+      if (/across the team/i.test(promptText)) {
+        steps = [];
+        subtasks = [
+          { title: 'Apply the pricing discount fix', objective: 'Change src/pricing.js so the discount is exact.', acceptance: ['a real patch is applied', 'a commit is recorded'], assignee: 'software-engineer', steps: FIX_PLAN },
+          { title: 'Verify the pricing suite after the fix', objective: 'Run the real test suite on the fixed code.', acceptance: ['the suite runs for real', 'all tests pass'], assignee: 'qa-engineer', dependsOn: [0], steps: [{ key: 'test', label: 'Run the pricing tests', tool: 'test.run', args: {} }] }
+        ];
+      } else if (/repair the broken pricing patch/i.test(promptText)) {
         steps = [
           { key: 'read', label: 'Read src/pricing.js', tool: 'repo.read', args: { path: 'src/pricing.js' } },
           { key: 'patch', label: 'Patch with a context that does not exist yet', tool: 'code.patch', args: { path: 'src/pricing.js', find: '  const discount = Math.round(amount * percent * 0.15);', replace: PATCH_REPLACE } },
@@ -96,7 +103,7 @@ async function installNvidiaStub(page, opts = {}) {
       const plan = {
         analysis: { constraints: ['write tools need approval'], dependencies: [], risks: [] },
         strategy: isProbe ? 'tool-calling' : 'real repository change then test', rationale: 'the controlled repository holds the failing pricing suite',
-        deliverable: 'the pricing suite passes on the corrected code', steps, subtasks: [], reviewer: 'project-manager'
+        deliverable: 'the pricing suite passes on the corrected code', steps, subtasks, reviewer: 'project-manager'
       };
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(chatBody(plan)) });
     }
@@ -302,6 +309,94 @@ test('AI failure handling: a tool failure is repaired and retried, a false model
   expect(r.fallback.ai.failures).toBeGreaterThan(0);
   expect(r.fallback.ai.lastError).toContain('NVIDIA unreachable in test');
   expect(r.fallback.offline).toBe(true);
+});
+
+test('a request split across the team: subtasks, a dependency between workers, review and a closed parent task (C, G)', async ({ page }) => {
+  test.setTimeout(900000);
+  await open(page);
+  await installNvidiaStub(page);
+  const r = await page.evaluate(async () => {
+    const R = window.ONE_ROOM;
+    await R.work.connectAi({ retries: 0, retryBaseMs: 5 });
+    const res = await R.work.aiRun('Break the pricing discount fix down across the team and verify it');
+    const tasks = res.tasks.map(t => {
+      const v = R.work.task(t.id);
+      const testCall = v.toolCalls.filter(c => c.tool === 'test.run' && c.ok).pop();
+      return {
+        id: t.id, assignee: t.assignee, status: v.status, attempts: v.attempts,
+        tools: v.toolCalls.map(c => ({ tool: c.tool, ok: c.ok })),
+        testPass: testCall && testCall.result ? testCall.result.pass : null,
+        testPassed: testCall && testCall.result ? testCall.result.passed : null,
+        review: v.review ? { reviewer: v.review.reviewer, accepted: v.review.accepted } : null,
+        closedBy: v.closedBy,
+        dependencies: v.dependencies
+      };
+    });
+    const parentTask = res.parent ? R.work.task(res.parent) : null;
+    const activity = R.work.history({ limit: 200 }).filter(a => a.action === 'started' || a.action === 'completed').map(a => ({ action: a.action, taskId: a.taskId, employee: a.employee }));
+    return {
+      ok: res.ok, status: res.status, parent: res.parent, tasks,
+      parentTask: parentTask ? {
+        status: parentTask.status, closedBy: parentTask.closedBy,
+        review: parentTask.review ? { reviewer: parentTask.review.reviewer, accepted: parentTask.review.accepted } : null,
+        children: parentTask.children,
+        deliverables: parentTask.deliverables.map(d => d.kind),
+        evidence: parentTask.evidence.map(e => e.kind)
+      } : null,
+      planSubtasks: res.plan ? res.plan.subtasks.map(s => ({ assignee: s.assignee, tools: s.steps, dependsOn: s.dependsOn })) : null,
+      verification: res.verification ? { pass: res.verification.pass, checks: res.verification.checks.map(c => ({ name: c.name, pass: c.pass, taskId: c.taskId })) } : null,
+      activity, ai: { calls: res.ai.calls, failures: res.ai.failures },
+      errors: R.errors
+    };
+  });
+  expect(r.errors).toEqual([]);
+  expect(r.ok).toBe(true);
+  expect(r.status).toBe('completed');
+  expect(r.ai.failures).toBe(0);
+  // The AI split the request into two subtasks with a dependency.
+  expect(r.planSubtasks.length).toBe(2);
+  expect(r.planSubtasks[0].assignee).toBe('software-engineer');
+  expect(r.planSubtasks[1].assignee).toBe('qa-engineer');
+  expect(r.planSubtasks[1].dependsOn).toEqual([0]);
+  expect(r.tasks.length).toBe(2);
+  const swe = r.tasks.find(t => t.assignee === 'software-engineer');
+  const qa = r.tasks.find(t => t.assignee === 'qa-engineer');
+  expect(swe.status).toBe('completed');
+  expect(qa.status).toBe('completed');
+  // The dependency edge is recorded on QA's task.
+  expect(qa.dependencies).toContain(swe.id);
+  // The engineer changed the repository for real; QA then ran the real suite
+  // on the fixed code (6/6 pass, not the broken 4/6).
+  expect(swe.tools.map(t => t.tool)).toEqual(expect.arrayContaining(['repo.read', 'code.patch', 'git.commit', 'test.run']));
+  expect(swe.testPass).toBe(true);
+  expect(swe.testPassed).toBe(6);
+  expect(qa.tools.map(t => t.tool)).toEqual(['test.run']);
+  expect(qa.testPass).toBe(true);
+  expect(qa.testPassed).toBe(6);
+  // Reviews are independent; the parent is closed by the CEO on the evidence.
+  for (const t of [swe, qa]) {
+    expect(t.review).toBeTruthy();
+    expect(t.review.accepted).toBe(true);
+    expect(t.review.reviewer).not.toBe(t.assignee);
+    expect(t.closedBy).toBe(t.review.reviewer);
+  }
+  expect(r.parentTask).toBeTruthy();
+  expect(r.parentTask.status).toBe('completed');
+  expect(r.parentTask.closedBy).toBe('ceo');
+  expect(r.parentTask.review.accepted).toBe(true);
+  expect(r.parentTask.children.length).toBe(2);
+  expect(r.parentTask.deliverables).toContain('outcome');
+  expect(r.parentTask.evidence).toContain('verification');
+  expect(r.verification.pass).toBe(true);
+  expect(r.verification.checks.some(c => c.name === 'children-verified' && c.pass === true)).toBe(true);
+  // The dependency was honoured in real time: the engineer's task started
+  // before QA's task started, and the parent completed last.
+  const sweStart = r.activity.findIndex(a => a.action === 'started' && a.taskId === swe.id);
+  const qaStart = r.activity.findIndex(a => a.action === 'started' && a.taskId === qa.id);
+  const parentDone = r.activity.findIndex(a => a.action === 'completed' && a.taskId === r.parent);
+  expect(sweStart).toBeGreaterThanOrEqual(0);
+  expect(qaStart).toBeGreaterThan(sweStart);
+  expect(parentDone).toBeGreaterThan(qaStart);
 });
 
 test('permission gate and sensitive-action approval: an unpermitted tool is refused and an external tool waits for the user (I)', async ({ page }) => {

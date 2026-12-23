@@ -288,16 +288,18 @@ step is actually running (its seated animation is contextual, not proof of
 execution; completion is decided by tools, verification and review).
 
 ### Automated tests for this layer
-- `tests/e2e/mission06-ai.spec.js` (3 Playwright tests, real room): with the
+- `tests/e2e/mission06-ai.spec.js` (4 Playwright tests, real room): with the
   NVIDIA proxy responses stubbed at the HTTP boundary, the real WorkSystem,
   tools and isolated Worker execute: (1) full AI loop (A, B, D, J) including
   every stage, real patch/commit/test 6/6, independent verification, review,
   worker states, `snapshot().ai`, and a tool-calling reply path; (2) E repair and
   retry after a real `code.patch` failure, F a false AI "all tests pass" claim
   rejected by the verifier, H provider unavailable → offline deterministic
-  fallback; (3) I permission gate (QA's `code.patch` rejected at selection and
-  by direct call), sensitive external tool waiting for user approval and
-  resuming with it, worker listing.
+  fallback; (3) C/G a request split by the AI into two subtasks with a
+  dependency between two workers (the engineer's patch, then QA's real suite and
+  the parent closed by the CEO on the evidence); (4) I permission gate (QA's
+  `code.patch` rejected at selection and by direct call), sensitive external
+  tool waiting for user approval and resuming with it, worker listing.
 - `tests/e2e/mission06-ai-proxy.spec.js` (5 Node tests): the real proxy HTTP
   code against a local NVIDIA stub — model preference/fallback, retries on
   503/429, model-not-found fallback, tools degradation, timeout with coded

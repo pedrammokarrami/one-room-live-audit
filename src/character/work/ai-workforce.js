@@ -700,14 +700,19 @@ export class AiWorkforce {
       const verdict = toolsOk && ev.pass && del.pass && statusOk;
       taskVerifications.push({ taskId: item.taskId, assignee: item.assignee, pass: verdict, checks: checks.filter(c => c.taskId === item.taskId) });
     }
-    // Parent task: every child must be completed before the parent can close.
+    // Parent task: every child must pass its own verification; the children
+    // are then completed before the parent so `complete()` sees them closed.
     let parentVerdict = true;
     if (run.parent) {
       const parent = ws.tasks.getTask(run.parent.taskId);
-      const childrenDone = run.items.every(it => { const t = ws.tasks.getTask(it.taskId); return t && t.status === 'completed'; });
+      const childrenReady = run.items.every(it => {
+        const t = ws.tasks.getTask(it.taskId);
+        const tv = taskVerifications.find(v => v.taskId === it.taskId);
+        return !!(t && tv && tv.pass && ['submitted', 'reviewing', 'completed'].includes(t.status));
+      });
       const pChecks = [];
-      pChecks.push({ taskId: run.parent.taskId, name: 'children-completed', pass: childrenDone, detail: run.items.map(it => it.taskId + ':' + ((ws.tasks.getTask(it.taskId) || {}).status || 'missing')).join(', ') });
-      parentVerdict = childrenDone && taskVerifications.every(v => v.pass);
+      pChecks.push({ taskId: run.parent.taskId, name: 'children-verified', pass: childrenReady, detail: run.items.map(it => it.taskId + ':' + ((ws.tasks.getTask(it.taskId) || {}).status || 'missing')).join(', ') });
+      parentVerdict = childrenReady && taskVerifications.every(v => v.pass);
       checks.push(...pChecks);
       taskVerifications.push({ taskId: run.parent.taskId, assignee: 'project-manager', pass: parentVerdict, checks: pChecks, parent: true });
       if (!parent) parentVerdict = false;
