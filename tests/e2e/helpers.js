@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test';
 
-export const BOOT_TIMEOUT = 240000;
+// The CI browser rasterises in software and boots the Rocketbox cast from
+// FBX; a loaded runner can take over four minutes on a slow boot.
+export const BOOT_TIMEOUT = 360000;
 
 /* Opens the room, waits for the engine (Rapier + Recast + the first layout)
    to be ready and selects the LOW profile: the CI browser rasterises in

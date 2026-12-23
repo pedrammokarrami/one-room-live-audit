@@ -354,7 +354,7 @@ test('identity, blocker recovery and progress persist across a real page reload 
   expect(setup.totalResolved + (setup.totalFailed || 0), 'the blocked task neither recovered nor asked for help').toBeGreaterThan(0);
   expect(setup.eventKinds['help-request'], 'no help-request interaction recorded').toBeGreaterThan(0);
   expect(setup.helpEvent && setup.helpEvent.kind === 'help-request', 'help-request event missing').toBe(true);
-  expect(setup.helpEvent.from > 0 && setup.helpEvent.to > 0 && setup.helpEvent.from !== setup.helpEvent.to && setup.helpEvent.topic, 'help-request event without a real pair and topic').toBe(true);
+  expect(!!(setup.helpEvent.from > 0 && setup.helpEvent.to > 0 && setup.helpEvent.from !== setup.helpEvent.to && setup.helpEvent.topic), 'help-request event without a real pair and topic').toBe(true);
   expect(setup.events.every(e => e.from > 0 && e.to > 0 && e.from !== e.to && e.topic && e.kind), 'an interaction record lacks a pair, topic or scenario').toBe(true);
 
   // Performance: benchmark the real utility engine, a real simulation
