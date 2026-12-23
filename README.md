@@ -95,7 +95,8 @@ docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipm
 docs/WORKFORCE_M06.md  Mission 06: real task execution, NVIDIA AI-native brain, tools, tasks, workflow, tests
 docs/STARTUP_WORLD.md  Mission 07: unified Startup World — six rooms, nine specialists, shared brain, workflow
 docs/METAHUMAN_CAST.md MetaHuman-style PBR GLB cast for the main room, per-person face/behaviour, NVIDIA key mode
-src/startup/           Mission 07 StartupOrg (data, roster, rooms, org, ui) — shared company brain + HQ overlay
+docs/LIVE_SCENARIO.md  Live PetCare Hub website scenario: idea intake → 11 live stages → CEO launch decision
+src/startup/           Mission 07 StartupOrg (data, roster, rooms, scenarios, org, ui) — shared company brain + HQ overlay
 startup.css           Startup World HQ overlay styles
 ```
 

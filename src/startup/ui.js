@@ -15,6 +15,7 @@
    ========================================================= */
 import { STARTUP_WORLD_ROOMS } from './data.js';
 import { STARTUP_STAFF, STARTUP_STAFF_MAP } from './roster.js';
+import { LIVE_SCENARIOS } from './scenarios.js';
 
 const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $id = (id) => document.getElementById(id);
@@ -35,6 +36,8 @@ export class StartupWorldUI {
     this.ideaDraft = '';
     this.taskDraft = { role: 'marketing-lead', title: '', brief: '', run: true };
     this.taskResultHtml = '';
+    this.scenarioRunning = false;
+    this._lastActiveStage = null;
     this._wasInWorld = false;
     this._autoOpened = false;
     this._lastIdentity = null;
@@ -103,7 +106,11 @@ export class StartupWorldUI {
     const sub = $id('swPillSub');
     if (sub) {
       const wf = snap.workflow;
-      if (wf && wf.status === 'running') sub.textContent = 'Decision flow running… ' + ((wf.completedSteps || []).filter((x) => !x.startsWith('dialogue:') && x !== 'brief' && x !== 'plan').length) + '/7';
+      if (wf && wf.status === 'running') {
+        const log = Array.isArray(wf.stageLog) ? wf.stageLog : [];
+        const done = log.length ? log.filter((x) => x.status === 'done').length : 0;
+        sub.textContent = (wf.live ? 'Live startup scenario… ' : 'Decision flow running… ') + done + '/' + (log.length || 7);
+      }
       else if (snap.tasks.open) sub.textContent = snap.tasks.open + ' open task' + (snap.tasks.open === 1 ? '' : 's') + ' · ' + snap.staff.length + ' specialists';
       else sub.textContent = snap.staff.length + ' specialists · 6 rooms';
     }
@@ -154,6 +161,15 @@ export class StartupWorldUI {
     else if (this.tab === 'work') html = this._workHtml(snap);
     else html = this._chatHtml(snap);
     this.bodyEl.innerHTML = html;
+    if (this.tab === 'work') {
+      const active = this.bodyEl.querySelector('.sw-stage.is-active');
+      const key = active ? active.dataset.stageKey || 'active' : null;
+      if (active && key !== this._lastActiveStage) {
+        this._lastActiveStage = key;
+        try { active.scrollIntoView({ block: 'nearest' }); } catch (e) { /* noop */ }
+      }
+      if (!active) this._lastActiveStage = null;
+    }
     if (this.tab === 'chat') this._scrollChat();
   }
 
@@ -220,19 +236,36 @@ export class StartupWorldUI {
   _workflowHtml(snap) {
     const wf = snap.workflow;
     if (!wf) {
-      return `<div class="sw-empty">No product decision in progress. Start one below: the CEO commissions it, the Product Manager breaks it into six room tasks, and every stage is a real TaskSystem task with evidence and an independent reviewer.</div>`;
+      return `<div class="sw-empty">No product decision in progress. Start the Pet website scenario or a custom idea below: the CEO commissions it, the Product Manager breaks it into room tasks, and every stage is a real TaskSystem task with evidence and an independent reviewer.</div>`;
     }
     const steps = (wf.completedSteps || []);
-    const doneMain = steps.filter((s) => !s.startsWith('dialogue:') && s !== 'brief' && s !== 'plan').length;
-    const totalMain = 7;
-    const pct = wf.status === 'completed' ? 100 : Math.min(100, Math.round((doneMain / totalMain) * 100));
-    const stepChips = ['research', 'spec', 'feasibility', 'development', 'finance', 'cs', 'report'].map((k) => `<span class="sw-step ${steps.includes(k) ? 'done' : (wf.status === 'running' ? 'pending' : 'todo')}">${esc(k)}</span>`).join('');
+    const log = Array.isArray(wf.stageLog) ? wf.stageLog : [];
+    const doneCount = log.length ? log.filter((s) => s.status === 'done').length : steps.filter((s) => !s.startsWith('dialogue:') && s !== 'brief' && s !== 'plan').length;
+    const totalMain = log.length || 7;
+    const pct = wf.status === 'completed' ? 100 : Math.min(100, Math.round((doneCount / totalMain) * 100));
     const latest = wf.reportId ? ((this.org.reports || []).find((r) => r.id === wf.reportId) || null) : null;
+    const stageHtml = log.length ? `<ol class="sw-timeline">${log.map((s, i) => {
+      const staff = STARTUP_STAFF_MAP[s.role];
+      const room = STARTUP_WORLD_ROOMS.find((r) => r.id === s.room);
+      const cls = s.status === 'done' ? 'ok' : s.status === 'failed' ? 'bad' : s.status === 'active' ? 'active' : 'idle';
+      return `<li class="sw-stage ${esc(s.status)}${wf.activeStage === s.key ? ' is-active' : ''}" data-stage-key="${esc(s.key)}">
+        <span class="sw-stage-num">${String(i + 1).padStart(2, '0')}</span>
+        <div class="sw-stage-main">
+          <b>${esc(s.title)}</b>
+          <span>${esc(staff ? staff.name : (s.role || 'Leader'))}${staff ? ' · ' + esc(staff.startupTitle) : ''}${room ? ' · ' + esc(room.short) : ''}${s.taskId ? ' · ' + esc(s.taskId) : ''}${s.source ? ' · ' + esc(s.source) : ''}</span>
+          ${s.summary ? `<p>${esc(s.summary)}</p>` : ''}
+          ${s.detail ? `<em>${esc(s.detail)}</em>` : ''}
+        </div>
+        <span class="sw-pill ${cls}">${esc(statusLabel(s.status))}</span>
+      </li>`;
+    }).join('')}</ol>` : `<div class="sw-steps">${['research', 'spec', 'feasibility', 'development', 'finance', 'cs', 'report'].map((k) => `<span class="sw-step ${steps.includes(k) ? 'done' : (wf.status === 'running' ? 'pending' : 'todo')}">${esc(k)}</span>`).join('')}</div>`;
+    const activeStage = wf.activeStage ? log.find((s) => s.key === wf.activeStage) : null;
     return `<div class="sw-workflow">
-      <div class="sw-wf-head"><div><b>${esc(wf.title)}</b><span class="sw-muted">${esc(wf.id)} · ${esc(statusLabel(wf.status))}</span></div><span class="sw-pill ${pillClass(wf.status)}">${esc(statusLabel(wf.status))}</span></div>
+      <div class="sw-wf-head"><div><b>${esc(wf.title)}</b><span class="sw-muted">${esc(wf.id)}${wf.domain ? ' · ' + esc(wf.domain) : ''} · ${esc(statusLabel(wf.status))}</span></div><span class="sw-pill ${pillClass(wf.status)}">${esc(statusLabel(wf.status))}</span></div>
       <div class="sw-progress"><i style="width:${pct}%"></i></div>
-      <div class="sw-steps">${stepChips}</div>
-      <div class="sw-wf-meta"><span>${doneMain}/7 stages</span><span>${(wf.dialogues || []).length} cross-room dialogues</span><span>${esc(wf.reportSource ? (wf.reportSource === 'nvidia' ? 'NVIDIA' : 'local fallback') : '')}</span></div>
+      ${activeStage ? `<div class="sw-live-now"><span class="sw-live-dot" aria-hidden="true"></span><b>LIVE</b> ${esc(activeStage.title)} — ${esc(activeStage.detail || 'in progress')}</div>` : ''}
+      ${stageHtml}
+      <div class="sw-wf-meta"><span>${doneCount}/${totalMain} stages</span><span>${(wf.dialogues || []).length} cross-room dialogues</span><span>${esc(wf.reportSource ? (wf.reportSource === 'nvidia' ? 'NVIDIA' : 'local fallback') : '')}</span>${wf.live ? '<span>live scenario</span>' : ''}</div>
       ${wf.error ? `<div class="sw-error">${esc(wf.error)}</div>` : ''}
       ${latest ? `<div class="sw-report"><div class="sw-report-head"><b>${esc(latest.title)}</b><span class="sw-pill ${latest.source === 'nvidia' ? 'ok' : 'local'}">${esc(latest.source === 'nvidia' ? 'NVIDIA' : 'local fallback')}</span></div><pre>${esc(latest.text)}</pre></div>` : ''}
       ${['interrupted', 'failed'].includes(wf.status) ? '<button type="button" class="sw-btn primary small" data-sw-action="resume-workflow">Resume workflow from the saved tasks</button>' : ''}
@@ -245,7 +278,16 @@ export class StartupWorldUI {
       return `<div class="sw-task-row"><span class="sw-pill ${pillClass(t.status)}">${esc(statusLabel(t.status))}</span><div class="sw-task-main"><b>${esc(t.id)} · ${esc(t.title)}</b><span>${esc(who ? who.name : t.assignee || 'unassigned')} · ${t.deliverables} deliverables · ${t.evidence} evidence${t.parent ? ' · subtask of ' + esc(t.parent) : ''}</span></div></div>`;
     }).join('') || '<div class="sw-empty">No tasks yet in the shared TaskSystem.</div>';
     const events = (snap.events || []).slice(0, 8).map((e) => `<li><span class="sw-ev-type">${esc(e.type)}</span> ${esc(this._eventLine(e))}</li>`).join('') || '<li class="sw-muted">No events yet.</li>';
+    const scenario = LIVE_SCENARIOS[0];
+    const running = !!(snap.workflowRunning || this.scenarioRunning);
     return `
+      <section class="sw-section sw-scenario-card">
+        <div class="sw-section-head"><h3>Live startup scenario</h3><span class="sw-pill ${running ? 'active' : 'idle'}">${running ? 'live' : 'ready'}</span></div>
+        <b>${esc(scenario.title)}</b>
+        <p>${esc(scenario.brief)}</p>
+        <div class="sw-scenario-facts"><span>Idea → launch decision</span><span>6 rooms · 9 specialists</span><span>Real tasks + evidence</span></div>
+        <button type="button" class="sw-btn primary" data-sw-action="run-scenario"${running ? ' disabled' : ''}>${running ? 'Live scenario running…' : 'Run live scenario — from zero to launch'}</button>
+      </section>
       <section class="sw-section">
         <div class="sw-section-head"><h3>Product decision flow</h3></div>
         ${this._workflowHtml(snap)}
@@ -286,6 +328,7 @@ export class StartupWorldUI {
     if (e.type === 'decision.recorded') return `${e.decisionId || ''} ${e.title || ''}`.trim();
     if (e.type === 'knowledge.published') return `${e.knowledgeId || ''} ${e.title || ''}`;
     if (e.type === 'task.started') return `${e.name || e.role || ''} started ${e.taskId || ''}${e.title ? ' · ' + e.title : ''}`;
+    if (e.type === 'scenario.stage') return `${e.title || e.stage}: ${e.status}${e.role ? ' · ' + e.role : ''}${e.source ? ' (' + e.source + ')' : ''}${e.error ? ' · ' + e.error : ''}`;
     return e.detail || e.title || e.taskId || '';
   }
 
@@ -341,6 +384,20 @@ export class StartupWorldUI {
     if (action === 'company-report') { this._runCompanyReport(btn); return; }
     if (action === 'retry-ai') { btn.disabled = true; btn.textContent = 'Checking…'; this.org.initAI().then(() => this.render()); return; }
     if (action === 'resume-workflow') { btn.disabled = true; btn.textContent = 'Resuming…'; this.org.resumeWorkflow({ fast: false }).then(() => this.render()); return; }
+    if (action === 'run-scenario') {
+      if (this.scenarioRunning) return;
+      this.scenarioRunning = true; this.tab = 'work'; this.render();
+      const p = this.org.runLiveScenario(null, {
+        pauseMs: 1000,
+        onStage: (st) => {
+          if (st && st.status === 'active' && st.room && this.opts.onSwitchRoom) {
+            try { this.opts.onSwitchRoom(st.room); } catch (e) { /* room switching must not stop the scenario */ }
+          }
+        }
+      });
+      Promise.resolve(p).catch(() => null).then(() => { this.scenarioRunning = false; if (this.tab === 'work') this.render(); });
+      return;
+    }
     if (action === 'quick') { const text = btn.dataset.text; if (text) this._sendChat(text); return; }
   }
 

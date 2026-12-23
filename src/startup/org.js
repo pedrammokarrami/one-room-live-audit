@@ -15,6 +15,7 @@
    ========================================================= */
 import { defaultSharedState, ROLE_ACCESS, STARTUP_WORLD_ROOMS } from './data.js';
 import { STARTUP_STAFF, STARTUP_STAFF_MAP, STARTUP_ROOM_ROLES, STARTUP_ROOM_STAFF, startupStaff, startupRoomOf } from './roster.js';
+import { LIVE_SCENARIOS, getScenario, withScenarioStages, scenarioTimeline } from './scenarios.js';
 import { extractJson } from '../character/work/nvidia.js';
 
 const STORAGE_KEY = 'oneRoom.startup.world.v1';
@@ -358,7 +359,102 @@ export class StartupOrg {
   }
 
   /* ---------------- local specialist fallback ---------------- */
+  _localWebsiteStage(role, kind, idea = {}, prior = '') {
+    const title = cap(idea.title || 'PetCare Hub website', 110);
+    const brief = cap(idea.brief || title, 320);
+    const s = this.shared; const b = s.budget || {}; const cust = s.customers || {}; const market = s.market || {};
+    const budgetLine = 'monthly burn ' + (b.monthlyBurn ? '$' + Number(b.monthlyBurn).toLocaleString('en-US') : 'see shared budget') + ', runway ' + (b.runwayMonths || 24) + ' months, new-product envelope ' + (b.newProductEnvelope ? '$' + Number(b.newProductEnvelope).toLocaleString('en-US') : '$150,000');
+    const segments = 'urban pet owners 25–45 who book care on mobile, plus independent vets, groomers and pet sitters who need a trusted booking channel';
+    switch (kind) {
+      case 'market_research':
+        return [
+          'MARKET RESEARCH — ' + title,
+          'Idea: ' + brief,
+          'Segments: ' + segments + '. Existing Petros customers (' + (cust.segments || []).slice(0, 2).join('; ') + ') are adjacent, not the first target.',
+          'Demand signals to validate (planning assumptions, not measured): pet owners prioritise verified providers, transparent prices and fast mobile booking; providers want predictable bookings without another heavy dashboard. Validate with 12 owner interviews and 6 provider interviews before build.',
+          'Competitive alternatives: ' + ((market.competitors || []).slice(0, 4).join(', ') || 'local directories, social groups and clinic reception desks') + '; direct pet-care booking sites are fragmented by city, so local trust and supply density are the wedge.',
+          'Positioning: “Trusted neighbourhood pet care, booked in under two minutes.” Lead with verified providers, real reviews and a simple booking promise rather than another listings directory.',
+          'Launch channels: local SEO for “vet / groomer / pet sitter near me”, partnerships with 8–12 clinics and groomers, neighbourhood pet-owner communities, and referral credits after a completed booking.',
+          'Risks to test: ' + (idea.risks || []).join('; ') + '; validate provider supply density and willingness to pay a booking fee before spending on acquisition.'
+        ].join('\n');
+      case 'design_review':
+        return [
+          'WEBSITE UX & JOURNEY DESIGN — ' + title,
+          'Primary journey: open on mobile → choose service (vet, groomer, sitter) → see verified providers near the postcode with price and next availability → open a provider profile with trust signals → pick a slot → confirm booking and receive reminder. Secondary journey: pet health record and booking history.',
+          'Homepage structure: clear promise + service search bar above the fold, trust strip (verified providers, reviews, secure booking), three service cards, how it works in three steps, provider sign-up call to action and FAQ.',
+          'Biggest usability risks: too many form fields before availability; unclear verification or cancellation policy; provider cards that look like ads. Reduce booking to three steps, show price and cancellation terms before confirmation and keep verification badges visible.',
+          'Accessibility and mobile criteria: WCAG 2.2 AA contrast and focus states, 44 px touch targets, works at 393 px width, first meaningful booking action reachable in under 30 seconds, no carousel-only content.',
+          'Measurement: booking funnel events (search → profile → slot → confirmation), drop-off per step, time-to-first-booking and mobile Core Web Vitals targets (LCP under 2.5 s on 4G).',
+          'Design dependency from market research: ' + (prior ? cap(prior.replace(/\s+/g, ' '), 240) : 'requested from Growth')
+        ].join('\n');
+      case 'brand_review':
+        return [
+          'BRAND, VISUAL IDENTITY & ASSET PLAN — ' + title,
+          'Brand fit: “PetCare Hub” should feel warm, local and trustworthy while staying inside the ONE ROOM Petros palette (brass, walnut, glass) with a soft teal accent for care and a clear verification mark.',
+          'Visual direction: real photography of pets and providers over generic stock illustrations; friendly rounded wordmark; one simple paw-plus-calendar mark; strong verification badge system; no heavy 3D hero that slows mobile load.',
+          'Asset list and cost (planning estimate): logo and icon set $2.5k, 12 licensed/commissioned photo assets $3.5k, design tokens and component theming $1.5k; total about $7.5k, reusable across web and future mobile.',
+          'Web asset budget: SVG icons, responsive WebP/AVIF images under 180 KB each, system-friendly fonts, total landing weight under 1.2 MB; reuse the existing Petros component tokens and room visual language.',
+          'Brand risks: looking like a generic classifieds site or making medical claims; keep “trusted, verified, local” visible and avoid rainbow colour density. Keep the name and promise consistent across SEO, booking emails and provider onboarding.',
+          'Design dependency: ' + (prior ? cap(prior.replace(/\s+/g, ' '), 220) : 'built on the UX journey from the design review')
+        ].join('\n');
+      case 'product_spec':
+        return [
+          'PRODUCT SPEC — ' + title,
+          'Problem: ' + brief + ' Pet owners face fragmented local search, unclear prices and unreliable availability; providers lack a simple trusted booking channel.',
+          'Target user: ' + segments + '. Primary persona: a mobile-first pet owner who needs care this week; secondary persona: a small clinic or groomer who wants bookings without managing another calendar tool.',
+          'Value proposition: one trustworthy local website where owners compare verified pet-care providers, see real prices and availability, and book in under two minutes.',
+          'MVP must-haves: (1) postcode + service search; (2) verified provider profiles with services, prices, reviews and next availability; (3) booking request or slot reservation with confirmation and reminder; (4) provider onboarding and verification queue; (5) basic admin view for bookings and provider status.',
+          'Out of scope for the first release: in-app chat, insurance, tele-vet video, native apps, multi-city expansion, subscription plans and a full pet medical record; keep a simple pet-profile section as a phase-two hook.',
+          'Success metrics: 20 verified providers in the launch city, 40 completed bookings in the first four weeks, booking completion above 55% once a slot is viewed, mobile LCP under 2.5 s and zero double-bookings.',
+          'Dependencies and prior evidence: market research, UX journey and brand plan are attached; R&D must confirm booking/calendar integration, Finance must approve the envelope and Customer Success must own provider onboarding.'
+        ].join('\n');
+      case 'feasibility':
+        return [
+          'TECHNICAL FEASIBILITY — ' + title,
+          'Approach: build PetCare Hub as a public responsive website with a server-side booking API: provider directory, availability calendar, booking/reservation state machine, email/SMS reminders and a verification/admin queue. Prefer extending the existing Petros web stack and shared design tokens over a new platform.',
+          'Reuse: existing Petros component library, task/notification primitives, static-web/API deployment pipeline, authentication for providers and the shared analytics pattern; no custom ML model is required for the MVP. Use a mainstream payment provider only for optional deposits in phase two.',
+          'Prototype scope (planning estimate): two-week feasibility spike to validate calendar sync, booking concurrency and provider verification flow; four weeks to build and harden search, profiles, booking and admin.',
+          'Main technical risks: double-booking across provider calendars, personal/health data privacy, payment/cancellation edge cases and provider onboarding friction. Mitigate with idempotent booking locks, a minimal data-retention policy, explicit cancellation rules and a CSV/calendar import first.',
+          'Evaluation: replay search → profile → slot → confirmation on mobile; simulate two users booking the same slot; verify accessibility and Web Vitals; check that every booking state is auditable and every provider has a verification record.',
+          'Effort estimate: 2 research/feasibility weeks + 4 engineering weeks, subject to the development plan and Finance envelope.'
+        ].join('\n');
+      case 'development_plan':
+        return [
+          'DEVELOPMENT PLAN — ' + title,
+          'Architecture: responsive web front end served by the existing static/API deployment; booking API with Postgres-style relational storage for providers, services, availability slots, bookings and verification records; background reminders; admin queue for provider verification.',
+          'Milestones: week 1 search + provider directory; week 2 verification + provider onboarding; week 3 availability and booking flow; week 4 reminders, admin dashboard and analytics; week 5 accessibility, security and load hardening; week 6 design-partner pilot readiness.',
+          'Test strategy: mobile end-to-end booking with two concurrent users on the same slot; provider verification and suspension checks; cancellation/refund path; WCAG checks; booking API contract tests; Playwright flow for search to confirmation; staging data seeded with fictional providers and pets.',
+          'Reused components: Petros design tokens, existing API proxy/deployment pipeline, shared analytics and notification helpers. New code is limited to the PetCare Hub directory, booking state machine and provider verification queue.',
+          'Effort: 5 engineering weeks after the two-week feasibility spike, inside the six-week launch window. Mitigation for the calendar risk: launch with booking requests + provider confirmation first if calendar sync slips.',
+          'Definition of done: every booking state has an audit trail, double-booking test passes, mobile Lighthouse performance above 90 and provider onboarding completes in under 10 minutes.'
+        ].join('\n');
+      case 'finance_plan':
+        return [
+          'COST & RESOURCE PLAN — ' + title,
+          'Known guardrails: ' + budgetLine + '.',
+          'Estimated discovery and build cost (planning estimate): $48,000 one-time — 5 engineering weeks and 1 design/brand cycle from existing headcount, $9,000 for provider verification/legal review, photography and launch marketing, and $4,000 contingency. No new hires are assumed.',
+          'Monthly run-rate impact (planning estimate): +$2,600/month for hosting, reminders, payment fees during the pilot and analytics; cloud credits absorb part of it. Runway impact is about 0.1 months, leaving runway above 23 months.',
+          'Envelope check: $48,000 is 32% of the $150,000 new-product envelope. Stage-gate the rest: release up to $55,000 for the pilot only after technical feasibility and 12 confirmed provider commitments.',
+          'Unit economics to watch: provider acquisition cost, booking fee or subscription willingness, cancellation/no-show cost and support minutes per booking. Recommend no paid acquisition until 40 completed bookings prove retention.',
+          'Recommendation: GO within the envelope, capped at $55,000 until the week-three gate and pilot success criteria are met; Finance reviews monthly run-rate at each close.'
+        ].join('\n');
+      case 'cs_plan':
+        return [
+          'CUSTOMER & PROVIDER READINESS — ' + title,
+          'Pilot cohort: 4 design-partner pet-care providers (one vet clinic, two groomers, one sitter) and up to 40 pet owners recruited from their client lists and neighbourhood communities.',
+          'Provider onboarding plan (3 days): day 1 verify business details and insurance or licence document; day 2 import services, prices and availability via CSV/calendar; day 3 review profile, cancellation policy and go live with a test booking.',
+          'Pet-owner support: FAQ and booking confirmation email with provider contact, a simple reschedule/cancel link, and a support inbox with first response under two business hours during the pilot; escalation path for safety or payment complaints.',
+          'Pilot success measures: 20 verified providers in the launch city, 40 completed bookings in four weeks, booking completion above 55%, CSAT at or above 4.6/5, no unresolved trust or safety complaints and at least 3 repeat bookings per provider.',
+          'Communication: weekly 20-minute provider office hours, a shared decision log, and a same-day note when a booking fails or a policy changes. Pet health data stays minimal: only what the provider needs for the appointment.',
+          'Key risks: provider no-shows and cancellations, low supply density in the first postcode, unclear pricing expectations and trust incidents. Mitigate with a named provider success owner, a manual backup queue in week one and a visible verification badge.'
+        ].join('\n');
+      default:
+        return 'WEBSITE ANALYSIS — ' + title + '\nBrief: ' + brief + '\nHandled by ' + ((startupStaff(role) || {}).name || role) + ' using the shared organisation context.';
+    }
+  }
+
   localStage(role, kind, idea = {}, prior = '') {
+    if (idea && (idea.domain === 'website' || idea.scenarioId === 'petcare-website')) return this._localWebsiteStage(role, kind, idea, prior);
     const title = cap(idea.title || 'the new product bet', 110);
     const brief = cap(idea.brief || idea.title || 'validate a new product with all six rooms', 300);
     const s = this.shared;
@@ -830,20 +926,51 @@ export class StartupOrg {
 
   /* ---------------- six-room product decision workflow ---------------- */
   async runProductDecision(input, opts = {}) {
-    const idea = typeof input === 'string' ? { title: cap(input, 120), brief: input } : { title: cap((input && input.title) || (input && input.brief) || 'New product decision', 120), brief: String((input && input.brief) || (input && input.title) || '') };
+    const idea = typeof input === 'string'
+      ? { title: cap(input, 120), brief: input, domain: opts.domain || null, scenarioId: opts.scenarioId || null }
+      : {
+        title: cap((input && input.title) || (input && input.brief) || 'New product decision', 120),
+        brief: String((input && input.brief) || (input && input.title) || ''),
+        domain: (input && input.domain) || opts.domain || null,
+        scenarioId: (input && input.scenarioId) || opts.scenarioId || null
+      };
     if (!idea.brief.trim()) return { ok: false, error: 'A product idea or brief is required' };
     if (this.workflow && this.workflow.status === 'running' && this._wfPromise) return this._wfPromise;
+    const stageDefs = opts.stages || withScenarioStages(STAGES, idea.domain);
+    const timeline = scenarioTimeline(stageDefs);
     const wf = {
-      id: 'WF-' + this._bump('workflow'), title: idea.title, brief: idea.brief, status: 'running', startedAtMs: Date.now(), startedIso: iso(), finishedIso: null,
-      parentTaskId: null, tasks: {}, completedSteps: [], pendingSteps: STAGES.map((s) => s.key).concat(['report']), dialogues: [], reportId: null, error: null, source: null
+      id: 'WF-' + this._bump('workflow'), title: idea.title, brief: idea.brief, domain: idea.domain || null,
+      scenarioId: idea.scenarioId || null, live: !!opts.live, status: 'running',
+      startedAtMs: Date.now(), startedIso: iso(), finishedIso: null,
+      parentTaskId: null, tasks: {}, completedSteps: [], pendingSteps: stageDefs.map((s) => s.key).concat(['report']),
+      dialogues: [], reportId: null, error: null, source: null,
+      stageDefs: stageDefs.map((s) => ({ key: s.key, title: s.title, role: s.role, kind: s.kind, acceptance: s.acceptance || [], activity: s.activity || null, dependsOn: s.dependsOn || [], briefDialogue: s.briefDialogue || null, peerDialogue: s.peerDialogue || null, reviewer: s.reviewer || null })),
+      stageLog: timeline.map((t) => ({ key: t.key, title: t.title, role: t.role, room: t.room, status: 'pending', source: null, taskId: null, detail: '', summary: '', startedIso: null, finishedIso: null })),
+      activeStage: null
     };
     this.workflow = wf;
-    this.logEvent('workflow.started', { workflowId: wf.id, title: wf.title });
+    this.logEvent('workflow.started', { workflowId: wf.id, title: wf.title, live: wf.live, stages: stageDefs.map((s) => s.key), scenarioId: wf.scenarioId });
     this.save(); this.emit();
-    const run = this._executeWorkflow(wf, { fast: !!opts.fast, resume: false }).finally(() => { this._wfPromise = null; });
+    const run = this._executeWorkflow(wf, { fast: !!opts.fast, resume: false, live: !!opts.live, pauseMs: opts.pauseMs, onStage: opts.onStage }).finally(() => { this._wfPromise = null; });
     this._wfPromise = run;
     return run;
   }
+
+  /* Run the built-in end-to-end website scenario (PetCare Hub) or a supplied
+     scenario object through the same real six-room workflow, with live stage
+     events and room-switch hooks for the in-room HQ surface. */
+  async runLiveScenario(input, opts = {}) {
+    const scenario = input && typeof input === 'object' && input.brief ? input : getScenario((input && input.id) || opts.scenarioId);
+    const request = Object.assign({
+      title: scenario.title, brief: scenario.brief, domain: scenario.domain || 'website', scenarioId: scenario.id
+    }, input && typeof input === 'object' ? input : {});
+    return this.runProductDecision(request, Object.assign({
+      live: true, fast: false, pauseMs: opts.pauseMs !== undefined ? opts.pauseMs : 950,
+      domain: scenario.domain || 'website', scenarioId: scenario.id, onStage: opts.onStage
+    }, opts));
+  }
+
+  scenariosList() { return LIVE_SCENARIOS.map((s) => ({ id: s.id, title: s.title, short: s.short, domain: s.domain, brief: s.brief })); }
 
   async resumeWorkflow(opts = {}) {
     if (!this.workflow) return { ok: false, error: 'No product decision workflow to resume' };
@@ -851,13 +978,14 @@ export class StartupOrg {
     if (this.workflow.status === 'completed') return { ok: true, resumed: false, workflow: clone(this.workflow), message: 'The last workflow already completed.' };
     this.workflow.status = 'running'; this.workflow.error = null;
     this.logEvent('workflow.resumed', { workflowId: this.workflow.id });
-    const run = this._executeWorkflow(this.workflow, { fast: !!opts.fast, resume: true }).finally(() => { this._wfPromise = null; });
+    const run = this._executeWorkflow(this.workflow, { fast: !!opts.fast, resume: true, live: !!this.workflow.live, pauseMs: opts.pauseMs, onStage: opts.onStage }).finally(() => { this._wfPromise = null; });
     this._wfPromise = run; return run;
   }
 
   _markStep(wf, key) {
     if (!wf.completedSteps.includes(key)) wf.completedSteps.push(key);
-    wf.pendingSteps = STAGES.map((s) => s.key).concat(['report']).filter((k) => !wf.completedSteps.includes(k));
+    const defs = wf.stageDefs || STAGES;
+    wf.pendingSteps = defs.map((s) => s.key).concat(['report']).filter((k) => !wf.completedSteps.includes(k));
   }
 
   async _stageDialogue(wf, key, roleA, roleB, topic, opts = {}) {
@@ -869,62 +997,131 @@ export class StartupOrg {
     return conv;
   }
 
+  /* Visible live-stage log: every stage moves pending → active → done/failed
+     and optionally calls the UI's room-switch hook so the user sees the room
+     that owns the current stage. */
+  async _stageMark(wf, key, patch = {}, opts = {}) {
+    if (!Array.isArray(wf.stageLog)) wf.stageLog = [];
+    let entry = wf.stageLog.find((s) => s.key === key);
+    if (!entry) {
+      entry = { key, title: key, role: null, room: null, status: 'pending', source: null, taskId: null, detail: '', summary: '', startedIso: null, finishedIso: null };
+      wf.stageLog.push(entry);
+    }
+    Object.assign(entry, patch);
+    if (patch.status === 'active') { wf.activeStage = key; if (!entry.startedIso) entry.startedIso = iso(); }
+    else if (patch.status && wf.activeStage === key) wf.activeStage = null;
+    if (patch.status === 'done' || patch.status === 'failed') entry.finishedIso = iso();
+    this.logEvent('scenario.stage', {
+      workflowId: wf.id, stage: key, title: entry.title, role: entry.role, room: entry.room,
+      status: entry.status, taskId: entry.taskId || null, source: entry.source || null, error: patch.error || null
+    });
+    this.save(); this.emit();
+    if (opts && typeof opts.onStage === 'function') {
+      try {
+        opts.onStage({
+          workflowId: wf.id, key, title: entry.title, role: entry.role, room: entry.room,
+          status: entry.status, taskId: entry.taskId || null, source: entry.source || null, summary: entry.summary || ''
+        });
+      } catch (e) { /* the UI listener must never break the scenario */ }
+    }
+    return entry;
+  }
+
   async _executeWorkflow(wf, opts = {}) {
     const fast = !!opts.fast;
-    const pause = () => this._delay(fast ? 0 : this.stepDelayMs);
-    const idea = { title: wf.title, brief: wf.brief };
+    const pauseMs = opts.pauseMs !== undefined ? opts.pauseMs : this.stepDelayMs;
+    const pause = () => this._delay(fast ? 0 : pauseMs);
+    const stageDefs = wf.stageDefs || STAGES;
+    const idea = { title: wf.title, brief: wf.brief, domain: wf.domain || null, scenarioId: wf.scenarioId || null };
+    const stageOpts = { onStage: opts.onStage };
+    const lead = async () => { if (!fast && (opts.live || wf.live)) await this._delay(Math.min(600, pauseMs)); };
+    const activeKey = () => wf.activeStage || null;
     try {
       const tasks = this.tasks;
-      /* 1 — CEO commissions the product decision and assigns it to the PM. */
+      /* 0–1 — CEO receives the idea brief and commissions the product decision to the PM. */
       let root = wf.parentTaskId ? tasks.getTask(wf.parentTaskId) : null;
+      let createdRoot = false;
       if (!root) {
+        await this._stageMark(wf, 'intake', { status: 'active', detail: 'CEO is reading the idea brief' }, stageOpts);
+        await lead();
         root = tasks.createTask({
           title: 'Product decision: ' + wf.title, objective: wf.brief, creator: 'ceo', activity: 'focus',
-          acceptance: ['market research, product spec, feasibility, development plan, finance plan and customer readiness are recorded', 'every subtask has deliverables, evidence and an independent accepted review', 'the CEO has received and closed the final decision pack'],
+          acceptance: ['market research, product spec, design, brand, feasibility, development plan, finance plan and customer readiness are recorded', 'every subtask has deliverables, evidence and an independent accepted review', 'the CEO has received and closed the final decision pack'],
           context: { world: true, workflowId: wf.id, key: 'root' }, time: this.time()
         });
         tasks.assign(root.id, 'project-manager', 'ceo', this.time());
-        wf.parentTaskId = root.id; wf.tasks.root = root.id;
+        wf.parentTaskId = root.id; wf.tasks.root = root.id; createdRoot = true;
         this.logEvent('task.assigned', { taskId: root.id, role: 'project-manager', by: 'ceo', title: root.title, workflowId: wf.id });
         this._emote('ceo', 'reporting', 'Commissioning product decision: ' + wf.title, 4200);
         this._emote('project-manager', 'collaborating', 'Receiving CEO brief: ' + wf.title, 4200);
-        this._markStep(wf, 'brief'); this.save(); this.emit(); await pause();
+        this._markStep(wf, 'brief');
       }
-      /* 2 — PM breaks the brief down into the six-room plan, transferring each
+      if (!wf.completedSteps.includes('intake')) {
+        await this._stageMark(wf, 'intake', {
+          status: 'done', taskId: root.id, role: 'ceo', room: 'ceo', source: 'ceo-brief',
+          summary: 'CEO brief received; root task ' + root.id + ' assigned to Daniel Cho (Product Manager)'
+        }, stageOpts);
+        this._markStep(wf, 'intake');
+      }
+      if (createdRoot) { this.save(); this.emit(); await pause(); }
+
+      /* 2 — PM breaks the brief down into the room plan, transferring each
          subtask to its owning department (real TaskSystem transfers). */
+      await this._stageMark(wf, 'plan', { status: 'active', role: 'project-manager', room: 'product', detail: 'PM is splitting the brief into room tasks' }, stageOpts);
+      await lead();
       let children = (tasks.getTask(wf.parentTaskId).children || []).map((id) => tasks.getTask(id)).filter(Boolean);
       if (!children.length) {
-        const created = tasks.breakdown(wf.parentTaskId, STAGES.map((st) => ({
+        const created = tasks.breakdown(wf.parentTaskId, stageDefs.map((st) => ({
           title: st.title, objective: `For “${wf.title}”: ${st.acceptance.join('; ')}`, acceptance: st.acceptance,
-          assignee: 'project-manager', activity: st.role === 'ai-researcher' ? 'research' : st.role === 'software-engineer' ? 'coding' : 'focus'
+          assignee: 'project-manager', activity: st.activity || (st.role === 'ai-researcher' ? 'research' : st.role === 'software-engineer' ? 'coding' : 'focus')
         })), 'project-manager', this.time());
         created.forEach((id, i) => {
-          const st = STAGES[i]; const task = tasks.getTask(id);
+          const st = stageDefs[i]; const task = tasks.getTask(id);
           if (!task) return;
           task.context = { world: true, workflowId: wf.id, key: st.key };
+          wf.tasks[st.key] = id;
           if (task.assignee !== st.role) this.transferTask(id, st.role, 'project-manager', `${st.title} belongs to ${(STARTUP_WORLD_ROOMS.find((r) => r.id === startupRoomOf(st.role)) || {}).name || st.role}`);
         });
         children = created.map((id) => tasks.getTask(id)).filter(Boolean);
-        for (const st of STAGES) {
+        for (const st of stageDefs) {
           const task = children.find((c) => c.context && c.context.key === st.key);
-          if (task && st.dependsOn) task.dependencies = st.dependsOn.map((k) => wf.tasks[k]).filter(Boolean);
+          if (task && st.dependsOn && st.dependsOn.length) task.dependencies = st.dependsOn.map((k) => wf.tasks[k]).filter(Boolean);
         }
-        this.logEvent('workflow.planned', { workflowId: wf.id, tasks: children.map((c) => c.id), plan: STAGES.map((s) => ({ key: s.key, role: s.role, task: (children.find((c) => c.context.key === s.key) || {}).id || null })) });
+        this.logEvent('workflow.planned', { workflowId: wf.id, tasks: children.map((c) => c.id), plan: stageDefs.map((s) => ({ key: s.key, role: s.role, task: (children.find((c) => c.context.key === s.key) || {}).id || null })) });
         this._emote('project-manager', 'reporting', 'Planning the product decision across six rooms', 4200);
       }
-      for (const st of STAGES) {
+      for (const st of stageDefs) {
         const task = children.find((c) => c.context && c.context.key === st.key);
         if (!task) throw new Error('Missing workflow subtask ' + st.key);
         wf.tasks[st.key] = task.id;
       }
-      this._markStep(wf, 'plan'); this.save(); this.emit(); await pause();
+      if (!wf.completedSteps.includes('plan')) {
+        await this._stageMark(wf, 'plan', {
+          status: 'done', role: 'project-manager', room: 'product', source: 'pm-plan',
+          summary: stageDefs.length + ' room tasks created and transferred; owners: ' + [...new Set(stageDefs.map((s) => s.role))].join(', ')
+        }, stageOpts);
+        this._markStep(wf, 'plan');
+      }
+      this.save(); this.emit(); await pause();
 
-      /* 3 — Each room contributes through dialogues and a real evidenced task. */
+      /* 3 — Each room contributes through real dialogues and an evidenced task. */
       const outputs = {};
-      for (const st of STAGES) {
+      for (const st of stageDefs) {
         const taskId = wf.tasks[st.key];
         let task = tasks.getTask(taskId);
-        if (task.status === 'completed') { outputs[st.key] = this._deliverableText(task); this._markStep(wf, st.key); continue; }
+        const room = (wf.stageLog.find((s) => s.key === st.key) || {}).room || startupRoomOf(st.role) || null;
+        if (task.status === 'completed') {
+          outputs[st.key] = this._deliverableText(task);
+          this._markStep(wf, st.key);
+          const d = task.deliverables && task.deliverables.length ? task.deliverables[task.deliverables.length - 1] : null;
+          const src = d && d.data ? d.data.source : null;
+          await this._stageMark(wf, st.key, { status: 'done', taskId, role: st.role, room: room || 'all', source: src || null, summary: cap(String(outputs[st.key] || '').replace(/\s+/g, ' '), 280) }, stageOpts);
+          continue;
+        }
+        await this._stageMark(wf, st.key, {
+          status: 'active', taskId, role: st.role, room: room || 'all', detail: 'Working with ' + ((startupStaff(st.role) || {}).name || st.role)
+        }, stageOpts);
+        await lead();
         // pre-task dialogues (only once)
         if (st.briefDialogue) {
           await this._stageDialogue(wf, st.key + ':brief', st.briefDialogue[0], st.briefDialogue[1], `Brief for ${st.title.toLowerCase()} — ${wf.title}`, { taskId, fast });
@@ -937,14 +1134,22 @@ export class StartupOrg {
         const res = await this._executeOrgTask({ taskId, role: st.role, kind: st.kind, idea, reviewer: st.reviewer, prior, workflowContext, fast, delay: 0 });
         outputs[st.key] = res.text;
         wf.source = res.source;
-        this._markStep(wf, st.key); this.save(); this.emit(); await pause();
+        this._markStep(wf, st.key);
+        await this._stageMark(wf, st.key, {
+          status: 'done', taskId, role: st.role, room: room || 'all', source: res.source, model: res.model || null,
+          summary: cap(String(res.text || '').replace(/\s+/g, ' '), 280),
+          detail: (wf.dialogues || []).length + ' cross-room dialogues recorded'
+        }, stageOpts);
+        await pause();
       }
 
       /* 4 — PM hands the evidence pack to the CEO; CEO writes and closes the decision. */
       const stepKey = 'report';
       root = tasks.getTask(wf.parentTaskId);
       if (!wf.completedSteps.includes(stepKey)) {
-        const pack = STAGES.map((st) => ({ key: st.key, taskId: wf.tasks[st.key], role: st.role, title: st.title, summary: cap(String(outputs[st.key] || '').replace(/\s+/g, ' '), 420) }));
+        await this._stageMark(wf, 'report', { status: 'active', role: 'ceo', room: 'ceo', taskId: root.id, detail: 'CEO is reviewing the six-room evidence pack' }, stageOpts);
+        await lead();
+        const pack = stageDefs.map((st) => ({ key: st.key, taskId: wf.tasks[st.key], role: st.role, title: st.title, summary: cap(String(outputs[st.key] || '').replace(/\s+/g, ' '), 420) }));
         const reportText = await this._generateProductDecisionReport(wf, pack);
         const source = reportText.source; const text = reportText.text;
         this._emote('project-manager', 'reporting', 'Submitting the decision pack to the CEO', 4200);
@@ -969,6 +1174,17 @@ export class StartupOrg {
         this.publishKnowledge({ author: 'project-manager', title: 'Product decision pack: ' + wf.title, summary: cap(text.replace(/\s+/g, ' '), 460), sources: pack.map((p) => ({ taskId: p.taskId, title: p.title })), tags: ['product-decision', wf.id, 'startup-world'] });
         this._markStep(wf, stepKey);
         this.logEvent('report.created', { reportId: report.id, kind: 'product-decision', workflowId: wf.id, source });
+        await this._stageMark(wf, 'report', {
+          status: 'done', role: 'ceo', room: 'ceo', taskId: root.id, source, model: reportText.model || null,
+          reportId: report.id, summary: cap(String(text || '').replace(/\s+/g, ' '), 280)
+        }, stageOpts);
+      } else {
+        const report = wf.reportId ? this.reports.find((r) => r.id === wf.reportId) : null;
+        await this._stageMark(wf, 'report', {
+          status: 'done', role: 'ceo', room: 'ceo', taskId: root ? root.id : null,
+          source: report ? report.source : null, reportId: report ? report.id : null,
+          summary: report ? cap(String(report.text || '').replace(/\s+/g, ' '), 280) : ''
+        }, stageOpts);
       }
       wf.status = 'completed'; wf.finishedIso = iso(); wf.finishedAtMs = Date.now(); wf.error = null;
       wf.pendingSteps = [];
@@ -977,6 +1193,8 @@ export class StartupOrg {
       const result = this._workflowResult(wf, true);
       return result;
     } catch (e) {
+      const key = activeKey();
+      if (key) { try { await this._stageMark(wf, key, { status: 'failed', error: cap(e && e.message ? e.message : e, 300) }, stageOpts); } catch (e2) { /* noop */ } }
       wf.status = 'failed'; wf.error = cap(e && e.message ? e.message : e, 300); wf.finishedIso = iso(); wf.finishedAtMs = Date.now();
       this.logEvent('workflow.failed', { workflowId: wf.id, error: wf.error });
       this.save(); this.emit();
@@ -986,7 +1204,7 @@ export class StartupOrg {
 
   async _generateProductDecisionReport(wf, pack) {
     const stats = this._companyStats();
-    const local = this._localProductDecisionReport(wf, pack, stats);
+    const local = wf.domain === 'website' ? this._localWebsiteDecisionReport(wf, pack, stats) : this._localProductDecisionReport(wf, pack, stats);
     const system = this.systemPromptFor('ceo', 'report');
     const prompt = [
       'Shared company context (CEO):', this.contextTextFor('ceo'),
@@ -1016,6 +1234,26 @@ export class StartupOrg {
     L.push('Top risks: ' + (this.shared.market.risks || []).join('; ') + '; onboarding load on Customer Success; scope drift beyond one workflow. Mitigation: one named owner per workstream, weekly evidence review, no new hires in discovery.');
     L.push('Evidence: ' + stats.tasks.completed + ' completed shared tasks and ' + pack.length + ' reviewed stage deliverables; every completed task carries evidence and a reviewer who is not its assignee. Provider: ' + this.aiStatus().label + '.');
     L.push('Next gate: week 3 — CEO review of feasibility, confirmed design partners, spend-to-date and updated runway; only then release the remaining envelope.');
+    return L.join('\n');
+  }
+
+  _localWebsiteDecisionReport(wf, pack, stats) {
+    const g = (k) => pack.find((p) => p.key === k) || {};
+    const b = this.shared.budget || {};
+    const L = [];
+    L.push('PRODUCT DECISION REPORT — ' + wf.title);
+    L.push('Decision: APPROVE A SIX-WEEK WEBSITE DISCOVERY & BUILD for PetCare Hub, within the existing $' + Number(b.newProductEnvelope || 150000).toLocaleString('en-US') + ' new-product envelope and capped at $55,000 until the week-three gate.');
+    L.push('Why: ' + cap(String(g('research').summary || 'market research completed'), 200) + ' ' + cap(String(g('feasibility').summary || 'technical feasibility completed'), 190));
+    L.push('Website scope: ' + cap(String(g('spec').summary || 'product spec recorded'), 230));
+    L.push('UX & brand: ' + cap(String(g('design').summary || 'UX design review recorded'), 170) + ' ' + cap(String(g('brand').summary || 'brand and asset plan recorded'), 150));
+    L.push('Build & plan: ' + cap(String(g('development').summary || 'development plan recorded'), 200));
+    L.push('Money & guardrails: ' + cap(String(g('finance').summary || 'finance plan recorded'), 200) + ' Monthly burn $' + Number(b.monthlyBurn || 86400).toLocaleString('en-US') + ', runway ' + (b.runwayMonths || 24) + ' months.');
+    L.push('Customers & providers: ' + cap(String(g('cs').summary || 'customer readiness plan recorded'), 200));
+    L.push('Owners: Daniel Cho (product spec and coordination), Camila Torres (market research), Elias Brandt (website UX), Yuki Tanabe (brand and web assets), Dr. Noor Haddad (feasibility), Mateo Rivas (development), Omid Karimi (finance), Leila Nouri (provider and pet-owner readiness), Arman Rahimi (CEO decision).');
+    L.push('Six-week plan: weeks 1–2 provider verification, search and booking spike with 6 provider interviews; weeks 3–4 provider directory, booking flow and admin queue; weeks 5–6 reminders, accessibility, performance and 4 design-partner providers live.');
+    L.push('Top risks: ' + (this.shared.market.risks || []).slice(0, 3).join('; ') + '; provider supply density; double-booking; pet health data privacy. Mitigation: manual verification queue, idempotent booking locks, minimal data retention, weekly trust review.');
+    L.push('Evidence: ' + stats.tasks.completed + ' completed shared tasks and ' + pack.length + ' reviewed stage deliverables; every completed task carries evidence and a reviewer who is not its assignee. Provider: ' + this.aiStatus().label + '.');
+    L.push('Next gate: week 3 — CEO review of 12 confirmed provider commitments, booking prototype results, spend-to-date under $55k and updated runway; only then release the remaining build budget.');
     return L.join('\n');
   }
 
@@ -1202,7 +1440,7 @@ export class StartupOrg {
       workflow: this.workflow ? clone(this.workflow) : null, workflowRunning: !!(this.workflow && this.workflow.status === 'running'),
       reports: this.reports.slice(-5).map((r) => ({ id: r.id, kind: r.kind, title: r.title, iso: r.iso, source: r.source, model: r.model || null })).reverse(),
       latestReport: this.reports.length ? clone(this.reports[this.reports.length - 1]) : null,
-      conversations: this.conversations.slice(-8).map((c) => ({ id: c.id, topic: c.topic, roles: c.roles, names: c.names, at: c.at, iso: c.iso, source: c.source, inRoom: c.inRoom, eventId: c.eventId, eventStatus: c.eventStatus, lines: c.lines })).reverse(),
+      conversations: this.conversations.slice(-12).map((c) => ({ id: c.id, topic: c.topic, roles: c.roles, names: c.names, at: c.at, iso: c.iso, source: c.source, inRoom: c.inRoom, eventId: c.eventId, eventStatus: c.eventStatus, lines: c.lines })).reverse(),
       events: this.events.slice(-24).reverse(),
       ai: this.aiStatus(), voice: this.voiceCaps(), speaking: this._speaking ? { role: this._speaking.role, until: this._speaking.until } : null,
       liveStaff: this.liveStaff(), counters: clone(this.counters)

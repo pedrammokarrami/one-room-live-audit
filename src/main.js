@@ -1274,6 +1274,8 @@ window.ONE_ROOM = {
       ask: (role, text) => org.chat(role, text),
       assign: (role, title, brief, opts) => org.assignTask(role, (title && typeof title === 'object') ? title : { title, brief: brief === undefined ? title : brief }, opts || {}),
       runProductDecision: (idea, opts) => org.runProductDecision(idea, opts || {}),
+      runLiveScenario: (opts) => org.runLiveScenario(null, opts || {}),
+      scenarios: () => org.scenariosList(),
       resumeWorkflow: (opts) => org.resumeWorkflow(opts || {}),
       transferTask: (taskId, to, by, note) => org.transferTask(taskId, to, by || 'project-manager', note || ''),
       dialogue: (from, to, topic, opts) => org.dialogue(from, to, topic, opts || {}),

@@ -83,7 +83,9 @@ In Startup World the HUD exposes the existing room navigation and a floating **S
 - **Work:** the six-room product decision flow (live progress/stages/dialogues/report), a “Run six-room decision flow” form, a task assignment form (specialist, title, brief, execute now), the shared task board and live organisation events.
 - **Chat:** choose any specialist, see private memory count and role-scoped shared sections, talk through the real chat form, optional speech output via SpeechSynthesis with the NPC's own voice profile.
 
-`window.ONE_ROOM.startup` exposes `snapshot()`, `rooms()`, `staff()`, `chat(role,text)`, `assign(role,title,brief,opts)`, `runProductDecision(idea,opts)`, `resumeWorkflow()`, `transferTask(...)`, `dialogue(a,b,topic,opts)`, `companyReport()`, `contextFor(role)`, `allowedSections(role)`, `memoryOf(role)`, `chatHistory(role)`, `conversationsFor(role)`, `aiStatus()`, `connectAi(key)`, `initAI()`, `speak/cancelSpeech/voice()`, `live()`, `reset()`, `openHQ/closeHQ/setTab/selectRole/ui()`.
+`window.ONE_ROOM.startup` exposes `snapshot()`, `rooms()`, `staff()`, `chat(role,text)`, `assign(role,title,brief,opts)`, `runProductDecision(idea,opts)`, `runLiveScenario(opts)`, `scenarios()`, `resumeWorkflow()`, `transferTask(...)`, `dialogue(a,b,topic,opts)`, `companyReport()`, `contextFor(role)`, `allowedSections(role)`, `memoryOf(role)`, `chatHistory(role)`, `conversationsFor(role)`, `aiStatus()`, `connectAi(key)`, `initAI()`, `speak/cancelSpeech/voice()`, `live()`, `reset()`, `openHQ/closeHQ/setTab/selectRole/ui()`.
+
+A built-in **live startup scenario** (PetCare Hub pet-care website) runs the full process from idea intake to the CEO launch decision through 11 visible stages and all six rooms; see `docs/LIVE_SCENARIO.md`.
 
 ## 7. Verified results (live preview, 24 Dec 2026)
 
