@@ -90,8 +90,8 @@ Measured in the preview page with `R.restage()` then `R.simulate(0.5)` steps:
   scales relative to each task library (fast-paced executor 0.81×,
   detail-oriented perfectionist 1.16×, leader 0.94×, quiet specialist 1.12×),
   the team leader left the desk (consult/visit states), while the quiet
-  specialist stayed in focus work; the elapsed shift required a deeper
-  simulation to see all 10 employees' task labels.
+  specialist stayed in focus work; all ten employees completed their own
+  profession tasks (`tasksDone` 4–22; every employee has ≥1 completed task).
 - Typing overlay: 6–8 employees were `typing` while seated at `atStation`
   on `SitType` (not answering), each with the real `Bip01_*_Hand` and
   `Bip01_*_Forearm` bones; a staged runtime `update(0.016)` confirmed the

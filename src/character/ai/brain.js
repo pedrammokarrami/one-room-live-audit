@@ -333,7 +333,13 @@ export class NpcBrain {
         s *= 0.7 + (p.precision ?? 0.6) * 0.35 + (1 - n.focus) * 0.3;
         break;
       case 'consult':
-        s *= 0.35 + (p.sociability ?? 0.5) * 0.85 + n.social * 0.85;
+        s *= 0.5 + (p.sociability ?? 0.5) * 0.85 + n.social * 1.0;
+        // A colleague is free: someone who has not consulted in a while will
+        // take the opening, so questions between teams actually happen.
+        if (ctx.host) {
+          const since = (ctx.time ?? 0) - (this.lastConsultAt ?? -1e9);
+          s *= 1 + Math.min(2.4, (since + 60) / 60);
+        }
         break;
       case 'break':
         s *= 0.3 + (1 - n.energy) * 1.15 + (p.pace ?? 0.6) * 0.2;
