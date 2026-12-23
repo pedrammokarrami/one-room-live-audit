@@ -346,7 +346,9 @@ test('an employee executing a real task reflects its activity in the room and in
   expect(r.vis.some(v => v.anim === 'SitType' || v.anim === 'SitIdle' || v.anim === 'Present')).toBe(true);
   expect(r.after, 'the activity must clear when the task finishes').toBeNull();
   expect(r.employeeState).toBe('atStation');
-  expect(['SitType', 'SitIdle']).toContain(r.employeeAnim);
+  // The seated clip follows the real step activity (coding SitType, review
+  // Present, research SitIdle); it is never an unrelated animation.
+  expect(['SitType', 'SitIdle', 'Present']).toContain(r.employeeAnim);
 });
 
 test('workforce report carries the shared tasks, activity history and knowledge', async ({ page }) => {
