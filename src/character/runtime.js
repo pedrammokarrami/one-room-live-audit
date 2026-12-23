@@ -662,7 +662,9 @@ export class CharacterRuntime {
     const id = this.nextId++;
     char.id = id; char.isPlayer = isPlayer; char.identity = identity;
     char.radius = radius; char.height = height;
-    char.scale = height / ((this.characters && this.characters.baseHeight) || 1.873);
+    // The MetaHuman GLB cast scales each person from their own model height;
+    // read the real group scale so seat lift / foot planting stay exact.
+    char.scale = (char.group && char.group.scale && char.group.scale.y) || (height / ((this.characters && this.characters.baseHeight) || 1.873));
     char.x = sx; char.z = sz;
     char.yaw = (spec.ry || 0) + Math.PI;
     char.wantYaw = char.yaw;
@@ -956,6 +958,9 @@ export class CharacterRuntime {
       if (!ch.anim) continue;
       if (ch.lodDiv > 1 && (this.stepIndex % ch.lodDiv) !== (ch.lodTick % ch.lodDiv)) continue;
       ch.anim.update(dt);
+      // MetaHuman-style face rig: per-person resting expression derived from
+      // the profile, blinking, eye movement and mouth motion while speaking.
+      if (ch.face) ch.face.update(dt, ch);
       // Gaze: the clips carry head motion of their own; a small procedural
       // head offset on top makes an employee glance between the screen, the
       // room and the colleague they are helping without a face rig.
@@ -1499,7 +1504,14 @@ export class CharacterRuntime {
           host: ch.intent.hostProfileId || null, phase: ch.intent.phase
         } : null,
         consulting: ch.consultingWith || null,
-        responding: !!ch.responding
+        responding: !!ch.responding,
+        castModel: ch.rbModel || null,
+        castFormat: ch.pbr ? 'metahuman-glb' : 'rocketbox-fbx',
+        face: ch.face ? ch.face.summary() : null,
+        behaviour: ch.profile && ch.profile.behaviour ? {
+          workAnim: ch.profile.behaviour.workAnim, idleAnim: ch.profile.behaviour.idleAnim,
+          gesture: ch.profile.behaviour.gesture, walkSpeed: ch.profile.behaviour.walkSpeed
+        } : null
       });
     }
     return {

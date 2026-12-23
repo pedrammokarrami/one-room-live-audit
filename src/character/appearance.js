@@ -205,8 +205,11 @@ function hipParts(ids, accent, suit) {
 
 
 /* Attach the persona's accessories to the cloned skeleton. Returns the meshes
-   so the runtime can hide hand props while a person is typing at a desk. */
-export function createAccessories(model, persona) {
+   so the runtime can hide hand props while a person is typing at a desk.
+   `opts.propsOnly` keeps only carried props for the textured MetaHuman-style
+   cast: the GLB already carries its own eyes, face, hair and clothing, so the
+   procedural eyes/collar/tie geometry of the untextured FBX cast is skipped. */
+export function createAccessories(model, persona, opts = {}) {
   if (!model || !persona) return { meshes: [], byBone: {} };
   const ids = Array.isArray(persona.accessories) ? persona.accessories : [];
   if (!ids.length) return { meshes: [], byBone: {} };
@@ -245,34 +248,36 @@ export function createAccessories(model, persona) {
     byBone[bone.name] = mesh;
     meshes.push(mesh);
   };
-  // Eyeballs on the rig's own eye bones: a shallow white eye, an iris and a
-  // pupil, sitting just proud of the sculpted lids (the eye bones point
-  // forward along their local +X).
-  const eyeParts = () => {
-    const white = sphere(0.0095, '#f1ece3', 0, 0, 0);
-    white.scale(0.35, 1, 1);
-    const iris = sphere(0.0048, '#4a3527', 0.0040, 0, 0);
-    iris.scale(0.4, 1, 1);
-    const pupil = sphere(0.0024, '#140f0b', 0.0052, 0, 0);
-    const glint = sphere(0.0012, '#ffffff', 0.0054, 0.0020, 0.0022);
-    return [white, iris, pupil, glint];
-  };
-  for (const [name, bone] of [['Bip01_LEye', eyeL], ['Bip01_REye', eyeR]]) {
-    if (!bone) continue;
-    const mesh = merged(eyeParts(), MATERIAL);
-    if (!mesh) continue;
-    mesh.position.set(0.85, 0.18, 0);   // centimetres: just proud of the lid, a touch low
-    mesh.name = 'Accessory';
-    bone.add(mesh);
-    byBone[name] = mesh;
-    meshes.push(mesh);
+  if (!opts.propsOnly) {
+    // Eyeballs on the rig's own eye bones: a shallow white eye, an iris and a
+    // pupil, sitting just proud of the sculpted lids (the eye bones point
+    // forward along their local +X).
+    const eyeParts = () => {
+      const white = sphere(0.0095, '#f1ece3', 0, 0, 0);
+      white.scale(0.35, 1, 1);
+      const iris = sphere(0.0048, '#4a3527', 0.0040, 0, 0);
+      iris.scale(0.4, 1, 1);
+      const pupil = sphere(0.0024, '#140f0b', 0.0052, 0, 0);
+      const glint = sphere(0.0012, '#ffffff', 0.0054, 0.0020, 0.0022);
+      return [white, iris, pupil, glint];
+    };
+    for (const [name, bone] of [['Bip01_LEye', eyeL], ['Bip01_REye', eyeR]]) {
+      if (!bone) continue;
+      const mesh = merged(eyeParts(), MATERIAL);
+      if (!mesh) continue;
+      mesh.position.set(0.85, 0.18, 0);   // centimetres: just proud of the lid, a touch low
+      mesh.name = 'Accessory';
+      bone.add(mesh);
+      byBone[name] = mesh;
+      meshes.push(mesh);
+    }
+    // The face and head props share the head anchor.
+    if (head) attach(['Bip01_Head'], headParts(ids, accent, skin, hair, eyes));
+    attach(ANCHOR.chest, chestParts(ids, accent, shirt, suit));
+    attach(ANCHOR.hip, hipParts(ids, accent, suit));
   }
-  // The face and head props share the head anchor.
-  if (head) attach(['Bip01_Head'], headParts(ids, accent, skin, hair, eyes));
   attach(ANCHOR.leftHand, leftHandParts(ids, accent));
-  attach(ANCHOR.chest, chestParts(ids, accent, shirt, suit));
-  attach(ANCHOR.hip, hipParts(ids, accent, suit));
-  if (ids.includes('wristband')) {
+  if (!opts.propsOnly && ids.includes('wristband')) {
     const fw = bones.Bip01_R_Forearm, hand = bones.Bip01_R_Hand;
     const parts = [
       box(0.05, 0.022, 0.038, '#1c2026', 0, 0, 0),

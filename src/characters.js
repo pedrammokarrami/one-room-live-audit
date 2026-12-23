@@ -62,10 +62,12 @@ function mixHex(hex, factor) {
 const easeInOut = (u) => u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
 
 export class CharacterSystem {
-  constructor(scene, renderer) {
+  constructor(scene, renderer, opts = {}) {
     this.scene = scene; this.renderer = renderer;
+    this.profile = opts.profile || null;
     this.available = false;
     this.rb = null;
+    this.castInfo = null;
     this.avatarProto = null;
     this.baseMats = new Map();
     this.clips = {};
@@ -76,13 +78,26 @@ export class CharacterSystem {
   }
 
   async load(onProgress) {
-    // Microsoft Rocketbox cast (characters + animations) first; the
-    // procedural rig below stays as the fallback when it cannot be loaded.
+    // Mission 07 follow-up: the MetaHuman-style PBR GLB cast first (KTX2
+    // mobile tier; full WebP PBR where present), then the FBX loader path if
+    // its meshes exist, then the procedural rig.
+    const tiers = ['mobile', 'web'];
+    for (const tier of tiers) {
+      try {
+        const rb = new RocketboxCast(this.scene, { format: 'glb', tier, renderer: this.renderer });
+        const info = await rb.load(onProgress);
+        this.rb = rb; this.clips = rb.clips; this.baseHeight = rb.baseHeight;
+        this.castInfo = info; this.animationMode = rb.animationMode; this.available = true;
+        return info;
+      } catch (err) {
+        console.warn('[ONE ROOM] MetaHuman GLB cast (' + tier + ') unavailable, trying next cast:', err);
+      }
+    }
     try {
-      const rb = new RocketboxCast(this.scene);
+      const rb = new RocketboxCast(this.scene, { format: 'fbx' });
       const info = await rb.load(onProgress);
       this.rb = rb; this.clips = rb.clips; this.baseHeight = rb.baseHeight;
-      this.animationMode = rb.animationMode; this.available = true;
+      this.castInfo = info; this.animationMode = rb.animationMode; this.available = true;
       return info;
     } catch (err) {
       this.rb = null;

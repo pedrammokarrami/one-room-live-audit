@@ -1,40 +1,44 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { applyProportions, createAccessories } from './appearance.js';
+import { FaceRig } from './face-rig.js';
 
 /* =========================================================
    MICROSOFT ROCKETBOX CAST (MIT licence, microsoft/Microsoft-Rocketbox)
 
-   Every NPC and the player are drawn with one of ten Rocketbox "Business"
-   avatars (Bip01 Biped rig, 81 bones, FBX in centimetres) and animated with
-   the Rocketbox animation FBX files. Characters and animations share the same
-   Bip01 bone names, so a clip binds straight to a character's own hierarchy
-   by name — no retargeting step.
+   Every NPC and the player is drawn with one of ten Rocketbox "Business"
+   avatars and animated with the Rocketbox animation FBX files.
 
-   The root bone Bip01 is NOT part of the skin's skeleton list (it is the
-   parent of Bip01_Pelvis), so the clips are played through an AnimationMixer
-   rooted at the character model (not at the SkinnedMesh): that is what lets
-   the clips' Bip01 tracks through. Bip01.position carries the vertical body
-   motion — the sit-down drop from the standing pelvis to the seated one and
-   back up — so it is kept (X/Z zeroed). The seated clips' Bip01.quaternion
-   is the authored ~18° recline (kept, so their legs, hands and feet stay in
-   the frame they were posed in); every other clip's root rotation is
-   dropped so the capsule, NavMesh and seat anchor stay authoritative for
-   facing. The characters keep their real Rocketbox heights (centimetres ×
-   0.01) so the animation clips, which were authored on the same Biped
-   proportions, fit them; the runtime's `scale` only applies the requested
-   height on top.
+   Default format: MetaHuman-style PBR GLB conversion (codepawl/
+   rocketbox-avatars-glb, MIT) of the same ten official avatars. Each GLB keeps
+   the Bip01 skeleton and the 175 face blendshapes (visemes + ARKit + FACS) and
+   carries its own PBR colour/normal maps, hair, eyes and clothing. The KTX2
+   `mobile` tier is used for the ten-person room cast (512 px compressed
+   textures, ~25 % triangles, full 175 blendshapes) to stay inside the phone
+   texture budget; the full WebP `objects` tier is a fallback where a WebP file
+   is present (the hero female-02 slice). Characters and animations share the
+   same Bip01 bone names, so one clip set drives every person with no
+   retargeting step.
 
-   Seated clips: Rocketbox authors them for a standard chair at ~0.5 m with
-   the soles on the floor. `SitIdle` (a chair, hands on the lap) is for the
-   armchairs and meeting seats; `SitIdleTable` / `SitType` (seated at a table,
-   hands at a 0.77 m desk) are for the seated desk workers. Textures are not
-   imported (the TGAs are 12 MB each): the three material slots (body / head /
-   hair) are recoloured per identity.
+   Fallback format `'fbx'`: the original untextured Rocketbox FBX loader path
+   with runtime recolouring (kept for setups that restore those meshes).
+
+   GLB rig contract (verified in docs/METAHUMAN_NPC.md):
+   - gltf.scene -> Bip01 (Object3D armature, scale 0.01, rest y ~0.923)
+     -> Bip01_Pelvis -> ... (80 bones; Bip01 is not in skeleton.bones).
+   - Clips are adapted to the GLB: Bip01.position y is cm -> m and X/Z are
+     zeroed; Bip01.quaternion is kept for every clip (the armature's root
+     orientation differs from the FBX cast); child bone positions stay in cm
+     and scale tracks are dropped.
    ========================================================= */
 
 const ROOT = 'assets/rocketbox/';
+const GLB_ROOT = 'assets/metahuman/';
+const BASIS_PATH = 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/libs/basis/';
 const NATIVE = 0.01;             // FBX centimetres -> metres
 const CHARS = [
   'Business_Male_01', 'Business_Male_02', 'Business_Male_03', 'Business_Male_04', 'Business_Male_05', 'Business_Male_06',
@@ -70,23 +74,125 @@ const SLOT = (name) => /body|cloth/i.test(name) ? 'body' : (/head|skin/i.test(na
 // sway and the Turn clip's 90° yaw are dropped).
 const SEATED_CLIPS = ['Sit', 'StandUp', 'SitIdle', 'SitIdleTable', 'SitType'];
 
+function glbFile(name) { return name.toLowerCase().replace(/_/g, '-') + '.glb'; }
+
 export class RocketboxCast {
-  constructor(scene) {
+  constructor(scene, opts = {}) {
     this.scene = scene;
+    this.format = opts.format || 'glb';
+    this.tier = opts.tier || 'mobile';
+    this.renderer = opts.renderer || null;
+    if (this.format === 'glb' && this.tier === 'mobile' && !this.renderer) this.tier = 'web';
+    this.maxAnisotropy = opts.maxAnisotropy || (this.renderer && this.renderer.capabilities && this.renderer.capabilities.getMaxAnisotropy ? this.renderer.capabilities.getMaxAnisotropy() : 4);
     this.protos = [];
     this.clips = {};
     this.paletteCache = new Map();
     this.baseHeight = 1.8;
-    this.animationMode = 'rocketbox-fbx';
+    this.animationMode = this.format === 'glb' ? 'metahuman-glb-pbr' : 'rocketbox-fbx';
     this.ready = false;
     this.walkSpeed = 1.2;
     this.runSpeed = 2.4;
-    // Bip01 (pelvis) height in the seated Rocketbox clips (m at model
-    // scale): read from the clips themselves in load(), per gender.
+    // Bip01 (pelvis) height in the seated clips (m at model scale): read from
+    // the clips themselves in load(), per gender.
     this.sitRoot = { M: 0.59, F: 0.61 };
+    this.stats = { format: this.format, tier: this.format === 'glb' ? this.tier : 'fbx', chars: 0, triangles: 0, morphs: 0 };
   }
 
   async load(onProgress) {
+    if (this.format === 'glb') return this._loadGLB(onProgress);
+    return this._loadFBX(onProgress);
+  }
+
+  /* ---------------- MetaHuman-style PBR GLB cast ---------------- */
+  async _loadGLB(onProgress) {
+    const gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    let ktx2 = null;
+    if (this.tier === 'mobile') {
+      ktx2 = new KTX2Loader().setTranscoderPath(BASIS_PATH).detectSupport(this.renderer);
+      gltfLoader.setKTX2Loader(ktx2);
+    }
+    const base = GLB_ROOT + (this.tier === 'mobile' ? 'mobile/' : '');
+    const total = CHARS.length + CLIPS.length * 2;
+    let done = 0;
+    const tick = (label) => { done++; if (onProgress) onProgress(Math.min(1, done / total), label); };
+    let heightSum = 0, trisSum = 0, morphMax = 0;
+    for (const name of CHARS) {
+      const file = glbFile(name);
+      const gltf = await gltfLoader.loadAsync(base + file);
+      const root = gltf.scene;
+      root.updateMatrixWorld(true);
+      let driver = null, tris = 0, morphs = 0;
+      root.traverse((o) => {
+        if (o.isSkinnedMesh) {
+          o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true;
+          if (o.skeleton && !driver) driver = o;
+          tris += (o.geometry.index ? o.geometry.index.count : (o.geometry.attributes.position ? o.geometry.attributes.position.count : 0)) / 3;
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const m of mats) if (m) this._tuneMaterial(m);
+          if (o.morphTargetDictionary) morphs = Math.max(morphs, Object.keys(o.morphTargetDictionary).length);
+        } else if (o.isMesh) {
+          o.castShadow = true; o.receiveShadow = true;
+        }
+      });
+      if (!driver || !driver.skeleton) throw new Error('MetaHuman GLB without a skeleton: ' + file);
+      const box = new THREE.Box3().setFromObject(root);
+      const h = isFinite(box.max.y) ? Math.max(1.4, box.max.y - Math.min(0, box.min.y)) : 1.78;
+      heightSum += h; trisSum += tris; morphMax = Math.max(morphMax, morphs);
+      this.protos.push({
+        name, model: root, driver, skeleton: driver.skeleton, gender: /Female/i.test(name) ? 'F' : 'M',
+        height: h, tris: Math.round(tris), morphs, file
+      });
+      tick('Loaded PBR ' + name);
+    }
+    const boneNames = new Set();
+    this.protos[0].model.traverse(o => { if (o.isBone || o.name === 'Bip01') boneNames.add(o.name); });
+    const loader = new FBXLoader();
+    const load = (url) => new Promise((res, rej) => loader.load(url, res, undefined, (e) => rej(new Error('FBX ' + url + ': ' + (e && e.message ? e.message : e)))));
+    await this._loadClips(load, boneNames, tick, true);
+    // The adapted Bip01.position values are already in metres.
+    for (const g of ['M', 'F']) {
+      const cl = this.clips['SitIdle' + g] || this.clips['SitIdleTable' + g] || this.clips['SitType' + g];
+      const t = cl && cl.tracks.find(tr => tr.name === 'Bip01.position');
+      if (t && t.values.length >= 3) {
+        const n = Math.floor(t.values.length / 6);
+        this.sitRoot[g] = Math.abs(t.values[n * 3 + 1]);
+      }
+    }
+    if (ktx2 && ktx2.dispose) { try { ktx2.dispose(); } catch (e) { /* noop */ } }
+    this.baseHeight = heightSum / this.protos.length;
+    this.stats = { format: 'glb', tier: this.tier, chars: this.protos.length, triangles: Math.round(trisSum), morphs: morphMax };
+    this.ready = true;
+    return {
+      height: +this.baseHeight.toFixed(3), clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length,
+      format: 'metahuman-glb', tier: this.tier, triangles: this.stats.triangles, morphTargets: morphMax, animationMode: this.animationMode
+    };
+  }
+
+  _tuneMaterial(m) {
+    m.envMapIntensity = 0.78;
+    // Restore alpha blending for the glasses (the conversion leaves them
+    // opaque though their map is the RGBA glasses_opacity_color texture).
+    if (/glasses/i.test(m.name || '')) {
+      m.transparent = true; m.depthWrite = false; m.alphaTest = 0.02; m.roughness = 0.32; m.envMapIntensity = 1.05;
+    } else if (/opacity/i.test(m.name || '')) {
+      m.transparent = false; m.alphaTest = 0.44; m.depthWrite = true;
+    } else if (/head/i.test(m.name || '')) {
+      m.roughness = 0.58; m.envMapIntensity = 0.72;
+    } else if (/body/i.test(m.name || '')) {
+      m.roughness = 0.78;
+    }
+    for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+      const tex = m[key];
+      if (tex && tex.isTexture) {
+        if (tex.anisotropy) tex.anisotropy = Math.min(this.maxAnisotropy, 8);
+        tex.needsUpdate = true;
+      }
+    }
+    m.needsUpdate = true;
+  }
+
+  /* ---------------- original untextured FBX cast (fallback) ---------------- */
+  async _loadFBX(onProgress) {
     const loader = new FBXLoader();
     const load = (url) => new Promise((res, rej) => loader.load(url, res, undefined, (e) => rej(new Error('FBX ' + url + ': ' + (e && e.message ? e.message : e)))));
     const total = CHARS.length + CLIPS.length * 2;
@@ -113,7 +219,9 @@ export class RocketboxCast {
       });
       if (!driver || !driver.skeleton) throw new Error('Rocketbox character without a skeleton: ' + name);
       driver.skeleton.pose();
-      this.protos.push({ name, model, driver, skeleton: driver.skeleton, gender: /Female/i.test(name) ? 'F' : 'M' });
+      const box = new THREE.Box3().setFromObject(model);
+      const h = isFinite(box.max.y) ? Math.max(1.4, box.max.y - Math.min(0, box.min.y)) : 1.8;
+      this.protos.push({ name, model, driver, skeleton: driver.skeleton, gender: /Female/i.test(name) ? 'F' : 'M', height: h, tris: 0, morphs: 0 });
       tick(name);
     }
     // Every bone of the character hierarchy, the root Bip01 included: the
@@ -121,6 +229,24 @@ export class RocketboxCast {
     // drop) and the mixer rooted at the model binds it by name.
     const boneNames = new Set();
     this.protos[0].model.traverse(o => { if (o.isBone) boneNames.add(o.name); });
+    await this._loadClips(load, boneNames, tick, false);
+    // The seated pelvis height (m) the chair/table idle clips are authored at:
+    // the runtime lifts the body onto a seat from this height.
+    for (const g of ['M', 'F']) {
+      const cl = this.clips['SitIdle' + g] || this.clips['SitIdleTable' + g] || this.clips['SitType' + g];
+      const t = cl && cl.tracks.find(tr => tr.name === 'Bip01.position');
+      if (t && t.values.length >= 3) {
+        const n = Math.floor(t.values.length / 6);
+        this.sitRoot[g] = Math.abs(t.values[n * 3 + 1]) * NATIVE;
+      }
+    }
+    this.stats = { format: 'fbx', tier: 'fbx', chars: this.protos.length, triangles: 0, morphs: 0 };
+    this.ready = true;
+    return { height: this.baseHeight, clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length, format: 'rocketbox-fbx' };
+  }
+
+  /* Shared Rocketbox animation import for both character formats. */
+  async _loadClips(load, boneNames, tick, glb) {
     for (const [logical, mFile, fFile] of CLIPS) {
       for (const [g, file] of [['M', mFile], ['F', fFile]]) {
         const fbx = await load(ROOT + 'anim/' + file + '.max.fbx');
@@ -141,35 +267,35 @@ export class RocketboxCast {
           if (node === 'Bip01') {
             if (prop === 'position') {
               // Keep the vertical root motion (the sit drop); X/Z belong to
-              // the capsule, the seat anchor and the NavMesh.
+              // the capsule, the seat anchor and the NavMesh. The GLB armature
+              // node sits at the scene root, so its y is in metres; the FBX
+              // model root scales centimetres itself.
               const vals = new Float32Array(tr.values);
-              for (let i = 0; i < vals.length; i += 3) { vals[i] = 0; vals[i + 2] = 0; }
+              for (let i = 0; i < vals.length; i += 3) {
+                vals[i] = 0; vals[i + 2] = 0;
+                if (glb) vals[i + 1] *= 0.01;
+              }
               tracks.push(new THREE.VectorKeyframeTrack(tr.name, tr.times, vals));
             } else if (prop === 'quaternion') {
-              // The seated clips' root rotation is the authored recline;
-              // everything else keeps the capsule's facing.
-              if (SEATED_CLIPS.includes(logical)) tracks.push(tr);
+              // FBX cast: only the seated clips keep the authored recline.
+              // GLB cast: the armature's root orientation differs from FBX and
+              // is required by every clip (verified in docs/METAHUMAN_NPC.md).
+              if (glb || SEATED_CLIPS.includes(logical)) tracks.push(new THREE.QuaternionKeyframeTrack(tr.name, tr.times, new Float32Array(tr.values)));
             }
             continue;
           }
-          tracks.push(tr);
+          if (glb) {
+            // The GLB armature's 0.01 scale converts child centimetres; its
+            // own position/quaternion tracks are the complete animated set.
+            if (prop === 'position' || prop === 'quaternion') tracks.push(tr.clone());
+          } else {
+            tracks.push(tr);
+          }
         }
         this.clips[logical + g] = new THREE.AnimationClip(logical + g, src.duration, tracks);
         tick(logical + g);
       }
     }
-    // The seated pelvis height (m) the chair/table idle clips are authored at:
-    // the runtime lifts the body onto a seat from this height.
-    for (const g of ['M', 'F']) {
-      const cl = this.clips['SitIdle' + g] || this.clips['SitIdleTable' + g] || this.clips['SitType' + g];
-      const t = cl && cl.tracks.find(tr => tr.name === 'Bip01.position');
-      if (t && t.values.length >= 3) {
-        const n = Math.floor(t.values.length / 6);
-        this.sitRoot[g] = Math.abs(t.values[n * 3 + 1]) * NATIVE;
-      }
-    }
-    this.ready = true;
-    return { height: this.baseHeight, clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length };
   }
 
   getPalette(identity, suitIndex = 0) {
@@ -200,7 +326,6 @@ export class RocketboxCast {
     return pal;
   }
 
-
   _applyPalette(model, palette, shadow, receive) {
     model.traverse(o => {
       if (!o.isSkinnedMesh) return;
@@ -212,9 +337,11 @@ export class RocketboxCast {
   }
 
   createCharacter(spec, identity, opts = {}) {
-    const persona = spec.persona || null;
+    const pbr = this.format === 'glb';
+    const persona = spec.profile ? spec.profile.persona : (spec.persona || null);
     let proto = null;
-    if (persona && persona.model) proto = this.protos.find(p => p.name === persona.model) || null;
+    const wanted = (persona && persona.model) || spec.model;
+    if (wanted) proto = this.protos.find(p => p.name === wanted) || null;
     if (!proto) {
       const key = String((identity && identity.id) || '') + ':' + (spec.role || '') + ':' + (spec.seed || 0) + ':' + (opts.isPlayer ? 'p' : 'n');
       let h = 7;
@@ -223,17 +350,31 @@ export class RocketboxCast {
     }
     const model = cloneSkeleton(proto.model);
     const group = new THREE.Group(); group.name = 'Human_' + (spec.role || 'npc');
-    const height = spec.height || 1.78;
-    const scale = height / this.baseHeight;
+    const height = spec.height || (persona && persona.height) || 1.78;
+    const nativeHeight = pbr ? (proto.height || this.baseHeight) : this.baseHeight;
+    const scale = height / nativeHeight;
     // Build: a person is not just a colour. Width varies with the persona and
     // the torso / arm bones carry a small length change of their own.
     const build = persona && persona.build ? persona.build : 1;
     group.scale.set(scale * build, scale, scale * build);
     group.add(model);
-    const palette = persona ? this.getPersonaPalette(persona) : this.getPalette(identity, spec.suit || 0);
-    this._applyPalette(model, palette, opts.shadow, opts.receiveShadow);
+    let palette = null;
+    if (pbr) {
+      // Each GLB carries its own PBR materials, textures, hair, eyes and
+      // clothing; clone only the per-character morph influences so two people
+      // with the same model never share a face expression.
+      model.traverse(o => {
+        if (!o.isSkinnedMesh) return;
+        o.frustumCulled = false;
+        o.castShadow = opts.shadow !== false; o.receiveShadow = opts.receiveShadow !== false;
+        if (o.morphTargetInfluences) o.morphTargetInfluences = new Float32Array(o.morphTargetInfluences.length);
+      });
+    } else {
+      palette = persona ? this.getPersonaPalette(persona) : this.getPalette(identity, spec.suit || 0);
+      this._applyPalette(model, palette, opts.shadow, opts.receiveShadow);
+    }
     applyProportions(model, persona);
-    const accessories = createAccessories(model, persona);
+    const accessories = createAccessories(model, persona, pbr ? { propsOnly: true } : undefined);
     let driver = null;
     model.traverse(o => { if (o.isSkinnedMesh && (!driver || o.name === proto.driver.name)) driver = o; });
     if (!driver) driver = model.getObjectByProperty && model.getObjectByProperty('isSkinnedMesh', true);
@@ -251,17 +392,18 @@ export class RocketboxCast {
     };
     model.traverse(o => { if (o.isBone) bones[o.name] = o; });
     for (const [k, v] of Object.entries(alias)) if (bones[v]) bones[k] = bones[v];
+    const face = pbr ? new FaceRig(model, { profile: spec.profile || null, seed: spec.seed || 1, isPlayer: !!opts.isPlayer }) : null;
     return {
       spec, role: spec.role || 'npc', activity: spec.activity || 'idle',
       group, model, mixer, actions, bones, driver, height, seed: spec.seed || 1,
       clipSet: proto.gender, sitSuffix: '',
       walkClipSpeed: this.walkSpeed, runClipSpeed: this.runSpeed,
-      rbModel: proto.name, persona, accessories
+      rbModel: proto.name, persona, accessories, face, pbr, palette
     };
   }
 
   setIdentityPalette(char, identity) {
-    if (!char || !char.model) return;
+    if (!char || !char.model || this.format === 'glb') return;
     this._applyPalette(char.model, this.getPalette(identity, (char.spec && char.spec.suit) || 0), true, true);
   }
 

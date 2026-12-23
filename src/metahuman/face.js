@@ -60,7 +60,7 @@ function expressionShape(name) {
   return t;
 }
 
-const EXPRESSION_SHAPES = Object.fromEntries(EXPRESSIONS.map((n) => [n, expressionShape(n)]));
+export const EXPRESSION_SHAPES = Object.fromEntries(EXPRESSIONS.map((n) => [n, expressionShape(n)]));
 
 export function expressionForMood(emotion = {}) {
   const v = emotion.valence ?? 0.2, a = emotion.arousal ?? 0.35;

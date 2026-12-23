@@ -135,7 +135,7 @@ async function init() {
   realism.setupComposer();
 
   // characters
-  characters = new CharacterSystem(scene, renderer);
+  characters = new CharacterSystem(scene, renderer, { profile });
   try {
     const charInfo = await characters.load((p, label) => { ui.setLoading(0.36 + 0.46 * p, label); });
     dbg.characters = charInfo; dbg.clips = charInfo.clips || [];
@@ -1194,7 +1194,7 @@ window.ONE_ROOM = {
   closeInspector: () => ui.closeInspector(true),
   cinematic: () => onCinematicClick(),
   get interactions() { return activeInteractions.map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
-  get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
+  get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], animationMode: characters ? characters.animationMode : null, cast: characters ? characters.castInfo : null, engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
   get workforce() { return runtime ? runtime.workforceReport() : null; },
   get roster() { return EMPLOYEES.map(e => ({ id: e.id, name: e.name, profession: e.profession, title: e.title, dept: e.dept, persona: e.persona, personality: e.personality, expertise: e.expertise, goals: e.goals })); },
   inspectEmployee: (nameOrId) => {

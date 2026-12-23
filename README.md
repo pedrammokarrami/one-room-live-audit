@@ -76,7 +76,8 @@ src/departments.js    focus layouts and pod layouts for every builder + All over
 src/characters.js     Rocketbox cast load, procedural RPM fallback clips, outfit palettes
 src/character/         AIGAMERIA character engine: physics.js (Rapier), navigation.js (NavMesh/Crowd),
                        locomotion.js (AnimationMixer cadence, one-shot spans), runtime.js (body, seat IK,
-                       role behaviours), rocketbox.js (Business cast, FBX clips, mixer, palettes),
+                       role behaviours), rocketbox.js (MetaHuman PBR GLB cast + Rocketbox FBX clips),
+                       face-rig.js (per-person expression, blinking and lip motion on the GLB blendshapes),
                        roster.js (ten employees), ai/brain.js (per-NPC utility brain),
                        tasks/library.js, behaviors/employee.js, interactions/events.js,
                        assignments.js, appearance.js (face, equipment, proportions)
@@ -93,6 +94,7 @@ docs/CHARACTERS.md     character engine architecture, test plan and final report
 docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipment, limitations
 docs/WORKFORCE_M06.md  Mission 06: real task execution, NVIDIA AI-native brain, tools, tasks, workflow, tests
 docs/STARTUP_WORLD.md  Mission 07: unified Startup World — six rooms, nine specialists, shared brain, workflow
+docs/METAHUMAN_CAST.md MetaHuman-style PBR GLB cast for the main room, per-person face/behaviour, NVIDIA key mode
 src/startup/           Mission 07 StartupOrg (data, roster, rooms, org, ui) — shared company brain + HQ overlay
 startup.css           Startup World HQ overlay styles
 ```
@@ -153,7 +155,7 @@ ONE_ROOM.timing               // load marks in ms (materials, architecture, ... 
 ## Assets & credits
 
 - **Three.js r164** — MIT, loaded from jsDelivr.
-- **Microsoft Rocketbox** — 10 Business characters and 28 animation FBX files (`assets/rocketbox/`, MIT licence, https://github.com/microsoft/Microsoft-Rocketbox). The characters' textures are not imported; the body / head / hair slots are recoloured at runtime.
+- **Microsoft Rocketbox** — 10 Business characters (now loaded as the PBR GLB cast from `assets/metahuman/mobile/`, MIT) and 28 animation FBX files (`assets/rocketbox/anim/`, MIT, https://github.com/microsoft/Microsoft-Rocketbox). The original untextured FBX character meshes were removed to keep the published site under its size limit; the textured PBR GLB models carry their own materials/textures and 175 face blendshapes. The PBR GLB conversion is by CodePawl (`codepawl/rocketbox-avatars-glb`, MIT); credits and licence bundle are in `assets/metahuman/`.
 - **avatar.glb** — `readyplayer.me.glb` from the official three.js examples (`examples/models/gltf`), a Ready Player Me sample avatar. It is the fallback cast (with its procedural clips) if the Rocketbox cast cannot be loaded. Check Ready Player Me's terms before commercial redistribution.
 - **rig_source.glb** — `Soldier.glb` from the official three.js examples (Mixamo). Kept as an optional reference rig; it is not loaded at runtime. Mixamo content is subject to Adobe's Mixamo terms.
 - **venice_sunset_1k.hdr** — HDRI from the official three.js examples (originally Poly Haven, CC0). A generated `RoomEnvironment` is used as fallback if the HDR fails.

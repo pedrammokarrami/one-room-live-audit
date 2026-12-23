@@ -266,7 +266,7 @@ export class NvidiaClient {
 
   /* Ask for a JSON object: instructs the model, degrades cleanly if the model
      has no JSON mode, parses a reply that may wrap the JSON in a code fence. */
-  async completeJson({ system, user, schemaHint = '', temperature = 0.2, maxTokens = 1200, tools = null, signal = null, timeoutMs = null, retries = undefined } = {}) {
+  async completeJson({ system, user, schemaHint = '', temperature = 0.2, maxTokens = 1200, tools = null, signal = null, timeoutMs = null, retries = undefined, chatTemplateKwargs = null } = {}) {
     const sys = [system, schemaHint ? ('Reply with a single JSON object matching this shape:\n' + schemaHint) : 'Reply with a single JSON object and nothing else.'].filter(Boolean).join('\n\n');
     const request = {
       messages: [{ role: 'system', content: sys }, { role: 'user', content: String(user === undefined ? '' : user) }],
@@ -275,6 +275,7 @@ export class NvidiaClient {
       response_format: { type: 'json_object' }
     };
     if (this.model) request.model = this.model;
+    if (chatTemplateKwargs && typeof chatTemplateKwargs === 'object') request.chat_template_kwargs = chatTemplateKwargs;
     if (Array.isArray(tools) && tools.length) {
       request.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description || '', parameters: t.parameters || { type: 'object', properties: {} } } }));
       request.tool_choice = 'auto';

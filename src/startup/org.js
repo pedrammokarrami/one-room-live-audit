@@ -214,12 +214,27 @@ export class StartupOrg {
     if (!this.ai.configured || !this.work) return { ok: false, source: 'local', error: 'not-configured', text: '' };
     this.ai.calls++;
     try {
+      // JSON mode keeps reasoning models from leaking their analysis into the
+      // reply (the configured fast NVIDIA model is a reasoning model).
+      const jsonPrompt = prompt + '\n\nReturn a JSON object with one key "text" holding your actual final answer as a string. Do not echo these instructions or show your reasoning.';
       const res = await this.work.aiClient.chat({
-        messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-        temperature, max_tokens: maxTokens
-      }, { timeoutMs: 30000, retries: 1 });
-      const text = String(res && res.content ? res.content : '').trim();
-      if (!text) throw new Error('empty model reply');
+        messages: [{ role: 'system', content: system }, { role: 'user', content: jsonPrompt }],
+        temperature, max_tokens: maxTokens, response_format: { type: 'json_object' },
+        chat_template_kwargs: { thinking: false }
+      }, { timeoutMs: 45000, retries: 1 });
+      const raw = String(res && res.content ? res.content : '').trim();
+      if (!raw) throw new Error('empty model reply');
+      let text = raw;
+      const parsed = extractJson(raw);
+      if (parsed && typeof parsed === 'object') {
+        const picked = parsed.text || parsed.reply || parsed.answer || parsed.content || '';
+        if (typeof picked === 'string' && picked.trim()) text = picked.trim();
+      }
+      // Some NVIDIA reasoning models may still wrap a short preamble around
+      // the answer; keep the final answer only and drop explicit think blocks.
+      text = text.replace(/^<think>[\s\S]*?<\/think>\s*/i, '').trim();
+      const finalHit = text.match(/(?:^|\n)\s*(?:\*\*)?final answer(?:\*\*)?\s*:\s*([\s\S]+)$/i);
+      if (finalHit && finalHit[1].trim()) text = finalHit[1].trim();
       this.ai.lastSource = 'nvidia'; this.ai.model = res.model || this.ai.model; this.ai.usedModel = res.model || null;
       this.ai.error = null; this.ai.lastLatencyMs = res.latencyMs ?? null;
       return { ok: true, source: 'nvidia', model: res.model || null, text, usage: res.usage || null };
@@ -233,7 +248,7 @@ export class StartupOrg {
     if (!this.ai.configured || !this.work) return { ok: false, source: 'local', error: 'not-configured', json: null, text: '' };
     this.ai.calls++;
     try {
-      const out = await this.work.aiClient.completeJson({ system, user: prompt, schemaHint, temperature, maxTokens, timeoutMs: 30000, retries: 1 });
+      const out = await this.work.aiClient.completeJson({ system, user: prompt, schemaHint, temperature, maxTokens, timeoutMs: 45000, retries: 1, chatTemplateKwargs: { thinking: false } });
       const json = out.json || extractJson(out.raw);
       if (!json || typeof json !== 'object') throw new Error('model did not return JSON');
       this.ai.lastSource = 'nvidia'; this.ai.model = out.model || this.ai.model; this.ai.usedModel = out.model || null;
@@ -336,6 +351,7 @@ export class StartupOrg {
       'Voice: ' + (p.voice && p.voice.style ? p.voice.style : 'clear and direct') + '.',
       p.systemPrompt || '',
       'Only use the shared organisation context and your private memory; never invent metrics, customers, decisions or results. If something is unknown, name the assumption or ask the right colleague.',
+      'Do not show your reasoning, thinking steps or analysis; return only the final answer.',
       kind === 'chat' ? 'Reply in the visitor’s language when practical. Chat replies: at most 3 sentences, no markdown headings.' : 'Deliver a concrete, decision-ready analysis with short labelled lines; keep it under 220 words. Include assumptions and recommendations.'
     ];
     return rules.filter(Boolean).join('\n');
@@ -667,7 +683,7 @@ export class StartupOrg {
       priorText ? '\nPrior colleague deliverables:\n' + priorText : '',
       '\nProduce the ' + kind.replace(/_/g, ' ') + ' now as plain text with short labelled lines.'
     ].filter(Boolean).join('\n');
-    const res = await this.llmText({ role, system, prompt, temperature: 0.3, maxTokens: 620 });
+    const res = await this.llmText({ role, system, prompt, temperature: 0.3, maxTokens: 900 });
     if (res.ok && res.text) return { text: cap(res.text, 5000), source: 'nvidia', model: res.model || null };
     return { text: this.localStage(role, kind, idea, priorText), source: 'local', model: null };
   }
@@ -797,7 +813,7 @@ export class StartupOrg {
       this.workflow ? '\nCurrent product-decision flow: ' + JSON.stringify({ id: this.workflow.id, title: this.workflow.title, status: this.workflow.status, completedSteps: this.workflow.completedSteps }) : '',
       '\nWrite the CEO company status report to the founder: vision in one line, priorities, real task progress by room, latest product decision, risks and the next decisions you need from the team. Use only these facts; under 220 words.'
     ].filter(Boolean).join('\n');
-    const res = await this.llmText({ role: 'ceo', system, prompt, temperature: 0.25, maxTokens: 560 });
+    const res = await this.llmText({ role: 'ceo', system, prompt, temperature: 0.25, maxTokens: 900 });
     if (res.ok && res.text) { text = cap(res.text, 5000); source = 'nvidia'; model = res.model || null; }
     else text = this._localCompanyReportText();
     const report = {
@@ -1078,7 +1094,7 @@ export class StartupOrg {
       '\nVisitor message: ' + text,
       'Reply in character as ' + p.name + ' (' + p.startupTitle + '). Stay within the authorised context. If the visitor asks what you remember, use only your private memory.'
     ].join('\n');
-    const res = await this.llmText({ role, system: this.systemPromptFor(role, 'chat'), prompt, temperature: 0.45, maxTokens: 380 });
+    const res = await this.llmText({ role, system: this.systemPromptFor(role, 'chat'), prompt, temperature: 0.4, maxTokens: 700 });
     const reply = res.ok && res.text ? cap(res.text.trim(), 1200) : this.localReply(role, text);
     const source = res.ok ? 'nvidia' : 'local';
     this._push(mem.turns, { who: 'npc', text: reply, at: iso(), source }, MAX_TURNS);
@@ -1130,9 +1146,10 @@ export class StartupOrg {
       const voice = this._pickVoice(v); if (voice) utt.voice = voice;
       const est = Math.max(2600, Math.min(16000, msg.split(/\s+/).length * 430 + 1200));
       const emote = this._emote(role, 'collaborating', 'Speaking with visitor', est + 800);
+      const liveCh = this.liveChar(role); if (liveCh) liveCh.talking = true;
       this._speaking = { role, utterance: utt, until: Date.now() + est };
       this.logEvent('npc.speaking', { role, name: p.name, voice: voice ? voice.name : 'default', chars: msg.length });
-      const finish = (result) => { if (settled) return; settled = true; clearTimeout(watch); if (this._speaking && this._speaking.utterance === utt) this._speaking = null; resolve(result); };
+      const finish = (result) => { if (settled) return; settled = true; clearTimeout(watch); if (liveCh) liveCh.talking = false; if (this._speaking && this._speaking.utterance === utt) this._speaking = null; resolve(result); };
       utt.onstart = () => { started = true; if (opts.onStart) opts.onStart(); };
       utt.onend = () => { if (opts.onEnd) opts.onEnd(); finish({ spoken: true, started: true, voice: voice ? voice.name : 'default', reason: 'ended' }); };
       utt.onerror = (ev) => { if (opts.onEnd) opts.onEnd(); finish({ spoken: started, started, voice: voice ? voice.name : 'default', reason: (ev && ev.error) || 'error' }); };

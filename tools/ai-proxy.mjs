@@ -26,11 +26,11 @@ export const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
    The list was checked against the live NVIDIA account on this mission (the
    account exposes 33 models; none of the older Llama entries below). */
 export const MODEL_PREFERENCES = [
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
   'nvidia/nemotron-3-ultra-550b-a55b',
   'moonshotai/kimi-k3.1-pro',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'nvidia/nemotron-3.5-super-vl-120b-a12b',
-  'nvidia/nemotron-3.5-lightning-30b-a3b',
   'qwen/qwen4-35b-a3b',
   'minimaxai/minimax-m3.1-flash',
   'nvidia/nemotron-3.5-decision-8b',
@@ -294,6 +294,11 @@ export function createAiProxy(options = {}) {
     };
     if (body.top_p !== undefined) payload.top_p = clamp(num(body.top_p, 0.9, 0.9), 0, 1);
     if (body.response_format && typeof body.response_format === 'object') payload.response_format = body.response_format;
+    // Optional reasoning controls for NVIDIA reasoning models (passed through
+    // only when the caller provides them).
+    for (const k of ['chat_template_kwargs', 'reasoning_effort', 'thinking', 'enable_thinking']) {
+      if (body[k] !== undefined && body[k] !== null) payload[k] = body[k];
+    }
     if (tools) { payload.tools = tools; payload.tool_choice = typeof body.tool_choice === 'string' ? body.tool_choice : 'auto'; }
 
     state.budgetUsed++;
