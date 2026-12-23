@@ -1,10 +1,12 @@
 # Animation asset sources, licences and compatibility (checked 22 Dec 2026)
 
-No licensed clip is integrated in the build. The clips that run in the room are
-still the procedural skeletal clips authored in `src/characters.js`. This note
-records what was verified about the candidate sources, so a real clip can be
-dropped in later with a known licence and a known skeleton, and so nothing is
-claimed that was not checked.
+The first sections below are the original survey of candidate sources (Ready
+Player Me, Mixamo, three.js examples). **The Microsoft Rocketbox cast is now
+integrated** — read the UPDATE section at the end for what actually runs, the
+root-track fix, the seated clips and the seat IK; the procedural clips in
+`src/characters.js` remain only as the fallback. The snapshots in the survey
+(procedural clips only, "not integrated") are kept as history, not as the
+current state.
 
 ## Avatar rig the clips must run on
 
@@ -124,30 +126,93 @@ animation asset integration is made.
   Downloaded into `assets/rocketbox/`:
   - 10 characters (`Assets/Avatars/Professions/Business_*`, `Export/<Name>.fbx`):
     Business_Male_01..06, Business_Female_01..04.
-  - 15 logical clips x 2 genders = 28 animation FBX files from
-    `Assets/Animations/all_animations_max_motextr_{static,xy,xyz}`:
-    Idle/Type (idle_neutral_01), Walk (walk_neutral_01), Run (run_neutral_01),
-    StartWalk/StopWalk (walk_neutral_01), Sit (sit_down_chair_01),
-    StandUp (sit_stand_up_chair_01), SitIdle (sit_chair_idle_neutral_01),
-    SitType (work_table), Talk (gestic_talk_neutral_01), Listen
-    (gestic_listen_neutral_01), Present/Interact (gestic_presentation_left_01),
-    Turn (turn_left_90). Clip names in the engine: <Name>M / <Name>F.
-- Rig measured by probe (`tools/rb-probe.html`): 3ds Max Biped, 81 bones on the
-  character (`Bip01`, `Bip01_Pelvis`, `Bip01_L_UpperArm`, `Bip01_L_Calf`,
-  `Bip01_L_Foot`...), 180.6 cm tall; the animation FBXs carry the same `Bip01`
-  bone names, so clips bind on the character's own skeleton by name (no
-  retarget step). Root X/Z (and root yaw on Turn) are zeroed so the capsule,
-  NavMesh and seat anchor still own position and facing; walk/run speed is
-  computed from the stripped root motion (measured 1.21 / 2.77 m/s).
+  - 16 logical clips x 2 genders = 32 engine clips loaded from 28 animation
+    FBX files (the folder holds 32 files; StartWalk / StopWalk reuse the walk
+    clip, Present / Interact reuse the presentation clip, and
+    idle_look_around, sit_chair_idle_look_around and turn_right_90 are kept
+    unused):
+    Idle (idle_neutral_01), Type (work_table, standing at a table),
+    Walk (walk_neutral_01), Run (run_neutral_01), StartWalk / StopWalk
+    (walk_neutral_01), Sit (sit_down_chair_01), StandUp
+    (sit_stand_up_chair_01), SitIdle (sit_chair_idle_neutral_01),
+    SitIdleTable (sit_table_idle_look_around), SitType (sit_table_breathe_01),
+    Talk (gestic_talk_neutral_01), Listen (gestic_listen_neutral_01),
+    Present / Interact (gestic_presentation_left_01), Turn (turn_left_90).
+    Clip names in the engine: <Name>M / <Name>F.
+- Rig measured by probe (`tools/rb-probe.html`) and in the live page: 3ds Max
+  Biped, 81 bones (`Bip01`, `Bip01_Pelvis`, `Bip01_L_UpperArm`, `Bip01_L_Calf`,
+  `Bip01_L_Foot`...), native heights 180.1-182.3 cm (male) and 172.9-174.3 cm
+  (female). The characters keep their real heights (FBX cm x 0.01): the
+  animations were authored on the same Biped proportions, so a character
+  normalised to a single height (the first pass scaled everyone to 1.80 m)
+  would no longer fit the seated clips.
+- **Root bone fixed.** The skin's skeleton list has 80 bones and omits the root
+  `Bip01`; the first pass created the `AnimationMixer` on the SkinnedMesh, so
+  every `Bip01.*` track was silently dropped — the pelvis stayed at the
+  standing height (the live page measured ~0.95 m with the root track
+  missing; the first pass's `sitRoot = 0.955` was that standing height, not
+  the clip's seated height). The clips are now played through a mixer rooted
+  at the character model, and the track filter includes every bone of the
+  hierarchy (81).
+  - `Bip01.position` is kept (X/Z zeroed): it carries the real vertical
+    body motion — the sit clips lower the root from the standing pelvis
+    (0.895 m male, 0.919 m female) to the seated one (0.591 m male, 0.610 m
+    female), the stand-up clips raise it back.
+  - `Bip01.quaternion` is kept only for the seated clips: their root carries
+    the authored ~18 deg recline that the legs, hands and feet are posed in.
+    For every other clip the root rotation is dropped (the Walk/Run sway, the
+    90 deg yaw of Turn): the capsule, NavMesh and seat anchor own facing.
+- **Seated clips chosen per seat.** Rocketbox authors its seated poses for a
+  ~0.5 m chair with the soles on the floor. Desk seats (`deskTask`) select the
+  seated-at-a-table clips with the `Table` seat suffix — `SitType`
+  (sit_table_breathe_01) and the observe pause `SitIdle` ->
+  `SitIdleTable` (sit_table_idle_look_around) — so the hands rest at the
+  0.77 m desk. Armchairs, sofas and meeting seats play `SitIdle`
+  (sit_chair_idle_neutral_01, hands on the lap). `Type` (non-seated workers
+  at a station) plays work_table, the standing-at-a-table clip.
+- **Seat lift read from the clips.** `RocketboxCast.load` measures the
+  seated pelvis height from the clips (`sitRoot` 0.5939 m male / 0.6098 m
+  female); the runtime lifts the body by
+  `seatLift = seat.y + 0.085 * scale - sitRoot * scale`. The pelvis lands
+  0.085 x scale above the seat surface (as the old procedural pose did).
+- **Feet planted (two-bone IK).** A seated Rocketbox character's legs are a
+  thigh -> calf -> foot chain (each child along its parent's +X). In
+  `CharacterRuntime._plantFeet` (called from `_syncVisuals` while the seat
+  factor is above 0) the thigh and calf are re-solved so the ankle reaches
+  the floor at its own horizontal position, bending in the plane the clip
+  already bends it in, and the foot keeps the clip's flat world orientation.
+  This is what makes the 0.625 m armchair (a taller chair than the clip's
+  ~0.5 m) extend the legs to the floor instead of leaving the feet dangling,
+  and it also removes the 1-2 cm of sole sink on the shorter female models.
+- **One-shot spans.** The Rocketbox Sit (2.9 s), StandUp (2.5 s), Interact
+  (22.4 s) and walk clips include long settles or whole presentations; the
+  controller times Sit / StandUp / Interact / StartWalk / StopWalk over the
+  moving part of the clip (`ONE_SHOT_MAX` in `locomotion.js`: 1.4 / 1.4 /
+  2.4 / 0.5 / 0.5 s), then cross-fades to the next clip.
 - Textures are NOT imported (TGA 2048^2, 12 MB each): three slots
   (body / head / hair) are recoloured per identity by `RocketboxCast.getPalette`.
-- Loaded live in the browser: 10 characters, 30 clips, 0 errors; states run
-  (worker sitDown/Sit -> atStation/SitType, sitter seated/SitIdle, talker
-  approach/Walk...).
-- KNOWN MISMATCH: the Rocketbox seated clips put the pelvis at ~0.95 m (a
-  higher chair than our 0.495 m seats; feet dangle ~0.2 m above the floor in
-  the clip). The runtime lowers the body by `seatLift`
-  (seat.y + 0.085*scale - 0.955*scale), which puts the pelvis on the seat but
-  drives the feet of `work_table` into the floor and leaves them above it in
-  `sit_chair_idle`. Not yet fixed: the seat pose needs either a higher-seat
-  offset or an inverse-kinematics foot drop.
+- Measured live in the app's browser (startup/all, LOW, 2026-12-23):
+  - 10 characters, 32 clips, 0 runtime errors; 14 characters in the layout.
+  - Standing: ankles 0.099-0.109 m, toes 0.003-0.010 m (soles on the floor),
+    the hall's player and NPCs alike.
+  - Desk seats (0.495 m): pelvis 0.580-0.581 m (male and female workers),
+    ankles 0.104 m, toes 0.005-0.019 m; hands 0.771-0.775 m (male) /
+    0.741-0.745 m (female) over the desk top (~0.75-0.77 m).
+  - Meeting seats (0.495 m): pelvis 0.578-0.582 m, ankles 0.101-0.106 m,
+    toes 0.005-0.019 m, hands 0.608-0.634 m on the lap.
+  - Armchair (0.625 m): pelvis 0.712 m (0.087 above the seat), ankles
+    0.106 m, toes 0.006-0.019 m (the IK extends the legs to the floor).
+  - Every seating kind in startup/all (deskTask, armchair, meeting) sits and
+    reaches `seated` within 6 s with 0 penetrations; the sitter sits down
+    over `Sit` (no teleport larger than 0.13 m per 50 ms) and stands up.
+- Known limits of the integrated cast:
+  - No dedicated typing / keystroke clip exists in Rocketbox: `SitType` is
+    the seated-at-table breathing idle (hands at the desk), not a recorded
+    typing motion.
+  - The seated clips recline the torso ~18 deg at the root (authored); the
+    desk workers keep that recline.
+  - No finger animation is kept (the hands are rigged but the clips' finger
+    tracks are not filtered out only because they are part of the bone set;
+    they are static).
+  - The procedural RPM avatar + clips remain as the fallback if the Rocketbox
+    cast fails to load (`CharacterSystem.load`).

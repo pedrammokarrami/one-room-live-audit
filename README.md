@@ -38,11 +38,12 @@ Walk close to a desk, screen, vitrine or display wall: a prompt appears. Inspect
 - **Ten startup departments** (bottom dock; `All` shows the whole company as ten populated pods):
   `Think Tank & Strategy`, `Product Development`, `R&D Lab`, `Marketing & Growth`, `Sales & Business Development`, `Customer Support`, `Finance & Operations`, `Human Resources & Talent`, `Meeting & Conference`, `CEO & Founder Office`.
 - **Transformation** — selecting an identity or department starts a cinematic camera move and a veil sweep. The old layout sinks into the floor, the room's materials, glazing frames, LEDs, light colours, exposure, environment intensity, fog, sky, city lights, sun shafts and dust are retuned, and the new layout rises into place in the same geometry. The character receives a new outfit palette.
-- **People** — one controllable third-person character plus NPCs driven by a real GLB asset:
-  - `assets/models/avatar.glb` — a rigged, realistic human avatar (Ready Player Me sample from the three.js examples). Every person in the room is a skeleton-cloned instance of this avatar.
-  - `assets/models/rig_source.glb` — the three.js Soldier example. It is **not loaded at runtime** any more; it is kept as an optional reference rig.
-  - Seven skeletal clips — `Idle`, `Walk`, `Run`, `Type`, `Talk`, `Listen`, `Present` — are authored procedurally at load on the avatar's own bind skeleton and played through `AnimationMixer` per character. (Earlier `SkeletonUtils.retargetClip` against Mixamo failed badly on this avatar; the clips are now generated directly, so there is no cross-rig retargeting.)
-  - Activities: typing at a workstation, walking a route, talking, listening, presenting. Outfits are recoloured per identity and per suit index; every character has a full skeleton per skinned mesh and the main character wears a matching suit.
+- **People** — one controllable third-person character plus NPCs, drawn and animated with the **Microsoft Rocketbox** Business cast (MIT, `microsoft/Microsoft-Rocketbox`):
+  - `assets/rocketbox/chars/` — 10 rigged Business avatars (`Business_Male_01..06`, `Business_Female_01..04`), 81-bone 3ds Max Biped rigs in FBX centimetres. Every person in the room is a skeleton-cloned instance of one of them (picked deterministically per identity / role / seed) and keeps its real height (172.9–182.3 cm native).
+  - `assets/rocketbox/anim/` — 28 Rocketbox animation FBX files (32 files in the folder) loaded as 16 logical clips × 2 genders: `Idle`, `Walk`, `Run`, `StartWalk` / `StopWalk`, `Sit` / `StandUp` / `SitIdle` / `SitIdleTable` / `SitType` (seated at a chair or at a table), `Type` (standing at a table), `Talk`, `Listen`, `Present` / `Interact`, `Turn`. Clips bind by bone name on each character's own hierarchy through one `AnimationMixer` rooted at the model; the root `Bip01.position` keeps the vertical sit/stand drop, while X/Z and facing stay with the capsule, NavMesh and seat anchor.
+  - Seated seats play the Rocketbox seated clips for their kind (desk seats use the seated-at-a-table clips), the pelvis is lifted to the seat surface from the clip's seated height, and a two-bone leg IK keeps the soles on the floor (including the taller armchair). Textures are not imported: the three material slots (body / head / hair) are recoloured per identity and per suit index. Walk/Run cadence follows the character's actual speed against the Rocketbox clip speeds (1.21 / 2.77 m/s).
+  - `assets/models/avatar.glb` — the Ready Player Me sample from the three.js examples: the **fallback** cast, with its procedural skeletal clips, if the Rocketbox cast cannot be loaded. `assets/models/rig_source.glb` (Soldier) is an optional reference rig, not loaded at runtime.
+  - Activities: working at a desk (seated, with a typing-style sit clip and a look-around pause), walking a route, talking, listening, presenting, sitting down / standing up / walking away.
   - Ground movement, collisions with furniture / walls, and keyboard (WASD / arrows, Shift to run) or touch joystick control, plus drag-to-look and pinch/wheel zoom.
 - **Furniture & props** — every object is procedural PBR geometry built from reusable builders: desks, drawer pedestals, monitors, laptops, keyboards, task and conference chairs, lounge chairs, sofas, meeting tables (round and rectangular), coffee/side tables, credenzas, bookshelves with instanced books, plants with instanced leaves, floor lamps, globe and linear pendants, rugs, whiteboards, display walls, interactive vitrines, robot arms, server racks, oscilloscopes, ring lights, camera rigs, photo backdrops, product plinths, safes, decanters, coffee stations and acoustic ceiling clouds. Static meshes are merged per material into <= 41 batches per layout (683 meshes in Startup All) and per-layout geometry, bone textures and prop textures are disposed on every teardown.
 - **Screens** — 15 distinct live CanvasTexture dashboard renderers (strategy matrix, design artboards, code console, neural field, growth charts, CRM, ticket queue, finance, operations, people, wellbeing, meeting, executive overview, brand system and library). A `ScreenManager` redraws up to 3 active screens at 5 Hz, so walls and monitors feel alive.
@@ -69,13 +70,14 @@ src/screens.js        15 live dashboard renderers + ScreenManager
 src/furniture.js      reusable furniture builders + kit primitives
 src/props.js          equipment, laboratory, studio and decor objects
 src/departments.js    focus layouts and pod layouts for every builder + All overview
-src/characters.js     GLB load, procedural skeletal clips (incl. Sit/StandUp), outfit palettes
+src/characters.js     Rocketbox cast load, procedural RPM fallback clips, outfit palettes
 src/character/         AIGAMERIA character engine: physics.js (Rapier), navigation.js (NavMesh/Crowd),
-                       locomotion.js (AnimationMixer cadence), runtime.js (body + role behaviours)
+                       locomotion.js (AnimationMixer cadence, one-shot spans), runtime.js (body, seat IK,
+                       role behaviours), rocketbox.js (Business cast, FBX clips, mixer, palettes)
 tests/e2e/             Playwright: 34-layout sweep, collision, navigation, behaviour, animation
 tests/pipeline/        Playwright: NavMesh build/store/validate for all layouts
 tools/serve.mjs        local static server for the tests
-assets/                local GLB + HDR assets
+assets/                local Rocketbox FBX cast + animations, fallback GLB + HDR assets
 tests/selftest.html    20 pure-logic checks (profiles, detection, materials, texture pipeline)
 docs/REALISM.md        architecture decisions, evidence, licences, honest limitations
 docs/PERFORMANCE.md    measurements for LOW/MEDIUM/HIGH and all 34 layouts
@@ -122,14 +124,15 @@ ONE_ROOM.timing                  // load marks in ms (materials, architecture, .
 ## Assets & credits
 
 - **Three.js r164** — MIT, loaded from jsDelivr.
-- **avatar.glb** — `readyplayer.me.glb` from the official three.js examples (`examples/models/gltf`), a Ready Player Me sample avatar. Check Ready Player Me's terms before commercial redistribution.
+- **Microsoft Rocketbox** — 10 Business characters and 28 animation FBX files (`assets/rocketbox/`, MIT licence, https://github.com/microsoft/Microsoft-Rocketbox). The characters' textures are not imported; the body / head / hair slots are recoloured at runtime.
+- **avatar.glb** — `readyplayer.me.glb` from the official three.js examples (`examples/models/gltf`), a Ready Player Me sample avatar. It is the fallback cast (with its procedural clips) if the Rocketbox cast cannot be loaded. Check Ready Player Me's terms before commercial redistribution.
 - **rig_source.glb** — `Soldier.glb` from the official three.js examples (Mixamo). Kept as an optional reference rig; it is not loaded at runtime. Mixamo content is subject to Adobe's Mixamo terms.
 - **venice_sunset_1k.hdr** — HDRI from the official three.js examples (originally Poly Haven, CC0). A generated `RoomEnvironment` is used as fallback if the HDR fails.
 - Every texture, screen, board and piece of furniture in the room is generated at runtime by this project's own code.
 
 ## Verification status (read honestly)
 
-Two passes exist.
+Three passes exist.
 
 **Pass 1 — audit of the existing room** (branch `audit-live-acceptance`, tip `393419c`; pinned audited
 build `42fdc72`, public at
@@ -151,4 +154,10 @@ verified in the FreeMilk in-app browser on an iPhone (WebKit):
 - Fixes made during pass 2: the Finance department crash path and every other per-pod rug merge (removed in the overview only), the roughness-map double-multiply that made floors mirror-like, the bloom spill that read as a white floor band, the cove fixtures clipping the ceiling baffles, screens/LEDs ignoring tone mapping, and per-pod accent lights summing into a blow-out in the overview.
 - **Not verified:** Android Chrome, desktop Chrome/Edge/Safari, real iPad hardware, or any real WebGPU path. Android and desktop were covered by the capability-probe logic and responsive CSS only. No video recording was captured; evidence is numeric traces plus screenshots.
 
-Known deliberate limits (see `docs/REALISM.md` §9): no ray-traced GI or screen-space reflections, no KTX2 compression, refraction only on HIGH for vitrines, characters stand rather than sit, one avatar mesh is re-coloured for the whole cast, and the textures are procedural rather than scanned. This is Unreal Engine 5-*inspired* architectural rendering, not engine parity.
+**Pass 3 — character engine & Rocketbox cast** (branch `feature/character-ai`; details in `docs/CHARACTERS.md`, `docs/ACCEPTANCE_M04.md`, `docs/ANIMATION_ASSETS.md`):
+
+- The character engine runs on Rapier (kinematic capsules), Recast/Detour (NavMesh, TileCache obstacles, crowd) and one `AnimationMixer` per character; role state machines drive workers, sitters, talkers, listeners, presenters and walkers, with seat reservation, approach/turn/sit/stand/step-aside states and stuck recovery.
+- Pass 3 swapped the cast to Microsoft Rocketbox: 10 Business characters and 32 clips, loaded live with 0 runtime errors. The root `Bip01` track and the mixer root were fixed (the first Rocketbox pass lost the sit-drop track, so its seated poses floated); the seated pose now lands the pelvis 0.085 × scale above the seat with the soles on the floor for desk, meeting and armchair seats (measured live: desk/meeting pelvis 0.578–0.582 m over 0.495 m seats, armchair 0.712 m over 0.625 m, ankles 0.101–0.106 m, toes 0.005–0.019 m), and a two-bone leg IK plants the feet on the taller armchair.
+- **Not verified / pending:** the CI run for the commit carrying the root/mixer, `stepAside` and test-window fixes is not green yet (the previous Rocketbox commit failed three tests: the walker's Idle window, a player walk collision and the `stepAside` `faceYaw` TypeError — all fixed and checked live in the preview, pending CI); the 34-layout sweep was not re-run in the browser in this pass; no dedicated typing clip exists in Rocketbox (a seated-at-table idle is used), the seated clips recline the torso ~18° as authored, the cast's textures are recoloured rather than imported, and the screenshots/video evidence is unchanged from pass 2.
+
+Known deliberate limits (see `docs/REALISM.md` §9): no ray-traced GI or screen-space reflections, no KTX2 compression, refraction only on HIGH for vitrines, the Rocketbox cast has no typing or finger animation (seated workers use a seated-at-table idle; the ~18° authored recline is kept), the cast's textures are recoloured, and the room's textures are procedural rather than scanned. This is Unreal Engine 5-*inspired* architectural rendering, not engine parity.

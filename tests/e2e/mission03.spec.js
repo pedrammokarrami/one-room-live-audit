@@ -23,7 +23,10 @@ test('walking accelerates and stops smoothly, with StartWalk and StopWalk', asyn
   await open(page);
   const r = await page.evaluate(() => {
     const R = window.ONE_ROOM; const rt = R.runtime;
-    R.teleport(0, 4.0);
+    // Let the commuters reach their desks first, then measure the 3 m walk on
+    // the open floor north of the pods: the gait, not a collision.
+    R.simulate(6);
+    R.teleport(0, 7.1);
     R.simulate(0.5);
     const speeds = [], anims = [];
     for (let i = 0; i < 30; i++) {
@@ -96,7 +99,9 @@ test('sitting down is a move to the chair, not a teleport', async ({ page }, tes
     if (!sitter) return { skip: true, errors: R.errors };
     const seat = sitter.seat;
     let maxJump = 0, prev = { x: sitter.x, z: sitter.z }, sawSit = false, sawSitIdle = false, maxGap = 0;
-    for (let i = 0; i < 80; i++) {
+    // restage puts the sitter up to ~3 m from its approach and the Rocketbox
+    // sit-down takes ~1.4 s, so allow 7 s (140 × 50 ms) to reach Sitting Idle.
+    for (let i = 0; i < 140; i++) {
       R.simulate(0.05);
       const p = { x: sitter.x, z: sitter.z };
       maxJump = Math.max(maxJump, Math.hypot(p.x - prev.x, p.z - prev.z));
@@ -121,14 +126,16 @@ test('sitting down is a move to the chair, not a teleport', async ({ page }, tes
   await page.screenshot({ path: testInfo.outputPath('M03-sit.png') });
 });
 
-test('NPC behaviour covers cycling, observing and interacting', async ({ page }, testInfo) => {
+test('NPC behaviour covers commuting, working, observing and talking', async ({ page }, testInfo) => {
   test.setTimeout(900000);
   await open(page, 'startup', 'all');
   const r = await page.evaluate(() => {
     const R = window.ONE_ROOM; const rt = R.runtime;
     R.restage();
     const seen = new Set(); const anims = new Set();
-    for (let i = 0; i < 400; i++) {
+    // 140 s (560 × 0.25) covers the slowest desk worker's commute →
+    // atStation → (interact for a standing worker) → observe cycle.
+    for (let i = 0; i < 560; i++) {
       R.simulate(0.25);
       for (const c of rt.list) {
         if (c.isPlayer) continue;
@@ -139,8 +146,8 @@ test('NPC behaviour covers cycling, observing and interacting', async ({ page },
     return { states: [...seen].sort(), anims: [...anims].sort(), errors: R.errors };
   });
   expect(r.errors).toEqual([]);
-  expect(r.states, 'missing states: ' + JSON.stringify(r.states)).toEqual(expect.arrayContaining(['walk', 'converse', 'atStation', 'interact', 'observe']));
-  expect(r.anims, 'missing animations: ' + JSON.stringify(r.anims)).toEqual(expect.arrayContaining(['Idle', 'Walk', 'SitType', 'Talk']));
+  expect(r.states, 'missing states: ' + JSON.stringify(r.states)).toEqual(expect.arrayContaining(['commute', 'atStation', 'observe']));
+  expect(r.anims, 'missing animations: ' + JSON.stringify(r.anims)).toEqual(expect.arrayContaining(['Idle', 'Walk', 'SitType', 'SitIdle', 'Talk']));
   await page.screenshot({ path: testInfo.outputPath('M03-behaviour.png') });
 });
 

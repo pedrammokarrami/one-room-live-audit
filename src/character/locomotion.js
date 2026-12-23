@@ -13,10 +13,15 @@ import * as THREE from 'three';
 const WALK_CLIP_SPEED = 2.08;   // m/s the authored Walk cadence covers
 const RUN_CLIP_SPEED = 3.45;    // m/s the authored Run cadence covers
 const ONE_SHOT_CLIPS = ['Sit', 'StandUp', 'StartWalk', 'StopWalk', 'Interact'];
+// The Rocketbox Sit / StandUp clips include a long settle after the body is
+// already down (or up), the Interact clip is a 22 s presentation and the
+// walk clips have no short start/stop gesture: the one-shots are timed over
+// the part that moves (the same spans the old procedural clips covered).
+const ONE_SHOT_MAX = { Sit: 1.4, StandUp: 1.4, Interact: 2.4, StartWalk: 0.5, StopWalk: 0.5 };
 const LOOP_CLIPS = ['Idle', 'Walk', 'Run', 'Type', 'SitType', 'Talk', 'Listen', 'Present', 'Turn', 'SitIdle'];
 // Seated clips exist in a variant per seat height (see SEAT_VARIANTS in
-// src/characters.js): a character sitting on a taller chair plays the
-// variant that folds its legs down to the floor.
+// src/characters.js) or per seat kind (the Rocketbox 'Table' clips for the
+// desk seats): the character's `sitSuffix` selects it.
 const SEAT_CLIPS = ['Sit', 'SitIdle', 'StandUp', 'SitType'];
 
 export class LocomotionController {
@@ -32,8 +37,11 @@ export class LocomotionController {
     const a = this.char.actions;
     const g = this.char.clipSet || '';
     const seat = SEAT_CLIPS.includes(name) ? (this.char.sitSuffix || '') : '';
-    return a[name + g + seat] || a[name + g] || a[name + seat] || a[name] ||
-      a['Idle' + g] || a.IdleM || a.IdleF || a.Idle || Object.values(a)[0] || null;
+    const tries = seat
+      ? [name + seat + g, name + seat, name + g, name]
+      : [name + g, name];
+    for (const k of tries) if (a[k]) return a[k];
+    return a['Idle' + g] || a.IdleM || a.IdleF || a.Idle || Object.values(a)[0] || null;
   }
 
   play(name, fade = 0.25) {
@@ -64,7 +72,7 @@ export class LocomotionController {
     if (oneShot) {
       const clip = next.getClip ? next.getClip() : null;
       this.oneShotTime = 0;
-      this.oneShotDuration = clip ? clip.duration : 1.0;
+      this.oneShotDuration = clip ? Math.min(clip.duration, ONE_SHOT_MAX[name] || clip.duration) : 1.0;
     }
     if (name === 'Walk' || name === 'Run') this.setSpeed(this.speed);
   }

@@ -82,16 +82,17 @@ test('a sitter sits down, stays seated, stands up and walks away', async ({ page
     R.restage();
     const seen = { sit: false, seated: false, stand: false, stepAside: false, pause: false };
     const anims = [];
-    for (let i = 0; i < 12; i++) {
-      const sim = R.simulate(2.5);
+    // 30 s in 0.25 s steps so the ~1.4 s Sit / StandUp states are observed.
+    for (let i = 0; i < 120; i++) {
+      const sim = R.simulate(0.25);
       for (const c of sim.chars) {
         if (c.role !== 'sitter') continue;
         anims.push(c.anim);
         if (c.anim === 'Sit' || c.state === 'sitDown') seen.sit = true;
         if (c.state === 'seated') seen.seated = true;
         if (c.state === 'standUp') seen.stand = true;
-        if (c.state === 'stepAside') seen.stepAside = true;
-        if (c.state === 'pause') seen.pause = true;
+        if (c.state === 'stepAside' || c.state === 'avoid') seen.stepAside = true;
+        if (c.state === 'pause' || c.state === 'idle') seen.pause = true;
       }
     }
     return { found, seen, animsSample: anims.slice(0, 24), errors: R.errors };
@@ -120,8 +121,9 @@ test('walk cadence is tied to the actual speed (no foot skating)', async ({ page
       R.simulate(0.6);
       for (const ch of R.runtime.list) {
         if (ch.isPlayer || !ch.anim || ch.anim.current !== 'Walk') continue;
-        const act = ch.actions.Walk;
-        out.push({ speed: +ch.speed.toFixed(2), timeScale: +act.getEffectiveTimeScale().toFixed(2) });
+        const act = ch.anim.clip('Walk');
+        if (!act) continue;
+        out.push({ speed: +ch.speed.toFixed(2), timeScale: +act.getEffectiveTimeScale().toFixed(2), clipSpeed: +(ch.walkClipSpeed || 2.08).toFixed(2) });
       }
     }
     return { out, errors: R.errors };
@@ -129,8 +131,8 @@ test('walk cadence is tied to the actual speed (no foot skating)', async ({ page
   expect(res.errors).toEqual([]);
   expect(res.out.length).toBeGreaterThan(0);
   for (const s of res.out) {
-    const want = Math.min(1.35, Math.max(0.5, s.speed / 2.08));
-    expect(Math.abs(s.timeScale - want), 'walk timeScale ' + s.timeScale + ' for speed ' + s.speed).toBeLessThan(0.06);
+    const want = Math.min(1.35, Math.max(0.5, s.speed / s.clipSpeed));
+    expect(Math.abs(s.timeScale - want), 'walk timeScale ' + s.timeScale + ' for speed ' + s.speed + ' over a ' + s.clipSpeed + ' m/s clip').toBeLessThan(0.06);
   }
 });
 

@@ -1177,7 +1177,13 @@ window.ONE_ROOM = {
   toggleDebug: () => toggleDebug(),
   setDebug: (on) => { dbg.debugOverlay = !!on; ui.setDebug(dbg.debugOverlay); return dbg.debugOverlay; },
   addDynamicObstacle: (x, z, hw, hd, h, opts) => (runtime && runtime.ready ? !!runtime.addDynamicObstacle(x, z, hw, hd, h, opts) : false),
-  setObstacleVelocity: (vx, vz) => { if (!runtime || !runtime.obstacles.length) return false; runtime.setObstacleVelocity(runtime.obstacles[runtime.obstacles.length - 1], vx, vz); return true; },
+  setObstacleVelocity: (obstacleOrVx, vx, vz) => {
+    if (!runtime || !runtime.obstacles.length) return false;
+    let entry = runtime.obstacles[runtime.obstacles.length - 1], v1 = obstacleOrVx, v2 = vx;
+    if (obstacleOrVx && typeof obstacleOrVx === 'object') { entry = obstacleOrVx; v1 = vx; v2 = vz; }
+    runtime.setObstacleVelocity(entry, v1, v2);
+    return true;
+  },
   placeObstacle: (x, z, ry = 0) => { if (!runtime || !runtime.obstacles.length) return false; runtime.placeObstacle(runtime.obstacles[runtime.obstacles.length - 1], x, z, ry); return true; },
   removeDynamicObstacle: () => { if (!runtime || !runtime.obstacles.length) return false; runtime.removeDynamicObstacle(runtime.obstacles[runtime.obstacles.length - 1]); return true; },
   seatKind: (kind) => (runtime ? runtime.seatKind(kind) : null),

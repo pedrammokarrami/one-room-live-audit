@@ -17,6 +17,12 @@ import { SEAT_POSE } from '../characters.js';
 const NPC_RADIUS = 0.29;
 const ARRIVE_TOL = 0.26;
 const SEAT_SPACING = 0.78;
+// Scratch vectors/quaternions for the seated foot plant (no allocation per frame).
+const _ikH = new THREE.Vector3(), _ikK = new THREE.Vector3(), _ikA = new THREE.Vector3();
+const _ikT = new THREE.Vector3(), _ikK2 = new THREE.Vector3(), _ikDir = new THREE.Vector3();
+const _ikPole = new THREE.Vector3(), _ikV1 = new THREE.Vector3(), _ikV2 = new THREE.Vector3();
+const _ikM = new THREE.Matrix4(), _ikQ = new THREE.Quaternion(), _ikQ1 = new THREE.Quaternion();
+const _ikQ2 = new THREE.Quaternion(), _ikQP = new THREE.Quaternion(), _ikQF = new THREE.Quaternion();
 
 export class StateMachine {
   constructor(rt, ch, states, initial) {
@@ -183,7 +189,7 @@ function makeDeskWorkerBehavior(rt, ch) {
       next(rt2, c) { return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'stepAside' : null; }
     },
     stepAside: {
-      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle', 0.25); c.faceYaw(c, seat.ry, true); },
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle', 0.25); rt2.faceYaw(c, seat.ry, true); },
       update(rt2, c) { rt2.hold(c); },
       next(rt2, c, t) { return t > 1.6 ? 'wander' : null; }
     },
@@ -569,17 +575,19 @@ export class CharacterRuntime {
     return null;
   }
 
-  /* Put a body on its real seat: the seated clip variant whose thighs slope
-     down for a taller chair (so the soles stay on the floor), and the height
-     the body has to come up by to stand its soles back on the floor. */
+  /* Put a body on its real seat. The Rocketbox clips lower Bip01 to their
+     own seated pelvis height (`sitRoot`, measured from the clips), so the
+     body is only lifted by the difference to this chair's surface; the
+     desk seats play the seated-at-a-table clips. The authored rig keeps its
+     thigh fold for a taller chair (see SEAT_VARIANTS). */
   _seatSetup(ch, seat) {
     const scale = ch.scale || 1;
     const rb = this.characters && this.characters.rb && this.characters.rb.ready ? this.characters.rb : null;
     if (rb) {
-      // Rocketbox sit clips: Bip01 sits at `sitRoot` m in the clips; move the
-      // body so the seated pelvis lands on this chair's surface.
-      ch.sitSuffix = '';
-      ch.seatLift = Math.max(-0.35, Math.min(0.35, seat.y + 0.085 * scale - rb.sitRoot * scale));
+      const g = ch.clipSet || 'M';
+      const root = (rb.sitRoot && (rb.sitRoot[g] || rb.sitRoot.M)) || 0.6;
+      ch.sitSuffix = seat.kind === 'deskTask' ? 'Table' : '';
+      ch.seatLift = Math.max(-0.35, Math.min(0.35, seat.y + SEAT_POSE.hipAboveSeat * scale - root * scale));
       return;
     }
     const high = seat.y > SEAT_POSE.highY;
@@ -901,9 +909,10 @@ export class CharacterRuntime {
     this._syncVisuals();
   }
 
-  /* How far the clip has folded into the seated pose right now: read from the
-     action's own time, so the lift of the body and the fold of the legs
-     always match the frame that is on screen. */
+  /* How far the clip has folded into the seated pose right now: the
+     controller's own one-shot progress (the same clock the state machine
+     finishes on), so the lift of the body and the fold of the legs always
+     match the frame that is on screen. */
   _seatFactor(ch) {
     if (!ch.seat || !ch.anim) return 0;
     const cur = ch.anim.current;
@@ -911,10 +920,72 @@ export class CharacterRuntime {
     if (cur !== 'Sit' && cur !== 'StandUp') return 0;
     const act = ch.anim.clip(cur);
     const clip = act && act.getClip ? act.getClip() : null;
-    const dur = clip && clip.duration ? clip.duration : 1;
-    const u = Math.min(1, Math.max(0, ((act && act.time) || 0) / dur));
+    const dur = ch.anim.oneShot ? (ch.anim.oneShotDuration || 1) : (clip && clip.duration ? clip.duration : 1);
+    const time = ch.anim.oneShot ? (ch.anim.oneShotTime || 0) : ((act && act.time) || 0);
+    const u = Math.min(1, Math.max(0, time / dur));
     const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
     return cur === 'Sit' ? e : 1 - e;
+  }
+
+  /* Keep a seated Rocketbox character's soles on the floor. The leg is a
+     two-bone chain (thigh -> calf -> foot: each child sits along its parent's
+     +X); the thigh and calf are re-solved by two-bone IK so the ankle reaches
+     the floor at its own horizontal position, bending in the plane the clip
+     already bends it in, and the foot keeps the flat world orientation the
+     clip gave it. A chair higher than the clip's ~0.5 m seat therefore
+     extends the legs to the floor instead of leaving the feet in the air. */
+  _plantFeet(ch, ankleY) {
+    const B = ch.bones, group = ch.group;
+    if (!B || !B.Bip01_L_Thigh || !group) return;
+    group.updateMatrixWorld(true);
+    for (const s of ['L', 'R']) {
+      const thigh = B['Bip01_' + s + '_Thigh'], calf = B['Bip01_' + s + '_Calf'], foot = B['Bip01_' + s + '_Foot'];
+      if (!thigh || !calf || !foot) continue;
+      _ikH.setFromMatrixPosition(thigh.matrixWorld);
+      _ikK.setFromMatrixPosition(calf.matrixWorld);
+      _ikA.setFromMatrixPosition(foot.matrixWorld);
+      if (Math.abs(_ikA.y - ankleY) < 0.003) continue;
+      _ikT.set(_ikA.x, ankleY, _ikA.z);
+      const l1 = _ikH.distanceTo(_ikK), l2 = _ikK.distanceTo(_ikA);
+      if (l1 < 1e-4 || l2 < 1e-4) continue;
+      _ikDir.subVectors(_ikT, _ikH);
+      let d = _ikDir.length();
+      if (d < 1e-4) continue;
+      _ikDir.divideScalar(d);
+      d = Math.min(l1 + l2 - 0.002, Math.max(Math.abs(l1 - l2) + 0.002, d));
+      _ikT.copy(_ikH).addScaledVector(_ikDir, d);
+      _ikPole.subVectors(_ikK, _ikH);
+      _ikPole.addScaledVector(_ikDir, -_ikPole.dot(_ikDir));
+      if (_ikPole.lengthSq() < 1e-8) {
+        _ikPole.set(Math.sin(group.rotation.y), 0, Math.cos(group.rotation.y));
+        _ikPole.addScaledVector(_ikDir, -_ikPole.dot(_ikDir));
+        if (_ikPole.lengthSq() < 1e-8) continue;
+      }
+      _ikPole.normalize();
+      const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+      const lift = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+      _ikK2.copy(_ikH).addScaledVector(_ikDir, a).addScaledVector(_ikPole, lift);
+      // remember the clip's flat foot orientation before the leg moves
+      _ikQF.setFromRotationMatrix(_ikM.extractRotation(foot.matrixWorld));
+      // thigh: swing the knee onto the solved point
+      _ikQ1.setFromUnitVectors(_ikV1.subVectors(_ikK, _ikH).normalize(), _ikV2.subVectors(_ikK2, _ikH).normalize());
+      _ikQP.setFromRotationMatrix(_ikM.extractRotation(thigh.parent.matrixWorld));
+      _ikQ.setFromRotationMatrix(_ikM.extractRotation(thigh.matrixWorld)).premultiply(_ikQ1);
+      thigh.quaternion.copy(_ikQP.invert()).multiply(_ikQ);
+      thigh.updateWorldMatrix(false, true);
+      // calf: swing the ankle onto the floor target
+      _ikK.setFromMatrixPosition(calf.matrixWorld);
+      _ikA.setFromMatrixPosition(foot.matrixWorld);
+      _ikQ2.setFromUnitVectors(_ikV1.subVectors(_ikA, _ikK).normalize(), _ikV2.subVectors(_ikT, _ikK).normalize());
+      _ikQP.setFromRotationMatrix(_ikM.extractRotation(thigh.matrixWorld));
+      _ikQ.setFromRotationMatrix(_ikM.extractRotation(calf.matrixWorld)).premultiply(_ikQ2);
+      calf.quaternion.copy(_ikQP.invert()).multiply(_ikQ);
+      calf.updateWorldMatrix(false, true);
+      // foot: keep its flat world orientation
+      _ikQP.setFromRotationMatrix(_ikM.extractRotation(calf.matrixWorld));
+      foot.quaternion.copy(_ikQP.invert()).multiply(_ikQF);
+      foot.updateWorldMatrix(false, true);
+    }
   }
 
   _fixedStep(h) {
@@ -1032,7 +1103,9 @@ export class CharacterRuntime {
     // Keep the crowd agent on the body that was actually resolved by physics.
     if (Math.hypot(res.x - ap.x, res.z - ap.z) > 0.18) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
     if (ch.anim) {
-      const want = ch.speed > 2.2 ? 'Run' : ch.speed > 0.14 ? 'Walk' : 'Idle';
+      // A slow first step (the crowd agent still accelerating out of a stop)
+      // is a walk, not a stand: only a truly stopped body is idle.
+      const want = ch.speed > 2.2 ? 'Run' : ch.speed > 0.05 ? 'Walk' : 'Idle';
       ch.anim.play(want, 0.2);
       ch.anim.setSpeed(ch.speed);
     }
@@ -1121,9 +1194,14 @@ export class CharacterRuntime {
       if (!ch.group) continue;
       let y = 0;
       if (ch.actor) y = Math.max(0, this.physics.position(ch.actor).y - PHYS.groundOffset);
-      if (ch.seat && ch.seatLift) y += ch.seatLift * this._seatFactor(ch);
+      const factor = ch.seat ? this._seatFactor(ch) : 0;
+      const lift = (ch.seat && ch.seatLift) ? ch.seatLift * factor : 0;
+      y += lift;
       ch.renderY = y;
       ch.group.position.set(ch.x, y, ch.z);
+      ch.group.rotation.y = ch.yaw;
+      // Seated feet stay on the floor (a taller chair extends the legs).
+      if (ch.seat && factor > 0.001) this._plantFeet(ch, y - lift + 0.105 * (ch.scale || 1));
     }
   }
 
@@ -1250,7 +1328,9 @@ export class CharacterRuntime {
      every supported seating type can be exercised on the real anchor. */
   seatKind(kind) {
     if (!this.ready || !this.layoutReady) return { ok: false };
-    const sitter = this.list.find(c => !c.isPlayer && c.seat);
+    // Prefer a real sitter so the sitter seat kind is exercised by the role
+    // the tests (and the UI) call a sitter.
+    const sitter = this.list.find(c => !c.isPlayer && c.role === 'sitter') || this.list.find(c => !c.isPlayer && c.seat);
     if (!sitter) return { ok: false, reason: 'no-sitter' };
     const seat = this.seats.find(s => s.kind === kind && (!s.reservedBy || s.reservedBy === sitter) && (!s.occupiedBy || s.occupiedBy === sitter));
     if (!seat) return { ok: false, reason: 'no-seat-of-kind' };
@@ -1265,7 +1345,7 @@ export class CharacterRuntime {
     sitter.sm = makeSitterBehavior(this, sitter);
     this.teleportChar(sitter, seat.approach.x, seat.approach.z, false);
     this._placeAgent(sitter);
-    return { ok: true, seat: seat.id, kind: seat.kind, x: seat.x, z: seat.z };
+    return { ok: true, seat: seat.id, kind: seat.kind, x: seat.x, z: seat.z, sitter: sitter.id };
   }
 
   /* ---------------- state for the debug overlay & tests ---------------- */

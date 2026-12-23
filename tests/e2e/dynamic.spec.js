@@ -80,7 +80,7 @@ test('every registered seating kind can be sat on, reached and left', async ({ p
         if (!r || !r.ok) continue;
         const sim = R.simulate(6);
         const s = R.snapshot;
-        const c = s.chars.find(x => x.role === 'sitter');
+        const c = s.chars.find(x => x.id === r.sitter) || s.chars.find(x => x.role === 'sitter');
         const seat = s.seats.find(x => x.id === r.seat);
         if (!c || !seat) { fails.push(kind + ': sitter/seat vanished'); continue; }
         const onAnchor = Math.hypot(c.x - seat.x, c.z - seat.z) < 0.32;
@@ -90,9 +90,10 @@ test('every registered seating kind can be sat on, reached and left', async ({ p
         }
         if (sim.simulation.penetrations > 0) fails.push(kind + ': ' + sim.simulation.penetrations + ' penetrations while sitting');
         done[kind] = true;
-        // stay seated long enough to stand up again
+        // stay seated long enough to stand up again; a sitter far from the
+        // player runs its AI at up to 1/3 rate (LOD), so allow 60 s
         let stood = false;
-        for (let i = 0; i < 14; i++) {
+        for (let i = 0; i < 40; i++) {
           R.simulate(1.5);
           const cur = R.snapshot.chars.find(x => x.id === c.id);
           if (cur.state === 'standUp' || cur.state === 'stepAside' || cur.state === 'pause' || cur.state === 'toSeat') { stood = true; break; }

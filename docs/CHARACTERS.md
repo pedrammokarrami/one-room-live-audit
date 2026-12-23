@@ -1,5 +1,12 @@
 # AIGAMERIA Character Engine — NPC & Player rebuild
 
+> **Current cast (later commit):** the RPM avatar + procedural clips described
+> in this document were replaced by the Microsoft Rocketbox Business cast
+> (10 characters, 32 clips, FBX animations, seat-foot IK). See
+> `docs/ANIMATION_ASSETS.md` (UPDATE section) and `docs/ACCEPTANCE_M04.md`
+> for what runs now and the measured seats; the procedural path remains as
+> the fallback.
+
 Branch `feature/character-ai` · baseline `feature/realism-engine` (`ff8600b`) · the
 repository's own default branch untouched. Mission 02 continues this architecture.
 
