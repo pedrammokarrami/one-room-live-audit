@@ -131,7 +131,7 @@ export function makeEmployeeBehavior(rt, ch) {
     const intent = c.intent;
     const host = c.place && c.place.host;
     if (brain && intent) {
-      if (intent.helpRequest && host) brain.resolveBlocker(host.profile ? host.profile.id : null, { time: rt2.time });
+      if (ok && intent.helpRequest && host) brain.resolveBlocker(host.profile ? host.profile.id : null, { time: rt2.time });
       brain.completeTask(intent, { time: rt2.time, ok });
       if (ok && host && !intent.helpRequest) brain.handoffTask(intent, host, { time: rt2.time });
     }
@@ -518,7 +518,7 @@ export function makeStageEmployeeBehavior(rt, ch) {
     const intent = c.intent;
     const host = c.place && c.place.host;
     if (brain && intent) {
-      if (intent.helpRequest && host) brain.resolveBlocker(host.profile ? host.profile.id : null, { time: rt2.time });
+      if (ok && intent.helpRequest && host) brain.resolveBlocker(host.profile ? host.profile.id : null, { time: rt2.time });
       brain.completeTask(intent, { time: rt2.time, ok });
       if (ok && host && !intent.helpRequest) brain.handoffTask(intent, host, { time: rt2.time });
     }

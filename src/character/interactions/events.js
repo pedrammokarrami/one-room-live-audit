@@ -18,6 +18,11 @@ export class InteractionBus {
     this.open = new Map();      // host char id -> request
     this.serial = 1;
     this.completed = 0;
+    // Cumulative counts and the last completed event per kind are kept
+    // beyond the bounded rolling log, so a long shift does not lose which
+    // professional scenarios happened (the log itself stays bounded).
+    this.counts = {};
+    this.lastByKind = {};
   }
 
   /* The visitor asks the host for help. The host's behaviour sees the request
@@ -59,14 +64,17 @@ export class InteractionBus {
     this.open.delete(host.id);
     host.consultRequest = null;
     this.completed++;
-    this.log.push({
+    const entry = {
       id: req.id, t: +time.toFixed(1), from: req.from, to: req.to,
       fromProfile: req.fromProfile, toProfile: req.toProfile,
       topic: req.topic, kind: req.kind,
       answered: req.answeredAt !== undefined ? +(req.answeredAt - req.time).toFixed(1) : null,
       duration: +(time - req.time).toFixed(1), outcome
-    });
+    };
+    this.log.push(entry);
     if (this.log.length > 120) this.log.shift();
+    this.counts[entry.kind] = (this.counts[entry.kind] || 0) + 1;
+    this.lastByKind[entry.kind] = entry;
     return req;
   }
 
@@ -83,13 +91,12 @@ export class InteractionBus {
   }
 
   snapshot() {
-    const kinds = {};
-    for (const e of this.log) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
     return {
       open: this.open.size,
       completed: this.completed,
-      kinds,
-      scenarios: Object.keys(kinds).length,
+      kinds: Object.assign({}, this.counts),
+      scenarios: Object.keys(this.counts).length,
+      lastByKind: Object.assign({}, this.lastByKind),
       events: this.log.slice(-48)
     };
   }
