@@ -10,7 +10,8 @@ Built with **HTML5, CSS3, vanilla JavaScript and Three.js r164** (ES modules via
 
 - In FreeMilk, tap **Run** in the chat toolbar (or **Publish** in Project Details for a public link).
 - On any static host, serve this folder as-is (`index.html` is the entry point).
-- URL overrides: `?quality=mobile` forces the lightweight tier (no composer / SSAO / area lights, pixel ratio 0.95); `?quality=desktop` forces SSAO + bloom + SMAA and a higher pixel ratio. Without the parameter, coarse pointers or widths under 900 px select the mobile tier.
+- **Quality profiles** — the chip in the top bar (or `ONE_ROOM.setQuality('low'|'medium'|'high')`) steps between LOW, MEDIUM and HIGH, and the choice is remembered. Without a choice, the profile is detected from the device: a phone or a touch device selects **LOW**, a desktop GPU with ≥ 8 cores selects **HIGH**, anything else stays **MEDIUM**. The chip always states the profile that is rendering, which features it includes and why it was chosen; an adaptive step-down (if FPS holds below 24) steps the profile down one level and says so.
+- URL overrides: `?quality=low|medium|high` (legacy `?quality=mobile|desktop` still map to low/high) and `?still=1` for deterministic framing with no gate or HUD. The FreeMilk preview server redirects `/` to `/index.html` and drops a query string, so put the query on `index.html?...` directly.
 - An internet connection is needed for Three.js r164 (jsDelivr) and the Google Fonts (optional; fonts fall back gracefully). All 3D models and the HDR environment are local in `assets/`.
 
 ## Controls
@@ -37,35 +38,57 @@ Walk close to a desk, screen, vitrine or display wall: a prompt appears. Inspect
 - **Ten startup departments** (bottom dock; `All` shows the whole company as ten populated pods):
   `Think Tank & Strategy`, `Product Development`, `R&D Lab`, `Marketing & Growth`, `Sales & Business Development`, `Customer Support`, `Finance & Operations`, `Human Resources & Talent`, `Meeting & Conference`, `CEO & Founder Office`.
 - **Transformation** — selecting an identity or department starts a cinematic camera move and a veil sweep. The old layout sinks into the floor, the room's materials, glazing frames, LEDs, light colours, exposure, environment intensity, fog, sky, city lights, sun shafts and dust are retuned, and the new layout rises into place in the same geometry. The character receives a new outfit palette.
-- **People** — one controllable third-person character plus NPCs driven by a real GLB asset:
-  - `assets/models/avatar.glb` — a rigged, realistic human avatar (Ready Player Me sample from the three.js examples). Every person in the room is a skeleton-cloned instance of this avatar.
-  - `assets/models/rig_source.glb` — the three.js Soldier example. It is **not loaded at runtime** any more; it is kept as an optional reference rig.
-  - Seven skeletal clips — `Idle`, `Walk`, `Run`, `Type`, `Talk`, `Listen`, `Present` — are authored procedurally at load on the avatar's own bind skeleton and played through `AnimationMixer` per character. (Earlier `SkeletonUtils.retargetClip` against Mixamo failed badly on this avatar; the clips are now generated directly, so there is no cross-rig retargeting.)
-  - Activities: typing at a workstation, walking a route, talking, listening, presenting. Outfits are recoloured per identity and per suit index; every character has a full skeleton per skinned mesh and the main character wears a matching suit.
+- **People** — one controllable third-person character plus NPCs, drawn and animated with the **Microsoft Rocketbox** Business cast (MIT, `microsoft/Microsoft-Rocketbox`):
+  - **Ten employees, ten professions, ten brains.** The room is staffed by a named workforce (`src/character/roster.js`): an AI researcher, software engineer, robotics engineer, 3D artist, cybersecurity expert, data scientist, hardware engineer, project manager, UX designer and QA engineer. Each owns a Rocketbox model of its own, a palette, a build, worn equipment (research tablet, test clipboard, headphones, headset, tool pouch, glasses, lab badge), a personality, expertise, goals, a work schedule, relationships and a department. Every employee is assigned to its department's registered workstation; in the Startup overview all ten pods are staffed, in the Technology R&D Lab they occupy the six groups' benches. See `docs/WORKFORCE.md`.
+  - **Independent AI controllers.** Every NPC — employees and supporting staff — carries an `NpcBrain` (`src/character/ai/brain.js`): needs, a weighted work-schedule phase, memory, relationships and performance, deciding at decision points with a local utility engine over the profession task library. No cloud call is made; decisions are deterministic per seed. An optional asynchronous planner can be supplied with `ONE_ROOM.setPlanner(fn)`, but the room never waits for it. Employees work, review, inspect, walk the floor, take breaks and seek out the colleague their relationship names, with a recorded topic.
+  - **Appearance.** Because the cast's textures are not imported, `src/character/appearance.js` restores what the texture used to carry: eyes built on the rig's own eye bones, brows, glasses, headphones, a support headset, a collar/tie/lapel set, a lab badge and lanyard, a tool pouch, a wrist device and a carried tablet or clipboard. Each accessory group is one merged vertex-coloured mesh per anchor; hand props are put away while seated at a keyboard. Torso/arm bone lengths and build scale vary per person, and a small procedural head gaze plays on top of the clips.
+  - `assets/rocketbox/chars/` — 10 rigged Business avatars (`Business_Male_01..06`, `Business_Female_01..04`), 81-bone 3ds Max Biped rigs in FBX centimetres. Every person in the room is a skeleton-cloned instance of one of them and keeps its real height (172.9–182.3 cm native).
+  - `assets/rocketbox/anim/` — 28 Rocketbox animation FBX files (32 files in the folder) loaded as 16 logical clips × 2 genders: `Idle`, `Walk`, `Run`, `StartWalk` / `StopWalk`, `Sit` / `StandUp` / `SitIdle` / `SitIdleTable` / `SitType` (seated at a chair or at a table), `Type` (standing at a table), `Talk`, `Listen`, `Present` / `Interact`, `Turn`. Clips bind by bone name on each character's own hierarchy through one `AnimationMixer` rooted at the model; the root `Bip01.position` keeps the vertical sit/stand drop, while X/Z and facing stay with the capsule, NavMesh and seat anchor.
+  - Seated seats play the Rocketbox seated clips for their kind (desk seats use the seated-at-a-table clips), the pelvis is lifted to the seat surface from the clip's seated height, and a two-bone leg IK keeps the soles on the floor (including the taller armchair). Textures are not imported: the three material slots (body / head / hair) are recoloured per employee or per identity. Walk/Run cadence follows the character's actual speed against the Rocketbox clip speeds (1.21 / 2.77 m/s).
+  - `assets/models/avatar.glb` — the Ready Player Me sample from the three.js examples: the **fallback** cast, with its procedural skeletal clips, if the Rocketbox cast cannot be loaded. `assets/models/rig_source.glb` (Soldier) is an optional reference rig, not loaded at runtime.
+  - Activities: working at a desk (seated, with a typing-style sit clip and a look-around pause), walking a route, talking, listening, presenting, sitting down / standing up / walking away, and the employee loop — review at the desk, inspect a station, walk the floor, take a break, consult a colleague and return.
   - Ground movement, collisions with furniture / walls, and keyboard (WASD / arrows, Shift to run) or touch joystick control, plus drag-to-look and pinch/wheel zoom.
 - **Furniture & props** — every object is procedural PBR geometry built from reusable builders: desks, drawer pedestals, monitors, laptops, keyboards, task and conference chairs, lounge chairs, sofas, meeting tables (round and rectangular), coffee/side tables, credenzas, bookshelves with instanced books, plants with instanced leaves, floor lamps, globe and linear pendants, rugs, whiteboards, display walls, interactive vitrines, robot arms, server racks, oscilloscopes, ring lights, camera rigs, photo backdrops, product plinths, safes, decanters, coffee stations and acoustic ceiling clouds. Static meshes are merged per material into <= 41 batches per layout (683 meshes in Startup All) and per-layout geometry, bone textures and prop textures are disposed on every teardown.
 - **Screens** — 15 distinct live CanvasTexture dashboard renderers (strategy matrix, design artboards, code console, neural field, growth charts, CRM, ticket queue, finance, operations, people, wellbeing, meeting, executive overview, brand system and library). A `ScreenManager` redraws up to 3 active screens at 5 Hz, so walls and monitors feel alive.
-- **Rendering** — PBR metallic/roughness materials with procedural colour/normal maps, HDR environment via PMREM, ACES filmic tone mapping, 2048² PCF soft shadows (1024² on mobile), two `RectAreaLight` window sources, sun + hemisphere + cove/fill lights, screen-space ambient occlusion (desktop), Unreal bloom, SMAA, additive sun shafts and drifting dust rendered as an overlay pass.
-  - **Mobile tier** (`?quality=mobile`, or coarse pointer / width < 900): pixel ratio 0.95, direct renderer (no composer), `RectAreaLight`s and cove/entry lights hidden, lifted hemisphere/ambient fill, `renderer.debug.checkShaderErrors = false` to avoid a WebKit null-info-log frame drop, no SSAO/SMAA. `?quality=desktop` forces the full pipeline (SSAO, bloom, SMAA, pixel ratio up to 1.55).
-  - If sustained FPS drops below 23 for a few seconds on the desktop pipeline, an adaptive fallback disables SSAO and lowers resolution.
+- **Rendering** — a shared, profile-driven realism engine (`src/quality.js`, `src/realism.js`): PBR metallic/roughness materials with procedural colour, normal **and roughness** maps, metre-correct world tiling (floors 2.4 m, walls 2.2 m, ceiling 3.0 m), ACES filmic tone mapping with per-identity exposure, a **room-matched interior light probe** (PMREM from a box painted with the identity's own palette, glazing band, mullions and cove strips) so glass and metal reflect this room rather than a stock sky, physically scaled lights (directional sun 1.9–2.3 along the identity's sun direction, hemisphere, small flat ambient, two `RectAreaLight` glazing sources, cove fixtures at 4.2 m, and floor-bounce fills on HIGH), soft shadows (4096² / 2048² / 1024² PCFSoft), ground-truth ambient occlusion (GTAO, MEDIUM/HIGH), controlled bloom (threshold ≥ 2.2, strength ≤ 0.08), display-referred grade, SMAA, **contact occlusion decals** under furniture and people, and additive sun shafts plus drifting dust rendered as an overlay pass.
+  - **LOW** (selected on phones, WebGL1 and software rasterisers): pixel ratio 1.0, 1024² PCFSoft shadows, no GTAO/bloom/grade/SMAA and no area lights — 2 cove fixtures and a lifted hemisphere/ambient (`interiorFill` in the profile) keep the room readable; 58 FPS on an iPhone. Texture authoring at 0.5×, anisotropy 4.
+  - **MEDIUM**: GTAO, bloom 0.075, grade, SMAA, 2048² shadows, area lights, pixel ratio 1.35 (27 FPS on an iPhone).
+  - **HIGH**: GTAO at 16 samples, 4096² shadows, bloom 0.055, refraction (`transmission`) on vitrine panes only, 4 cove + 2 bounce fixtures, pixel ratio 1.9 on desktop (capped at 1.35 on a mobile GPU; 19 FPS on an iPhone). It targets desktop GPUs.
+  - If sustained FPS drops below 24 after the intro, the engine steps the whole profile down one level, re-applies it and reports the change in the HUD and a toast.
+  - Full architecture decisions, measurements, licences and **honest limitations** (no ray-traced GI, no planar floor reflector, no KTX2, camera-authoring caveats) are in `docs/REALISM.md` and `docs/PERFORMANCE.md`. This is Unreal Engine 5-*inspired archviz*, not parity.
 
 ## Project layout
 
 ```
-index.html            UI shell, import map, gate, HUD, inspector, veil, help
+index.html            UI shell, import map, gate, HUD, quality chip, inspector, veil, help
 styles.css            editorial glass UI, responsive phone layout, animations
-src/main.js           boot, render pipeline, player/camera, transitions, input, test API
+src/main.js           boot, profile bootstrap, player/camera, transitions, input, still mode, test API
+src/quality.js         quality profiles (LOW/MEDIUM/HIGH) + device capability probe
+src/realism.js         realism engine: renderer, interior light probe, post chain, contact occlusion, stats
 src/data.js           identities, departments, copy, lighting presets, outfits
 src/architecture.js   persistent room shell, sky shader, city skyline, lights, atmosphere
-src/textures.js       seeded procedural colour + normal textures (wood, stone, fabric, rugs, art, skyline)
-src/materials.js      PBR material library and per-identity architecture presets
+src/textures.js       seeded procedural colour + normal + roughness textures, quality-scaled, registry
+src/materials.js      PBR material library, world-scale tiling, per-identity architecture presets
 src/screens.js        15 live dashboard renderers + ScreenManager
 src/furniture.js      reusable furniture builders + kit primitives
 src/props.js          equipment, laboratory, studio and decor objects
 src/departments.js    focus layouts and pod layouts for every builder + All overview
-src/characters.js     GLB load, procedural skeletal clips, outfit palettes, NPC/system animation
-src/ui.js             DOM interface controller, joystick
-assets/               local GLB + HDR assets
+src/characters.js     Rocketbox cast load, procedural RPM fallback clips, outfit palettes
+src/character/         AIGAMERIA character engine: physics.js (Rapier), navigation.js (NavMesh/Crowd),
+                       locomotion.js (AnimationMixer cadence, one-shot spans), runtime.js (body, seat IK,
+                       role behaviours), rocketbox.js (Business cast, FBX clips, mixer, palettes),
+                       roster.js (ten employees), ai/brain.js (per-NPC utility brain),
+                       tasks/library.js, behaviors/employee.js, interactions/events.js,
+                       assignments.js, appearance.js (face, equipment, proportions)
+tests/e2e/             Playwright: 34-layout sweep, collision, navigation, behaviour, animation, workforce
+tests/pipeline/        Playwright: NavMesh build/store/validate for all layouts
+tools/serve.mjs        local static server for the tests
+assets/                local Rocketbox FBX cast + animations, fallback GLB + HDR assets
+tests/selftest.html    20 pure-logic checks (profiles, detection, materials, texture pipeline)
+docs/REALISM.md        architecture decisions, evidence, licences, honest limitations
+docs/PERFORMANCE.md    measurements for LOW/MEDIUM/HIGH and all 34 layouts
+docs/CHARACTERS.md     character engine architecture, test plan and final report
+docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipment, limitations
 ```
 
 ### Asset / scene contract (future GLB replacement)
@@ -83,6 +106,11 @@ Layouts never touch renderer, camera or UI. A builder is simply
 ONE_ROOM.state                  // identity, dept, entered, transitioning, camMode...
 ONE_ROOM.stats                  // fps, drawCalls, triangles, npcCount, interactions...
 ONE_ROOM.errors                 // captured runtime errors
+ONE_ROOM.quality                // active profile: id, label, source, reason, feature list
+ONE_ROOM.performance            // fps, frame-time avg/p50/p95/max, textures, textureMB, heap
+ONE_ROOM.exposure               // last measured exposure (see recalibrate)
+ONE_ROOM.setQuality('low')      // switch profile, re-apply it, report it in the chip
+ONE_ROOM.recalibrate()          // opt-in: measure the frame and stop the exposure down
 ONE_ROOM.enter()                // same as clicking Enter
 ONE_ROOM.setIdentity('techlab') // cinematic transition (instant before entering)
 ONE_ROOM.setDepartment('lab')   // cinematic department focus
@@ -94,22 +122,55 @@ ONE_ROOM.interactNearest()      // force-inspect the nearest interactive object
 ONE_ROOM.engage()
 ONE_ROOM.cinematic()
 ONE_ROOM.charactersInfo
+ONE_ROOM.workforce            // employees, brains, workstation assignments, interaction log
+ONE_ROOM.roster               // the ten authored employee profiles
+ONE_ROOM.inspectEmployee(name) // one employee: brain state, memories, relationships
+ONE_ROOM.aiEvents             // consultation log (from, to, topic, duration, outcome)
+ONE_ROOM.setPlanner(fn)       // optional async high-level planner; never required
+ONE_ROOM.timing               // load marks in ms (materials, architecture, ... ready)
 ```
+
+`?still=1` (on `index.html?...`) skips the gate and the intro, hides the HUD and pins the camera to
+`x,y,z` looking at `lx,ly,lz` with `fov`, for identical before/after framing (`character=1` shows the main character, which is hidden by default in this mode).
 
 ## Assets & credits
 
 - **Three.js r164** — MIT, loaded from jsDelivr.
-- **avatar.glb** — `readyplayer.me.glb` from the official three.js examples (`examples/models/gltf`), a Ready Player Me sample avatar. Check Ready Player Me's terms before commercial redistribution.
+- **Microsoft Rocketbox** — 10 Business characters and 28 animation FBX files (`assets/rocketbox/`, MIT licence, https://github.com/microsoft/Microsoft-Rocketbox). The characters' textures are not imported; the body / head / hair slots are recoloured at runtime.
+- **avatar.glb** — `readyplayer.me.glb` from the official three.js examples (`examples/models/gltf`), a Ready Player Me sample avatar. It is the fallback cast (with its procedural clips) if the Rocketbox cast cannot be loaded. Check Ready Player Me's terms before commercial redistribution.
 - **rig_source.glb** — `Soldier.glb` from the official three.js examples (Mixamo). Kept as an optional reference rig; it is not loaded at runtime. Mixamo content is subject to Adobe's Mixamo terms.
 - **venice_sunset_1k.hdr** — HDRI from the official three.js examples (originally Poly Haven, CC0). A generated `RoomEnvironment` is used as fallback if the HDR fails.
 - Every texture, screen, board and piece of furniture in the room is generated at runtime by this project's own code.
 
 ## Verification status (read honestly)
 
-Live browser verification was run against this branch (`audit-live-acceptance`) in the FreeMilk in-app browser on an iPhone (WebKit), using raw.githack pinned commit URLs because the FreeMilk preview publish tool was not offered in that chat session. The branch is public at `https://github.com/pedrammokarrami/one-room-live-audit`; the audited build is commit `42fdc72` (pinned preview: `https://raw.githack.com/pedrammokarrami/one-room-live-audit/42fdc72213216daf1f9bbf776627d8a042f29904/index.html`).
+Three passes exist.
 
-- Verified live: all four identities and all of their departments plus `All` (Startup 10, Tech R&D 6, Psychology 4, HQ 10) with real cinematic transitions, 0 runtime errors, 38–50 FPS on the mobile tier, working prompts / `E` / inspector / Engage cycling / Escape, working cinematic tour and exit, WASD + Shift + collision, joystick + touch-look + prompt-tap on a 393 × 852 phone viewport, and `?quality=desktop` (SSAO + SMAA + 1.55 pixel ratio) at 17 FPS on the phone GPU.
-- Fixed during the audit: a crash on the Finance department (`mats` undeclared), a WebKit null-info-log frame drop on shader first use, layout interactions never being registered (no prompts or inspections), memory leaks on every transformation (per-layout geometry, per-NPC skeleton bone textures, uncached rack / oscilloscope / backdrop textures), a framing issue in the CEO office, and the joystick covering the mobile inspector.
-- Not verified on real iPad or Android hardware; iPad (1024 × 768) and Android (412 × 915) were only covered by the responsive CSS and desktop / phone viewport checks. No video recording was captured; evidence is numeric traces plus screenshots in the audit report.
+**Pass 1 — audit of the existing room** (branch `audit-live-acceptance`, tip `393419c`; pinned audited
+build `42fdc72`, public at
+`https://github.com/pedrammokarrami/one-room-live-audit`, pinned preview
+`https://raw.githack.com/pedrammokarrami/one-room-live-audit/42fdc72213216daf1f9bbf776627d8a042f29904/index.html`),
+verified in the FreeMilk in-app browser on an iPhone (WebKit):
 
-Known deliberate limits: characters stand rather than sit (no reliable seated clip was available in the open assets); one avatar mesh is re-coloured and re-scaled for the whole cast rather than loading several character GLBs; procedural people/room are not scanned assets. Everything else listed above is implemented in code.
+- Verified live: all four identities and all of their departments plus `All` (Startup 10, Tech R&D 6, Psychology 4, HQ 10) with real cinematic transitions, 0 runtime errors, 38–50 FPS, working prompts / `E` / inspector / Engage cycling / Escape, cinematic tour and exit, WASD + Shift + collision, joystick + touch-look + prompt-tap on a 393 × 852 phone viewport, and `?quality=desktop` at 17 FPS on the phone GPU.
+- Fixed during that audit: a crash on the Finance department (`mats` undeclared), a WebKit null-info-log frame drop on shader first use, layout interactions never being registered, memory leaks on every transformation, a framing issue in the CEO office, and the joystick covering the inspector.
+- That pass is also **evidence baseline**: `?quality=` there was read from `location.search`, which the preview server strips on `/` → `/index.html`, so the baseline documented behaviour for the query was not actually exercised on the preview.
+
+**Pass 2 — realism engine** (this branch, `feature/realism-engine`):
+
+- `tests/selftest.html` — **20 / 20** pure-logic checks pass (profiles distinct and rank-ordered, AO off on LOW, bloom thresholds, mobile → LOW, strong desktop → HIGH, unknown desktop → MEDIUM, software rasteriser → LOW, WebGL1 → LOW, manual override reported, legacy aliases, pixel-ratio budget, profile descriptions, material library coverage, texture scale / toggle / tiling / cache).
+- All **34** layouts (4 identities × (All + departments)) were switched to in the browser with **zero runtime errors**; draw calls, people and interactions per layout are tabulated in `docs/PERFORMANCE.md` §3. Draw batches stay at 41 for Startup All and 34 for HQ All, unchanged from the baseline merge budget.
+- Quality profiles measured on this iPhone (WebKit, 393 × 852): **LOW 58 FPS** (p95 33 ms, pixel ratio 1.0), **MEDIUM 27 FPS** (p95 42 ms, 1.35), **HIGH 19 FPS** (p95 65 ms, 1.35 capped on the mobile GPU; 12 FPS without the cap at 1.9). LOW is a mobile profile; MEDIUM and HIGH target desktop GPUs and say so in the HUD chip.
+- Load marks (`ONE_ROOM.timing`): materials 0.7–0.9 s, architecture 0.75–1.0 s, environment 2.1–2.8 s, characters 3.3–5.8 s, layout 4.5–6.5 s, ready 4.5–6.5 s.
+- Before/after screenshots at identical camera positions are listed in `docs/REALISM.md` §8 (Startup `all` and HQ `ceo` HIGH pairs are complete; Techlab `ai` and Psychology `therapy` baseline frames exist but their after frames were not captured — a gap).
+- Fixes made during pass 2: the Finance department crash path and every other per-pod rug merge (removed in the overview only), the roughness-map double-multiply that made floors mirror-like, the bloom spill that read as a white floor band, the cove fixtures clipping the ceiling baffles, screens/LEDs ignoring tone mapping, and per-pod accent lights summing into a blow-out in the overview.
+- **Not verified:** Android Chrome, desktop Chrome/Edge/Safari, real iPad hardware, or any real WebGPU path. Android and desktop were covered by the capability-probe logic and responsive CSS only. No video recording was captured; evidence is numeric traces plus screenshots.
+
+**Pass 3 — character engine & Rocketbox cast** (branch `feature/character-ai`; details in `docs/CHARACTERS.md`, `docs/ACCEPTANCE_M04.md`, `docs/ANIMATION_ASSETS.md`):
+
+- The character engine runs on Rapier (kinematic capsules), Recast/Detour (NavMesh, TileCache obstacles, crowd) and one `AnimationMixer` per character; role state machines drive workers, sitters, talkers, listeners, presenters and walkers, with seat reservation, approach/turn/sit/stand/step-aside states and stuck recovery.
+- Pass 3 swapped the cast to Microsoft Rocketbox: 10 Business characters and 32 clips, loaded live with 0 runtime errors. The root `Bip01` track and the mixer root were fixed (the first Rocketbox pass lost the sit-drop track, so its seated poses floated); the seated pose now lands the pelvis 0.085 × scale above the seat with the soles on the floor for desk, meeting and armchair seats (measured live: desk/meeting pelvis 0.578–0.582 m over 0.495 m seats, armchair 0.712 m over 0.625 m, ankles 0.101–0.106 m, toes 0.005–0.019 m), and a two-bone leg IK plants the feet on the taller armchair.
+- **CI green on `8735e1f`** — https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51334702317 (push job 23m 35s; the pull-request job for the same commit also passed): NavMesh pipeline **2/2** (all 34 layouts validated, stored mesh imported) and character engine **25/25** — dynamic 4/4 (seven seat kinds registered, all seven sat on and stood back up; one and two moving obstacles avoided with bounded tile rebuilds), engine 5/5 (worker, walker, sitter, walk cadence at the Rocketbox clip speed, blocked NPC), layouts 3/3 (**34/34 layouts PASS**, player walls/NPC, crowd passage), Mission 03 5/5 (walking, turn in place, sitting, behaviour, retarget) and scenarios S1–S8 8/8. The `playwright-results` artifact (46.5 MB) carries `results.json`, the HTML report, `per-layout-report.json`, the screenshots and the mission03/scenarios videos.
+- **Remaining limits (non-blocking):** no dedicated typing clip exists in Rocketbox (a seated-at-table idle is used), the seated clips recline the torso ~18° as authored, the cast's textures are recoloured rather than imported, the ten-stage evidence is the CI videos plus the live probes rather than one dedicated recording, and the branch has since gained two workforce commits from another chat (`838b731`, `5c3800f`) outside this pass.
+
+Known deliberate limits (see `docs/REALISM.md` §9): no ray-traced GI or screen-space reflections, no KTX2 compression, refraction only on HIGH for vitrines, the Rocketbox cast has no typing or finger animation (seated workers use a seated-at-table idle; the ~18° authored recline is kept), the cast's textures are recoloured, and the room's textures are procedural rather than scanned. This is Unreal Engine 5-*inspired* architectural rendering, not engine parity.

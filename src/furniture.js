@@ -222,9 +222,19 @@ export function createFurnitureKit(mats, screenManager) {
   K.uploadTexture = T.keepTexture;
 
   K.matOf = (v) => (v && v.isMaterial) ? v : (mats[v] || mats.walnut);
+  /* Accent light lines used to be unlit, unexposed colour — which is what made
+     strips and halos read as neon. They are now tone-mapped emitters so the
+     room's exposure and grade govern how bright they can be. */
   K.glowMat = (color = '#ffd6a4', opacity = 1) => {
     const key = color + '_' + opacity;
-    if (!glowCache.has(key)) glowCache.set(key, new THREE.MeshBasicMaterial({ color, toneMapped: false, transparent: opacity < 1, opacity, fog: false }));
+    if (!glowCache.has(key)) {
+      const m = new THREE.MeshStandardMaterial({
+        color: 0x050505, emissive: new THREE.Color(color), emissiveIntensity: 1.35 * (0.55 + 0.45 * opacity),
+        roughness: 0.45, metalness: 0.0, envMapIntensity: 0.4,
+        transparent: opacity < 1, opacity, depthWrite: opacity >= 1
+      });
+      glowCache.set(key, m);
+    }
     return glowCache.get(key);
   };
   K.add = (parent, mesh, x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0) => {
@@ -357,7 +367,7 @@ export function createFurnitureKit(mats, screenManager) {
     K.add(g, K.rbox(w + 0.04, h + 0.04, 0.045, 0.014, mats.screenBezel, true, true), 0, 0, -0.014);
     K.add(g, K.box(w + 0.015, h + 0.015, 0.012, mats.screenBezel), 0, 0, 0.011);
     let mat;
-    if (o.item) mat = new THREE.MeshBasicMaterial({ map: o.item.texture, toneMapped: false });
+    if (o.item) mat = mats.screenPanel(o.item.texture, { intensity: o.glow ?? 1.25 });
     else mat = mats.screenOff;
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     screen.position.set(0, 0, 0.019); g.add(screen);
@@ -391,7 +401,7 @@ export function createFurnitureKit(mats, screenManager) {
     let mat;
     if (o.spec) {
       const item = screenManager.create(o.spec); if (o.screens) o.screens.push(item);
-      mat = new THREE.MeshBasicMaterial({ map: item.texture, toneMapped: false });
+      mat = mats.screenPanel(item.texture, { intensity: o.glow ?? 1.2 });
       if (o.interaction) { /* caller handles */ }
       g.userData.screenItem = item;
     } else mat = mats.screenOff;
@@ -422,6 +432,9 @@ export function createFurnitureKit(mats, screenManager) {
   K.officeChair = function (parent, o = {}) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0; const h = o.high ? 0.86 : 0.6; const mat = K.matOf(o.material || 'leatherBlack'); const baseMat = K.matOf(o.base || 'steel');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
+    // Every chair is a seat: anchor at the shell, facing the chair's +Z, and
+    // the height of the surface a sitter's hips rest on (the shell's top).
+    if (typeof o.seat === 'function') o.seat(x, z, ry, o.seatKind || (o.high ? 'executive' : 'office'), 0.495);
     if (o.star !== false) {
       for (let i = 0; i < 5; i++) {
         const a = i * Math.PI * 2 / 5 + 0.3; const leg = new THREE.Group(); leg.rotation.y = a; g.add(leg);
@@ -465,11 +478,14 @@ export function createFurnitureKit(mats, screenManager) {
   };
 
   K.conferenceChair = function (parent, o = {}) {
-    return K.officeChair(parent, Object.assign({ star: false, arms: false, legs: o.legs || 'walnut', material: o.material || 'leatherCognac', base: 'steel' }, o));
+    return K.officeChair(parent, Object.assign({ star: false, arms: false, legs: o.legs || 'walnut', material: o.material || 'leatherCognac', base: 'steel', seatKind: 'conference' }, o));
   };
 
   K.armchair = function (parent, o = {}) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0, w = o.w || 0.86;
+    // A chair is a seat: register where a sitter's hips rest (the cushion, a
+    // little back toward the backrest), the facing and the cushion top height.
+    if (typeof o.seat === 'function') o.seat(x - 0.06 * Math.sin(ry), z - 0.06 * Math.cos(ry), ry, 'armchair', 0.625);
     const fab = K.matOf(o.fabric || 'fabricCream'); const wood = K.matOf(o.wood || 'walnut'); const legMat = K.matOf(o.legs || 'brass');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     // frame sides
@@ -533,6 +549,14 @@ export function createFurnitureKit(mats, screenManager) {
       K.add(g, K.taperedLeg(0.17, 0.026, 0.018, wood), width / 2 - 0.26, 0.085, depth / 2 + 0.78);
     }
     if (o.ctx && o.ctx.col && o.col !== false) o.ctx.col(x, z, width / 2 + 0.02, depth / 2 + (o.chaise ? 0.45 : 0.02) + 0.04, ry);
+    // Every cushion of the sofa is a seat, in world coordinates.
+    if (typeof o.seat === 'function') {
+      const cs = Math.cos(ry), sn = Math.sin(ry);
+      for (let i = 0; i < seats; i++) {
+        const lx = -width / 2 + armW + cw * (i + 0.5), lz = 0.02;
+        o.seat(x + lx * cs + lz * sn, z - lx * sn + lz * cs, ry, 'sofa', 0.52);
+      }
+    }
     return g;
   };
 
@@ -611,6 +635,12 @@ export function createFurnitureKit(mats, screenManager) {
     const chairMat = K.matOf(o.chairMaterial || 'leatherCharcoal'); const chairLegs = K.matOf(o.chairLegs || 'walnut');
     const place = (px, pz, rot, idx) => {
       K.conferenceChair(g, { x: px, z: pz, ry: rot, material: chairMat, legs: chairLegs, col: false });
+      // The chair is inside the table's own rotated group, so its seat is
+      // registered with the transform applied (anchor, facing, approach).
+      if (typeof o.seat === 'function') {
+        const cs = Math.cos(ry), sn = Math.sin(ry);
+        o.seat(x + px * cs + pz * sn, z - px * sn + pz * cs, ry + rot, 'meeting', 0.495);
+      }
       if (o.settings !== false) {
         // notebook (in front of the sitter, toward the table) and water glass (to their right)
         K.add(g, K.rbox(0.23, 0.012, 0.3, 0.008, mats.paper, false, true), px + Math.sin(rot) * 0.25, h + 0.012, pz + Math.cos(rot) * 0.25, rot, 0, 0);
@@ -677,7 +707,7 @@ export function createFurnitureKit(mats, screenManager) {
     if (o.blank !== true) {
       const item = screenManager.create(o.spec || { kind: 'strategy', title: 'Live Wall', subtitle: 'ONE ROOM', accent, style: o.style || 'dark' });
       if (o.screens) o.screens.push(item);
-      const mat = new THREE.MeshBasicMaterial({ map: item.texture, toneMapped: false });
+      const mat = mats.screenPanel(item.texture, { intensity: o.glow ?? 1.15 });
       const scr = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); scr.position.set(0, cy, 0.016); g.add(scr);
       scr.userData.screenItem = item;
       scr.userData.interaction = o.interaction || K.screenInteraction(item, o.spec || { title: 'Live Wall' }, o.kicker || (o.spec && o.spec.subtitle) || 'DISPLAY');
@@ -968,7 +998,10 @@ export function createFurnitureKit(mats, screenManager) {
     const key = [JSON.stringify(o.colors || []), o.style || 'bands', o.seed || 1].join('|');
     if (!rugCache.has(key)) {
       const tex = T.rugTexture(o.colors || ['#c9b79f', '#3c3a36', '#b38358'], o.seed || 1, o.style || 'bands');
-      rugCache.set(key, new THREE.MeshStandardMaterial({ map: tex.map, normalMap: tex.normal, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.96, metalness: 0.0, envMapIntensity: 0.25 }));
+      rugCache.set(key, new THREE.MeshStandardMaterial({
+        map: tex.map, normalMap: tex.normal, normalScale: new THREE.Vector2(0.5, 0.5),
+        roughnessMap: tex.roughness || null, roughness: 0.97, metalness: 0.0, envMapIntensity: 0.28
+      }));
     }
     const m = new THREE.Mesh(rboxGeo(w, 0.018, d, 0.008, 2), rugCache.get(key)); m.position.set(x, 0.011, z); m.rotation.y = ry; m.receiveShadow = true; m.castShadow = false; parent.add(m); return m;
   };

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [feature/character-ai]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  character-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install test dependencies
+        run: npm install --no-audit --no-fund
+      - name: Install Chromium (software WebGL for the engine tests)
+        run: npx playwright install --with-deps chromium
+      - name: NavMesh build pipeline — generate, store and validate all 34 layouts
+        run: npx playwright test tests/pipeline
+      - name: Character engine — collision, navigation, behaviour and animation
+        run: npx playwright test tests/e2e
+      - name: Upload Playwright evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: test-results/

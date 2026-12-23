@@ -1,11 +1,52 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
+import { RocketboxCast } from './character/rocketbox.js';
+
+/* =========================================================
+   AIGAMERIA CHARACTER ENGINE — model, palette and skeletal clips
+
+   This module owns the avatar GLB, the outfit recolouring and the
+   keyframed clips. It no longer moves anyone: movement, navigation,
+   behaviour and collision belong to src/character/*.
+   ========================================================= */
 
 const AX = new THREE.Vector3(1, 0, 0);
 const AY = new THREE.Vector3(0, 1, 0);
 const AZ = new THREE.Vector3(0, 0, 1);
 const FPS = 30;
+const CLIP_DEFS = [
+  { name: 'Idle', dur: 4.0 }, { name: 'Walk', dur: 1.0 }, { name: 'Run', dur: 0.64 },
+  { name: 'Type', dur: 1.8 }, { name: 'SitType', dur: 1.8 }, { name: 'Talk', dur: 3.2 },
+  { name: 'Listen', dur: 2.8 }, { name: 'Present', dur: 3.0 }, { name: 'Turn', dur: 1.0 },
+  { name: 'StartWalk', dur: 0.5 }, { name: 'StopWalk', dur: 0.55 },
+  { name: 'Sit', dur: 0.9 }, { name: 'SitIdle', dur: 3.6 }, { name: 'StandUp', dur: 0.9 },
+  { name: 'Interact', dur: 1.1 }
+];
+// The seated pose is authored for this seat height: the hips travel SIT_DROP
+// down from the standing rest, which puts the hip joint over a 0.495 m seat
+// (the office/conference chair) with the soles on the floor. The runtime
+// lifts the whole body for a higher seat (see `seatLift` in runtime.js).
+const SIT_DROP = 0.44;
+const SIT_HIP_FLEX = 1.53;   // thigh from vertical to (almost) horizontal
+const A_POSE_ARM = 0.52;     // radians from the A-pose rest to a vertical arm
+/* The seated pose is authored for the desk / conference chair (a 0.495 m seat
+   surface): the hips travel SIT_DROP down from the standing rest and the
+   thighs come forward to the horizontal, which stands the soles on the floor.
+   A higher seat needs the thighs to slope down; that fold depends on the
+   chair, and a clip cannot be re-posed after the mixer has bound it (the
+   mixer skips a bone whose clip value has not changed), so the fold is
+   baked into a clip variant per seat height and selected by the runtime. */
+const SEAT_CLIPS = ['Sit', 'SitIdle', 'StandUp', 'SitType'];
+export const SEAT_POSE = {
+  refY: 0.495, refTilt: 0.059,    // desk / executive / conference / meeting chair
+  highY: 0.56, highTilt: 0.367,   // the 0.625 m lounge armchair
+  thighLen: 0.457, sitDrop: SIT_DROP, hipAboveSeat: 0.085
+};
+const SEAT_VARIANTS = [
+  { key: '', tilt: SEAT_POSE.refTilt },
+  { key: 'C', tilt: SEAT_POSE.highTilt }
+];
 
 function hexToRgb(hex) {
   let h = String(hex || '#ffffff').replace('#', '');
@@ -18,26 +59,35 @@ function mixHex(hex, factor) {
   const f = (v) => Math.max(0, Math.min(255, Math.round(v * factor)));
   return `rgb(${f(r)},${f(g)},${f(b)})`;
 }
+const easeInOut = (u) => u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
 
 export class CharacterSystem {
   constructor(scene, renderer) {
     this.scene = scene; this.renderer = renderer;
     this.available = false;
+    this.rb = null;
     this.avatarProto = null;
     this.baseMats = new Map();
     this.clips = {};
     this.paletteCache = new Map();
     this.mapCache = new Map();
-    this.npcs = [];
-    this.main = null;
-    this.npcRoot = null;
-    this.isMobile = false;
-    this.castLimit = 6;
     this.triangles = 0;
     this.animationMode = 'procedural-skeletal-clips';
   }
 
   async load(onProgress) {
+    // Microsoft Rocketbox cast (characters + animations) first; the
+    // procedural rig below stays as the fallback when it cannot be loaded.
+    try {
+      const rb = new RocketboxCast(this.scene);
+      const info = await rb.load(onProgress);
+      this.rb = rb; this.clips = rb.clips; this.baseHeight = rb.baseHeight;
+      this.animationMode = rb.animationMode; this.available = true;
+      return info;
+    } catch (err) {
+      this.rb = null;
+      console.warn('[ONE ROOM] Rocketbox cast unavailable, procedural rig in use:', err);
+    }
     const loader = new GLTFLoader();
     const avatar = await new Promise((res, rej) => {
       loader.load('assets/models/avatar.glb', res, (ev) => {
@@ -61,8 +111,8 @@ export class CharacterSystem {
     });
     if (!driverProto) throw new Error('Rigged character mesh missing from avatar asset.');
 
-    // Bind pose from the skeleton's inverse bind matrices. The generated clips are authored
-    // relative to this pose, so no cross-model retargeting can distort the character.
+    // Bind pose from the skeleton's inverse bind matrices. The clips are
+    // authored on this rig, so no cross-model retargeting can distort them.
     driverProto.skeleton.pose();
     proto.updateMatrixWorld(true);
     const rest = { quat: new Map(), pos: new Map(), scale: new Map() };
@@ -73,7 +123,6 @@ export class CharacterSystem {
     }
     this.rest = rest; this.protoScene = proto; this.protoSkeleton = driverProto.skeleton; this.protoDriver = driverProto;
     this.clips = this._buildClips(driverProto.skeleton, proto, rest);
-    // Leave the prototype itself in its clean bind pose for cloning.
     this._restoreBones(driverProto.skeleton.bones, rest);
     proto.updateMatrixWorld(true);
 
@@ -91,78 +140,217 @@ export class CharacterSystem {
     }
   }
 
-  _applyPose(B, kind, P, rest) {
+  /* Every angle below is a rotation about the avatar's own axes: it faces +Z,
+     its left is +X and up is +Y. A bone's local quaternion lives in its
+     parent's frame, so the axis is carried into that frame by the parent's own
+     world orientation before it is applied. (Handing a world axis straight to
+     rotateOnWorldAxis only holds while the parents are unturned: the leg
+     bones rest half a turn over under the hips, so a "world X" turn on a shin
+     was really an X turn the other way and folded the legs upward.) */
+  _applyPose(B, kind, P, rest, tilt = 0) {
     const scene = this.protoScene;
     const upd = () => scene.updateMatrixWorld(true);
-    const rot = (name, axis, angle) => { const b = B[name]; if (b && angle) b.rotateOnWorldAxis(axis, angle); };
+    const qp = new THREE.Quaternion(), qr = new THREE.Quaternion(), qm = new THREE.Quaternion();
+    const rot = (name, axis, angle) => {
+      if (!angle) return;
+      const b = B[name]; if (!b) return;
+      if (b.parent) b.parent.getWorldQuaternion(qp); else qp.identity();
+      qr.setFromAxisAngle(axis, angle);
+      qm.copy(qp).invert().multiply(qr).multiply(qp);
+      b.quaternion.premultiply(qm);
+    };
     const hipsRest = rest.pos.get('Hips') || new THREE.Vector3(0, 1, 0);
     const pos = { x: hipsRest.x, y: hipsRest.y, z: hipsRest.z };
-    const armsDown = (amount = 1.02, elbow = 0.18) => {
-      rot('RightArm', AZ, -amount); rot('LeftArm', AZ, amount); upd();
-      rot('RightForeArm', AX, -elbow); rot('LeftForeArm', AX, -elbow); upd();
+    // Arms out of the A-pose and down along the body: `frac` 1 is a vertical
+    // upper arm, below 1 leaves it a little out, above 1 crosses it in.
+    const armsDown = (frac = 1, elbow = 0) => {
+      rot('RightArm', AZ, A_POSE_ARM * frac); rot('LeftArm', AZ, -A_POSE_ARM * frac); upd();
+      if (elbow) { rot('RightForeArm', AX, -elbow); rot('LeftForeArm', AX, -elbow); upd(); }
+    };
+    // One leg: hip flexion (thigh forward), knee flexion (shin folds back) and
+    // the sole's own tilt (0 keeps it flat, as it was authored on the floor).
+    const leg = (side, flex, knee, tilt = 0) => {
+      rot(side + 'UpLeg', AX, -flex); upd();
+      rot(side + 'Leg', AX, knee); upd();
+      rot(side + 'Foot', AX, tilt + flex - knee); upd();
+    };
+    // Fingers curl toward the palm (typing, a resting hand).
+    const fingers = (side, curl) => {
+      for (const f of ['Index', 'Middle', 'Ring', 'Pinky']) {
+        rot(side + 'Hand' + f + '1', AX, curl); rot(side + 'Hand' + f + '2', AX, curl * 1.3);
+      }
+      upd();
+    };
+    // k: 0 standing, 1 sitting. The hips drop over the seat, the thighs come
+    // forward, the shins drop and the soles stay flat. `tilt` is the seat
+    // variant's thigh slope (a higher seat = the thighs angle down to the
+    // floor); the shins stay vertical and the soles flat at every height.
+    const seated = (k) => {
+      if (!k) return;
+      pos.y -= SIT_DROP * k;
+      const f = (SIT_HIP_FLEX - tilt) * k;
+      leg('Left', f, f, 0);
+      leg('Right', f, f, 0);
+      rot('Spine', AX, 0.05 * k); rot('Spine2', AX, 0.04 * k); upd();
     };
 
     if (kind === 'Idle') {
-      armsDown(1.12, 0.22);
-      rot('Spine2', AX, 0.012 * Math.sin(P)); rot('Spine2', AZ, 0.009 * Math.sin(P)); upd();
-      rot('RightArm', AX, 0.018 * Math.sin(P + 0.4)); rot('LeftArm', AX, -0.018 * Math.sin(P + 0.4)); upd();
-      rot('Head', AY, 0.085 * Math.sin(P)); rot('Head', AX, -0.012 + 0.014 * Math.sin(2 * P)); upd();
-      pos.x += 0.007 * Math.sin(P); pos.y += 0.003 * Math.sin(2 * P);
+      const s = Math.sin(P), b = Math.sin(2 * P);
+      armsDown(0.94, 0.16);
+      leg('Left', 0.01, 0.03, 0); leg('Right', 0.01, 0.03, 0);
+      rot('Spine', AX, 0.018 + 0.008 * b); upd();
+      rot('Spine2', AX, -0.014 * b); rot('Spine2', AZ, 0.007 * s); upd();
+      rot('RightArm', AX, 0.024 * Math.sin(P + 0.5)); rot('LeftArm', AX, -0.024 * Math.sin(P + 0.5)); upd();
+      rot('RightArm', AZ, -0.016 * b); rot('LeftArm', AZ, 0.016 * b); upd();
+      rot('Head', AY, 0.1 * s + 0.035 * Math.sin(2 * P + 0.6)); rot('Head', AX, 0.012 - 0.018 * b); upd();
+      pos.x += 0.007 * s;
     } else if (kind === 'Walk') {
-      const s = Math.sin(P);
-      armsDown(1.1, 0.34);
-      rot('RightArm', AX, -0.36 * s); rot('LeftArm', AX, 0.36 * s); upd();
-      rot('RightForeArm', AX, -0.26 * Math.max(0, -s)); rot('LeftForeArm', AX, -0.26 * Math.max(0, s)); upd();
-      rot('LeftUpLeg', AX, -0.62 * s); rot('RightUpLeg', AX, 0.62 * s); upd();
-      rot('LeftLeg', AX, Math.max(0, -s) * 0.9 + 0.08); rot('RightLeg', AX, Math.max(0, s) * 0.9 + 0.08); upd();
-      rot('Hips', AY, 0.05 * s); rot('Spine2', AY, -0.095 * s); rot('Spine2', AZ, 0.018 * s); upd();
-      rot('Head', AY, 0.045 * s); upd();
-      pos.x += 0.012 * s; pos.y += -0.018 * Math.cos(2 * P);
+      // One stride: the swing leg's knee folds while it travels forward, the
+      // stance leg stays straight, the hips drop at the double support and
+      // the arms swing against the legs.
+      const s = Math.sin(P), c = Math.cos(P);
+      const A = 0.5;
+      const kneeL = 0.07 + 0.9 * Math.pow(Math.max(0, c), 1.25);
+      const kneeR = 0.07 + 0.9 * Math.pow(Math.max(0, -c), 1.25);
+      rot('Hips', AY, 0.07 * s); rot('Hips', AZ, 0.022 * s); upd();
+      rot('Spine', AX, 0.05 + 0.012 * Math.sin(2 * P)); rot('Spine', AY, -0.07 * s); upd();
+      rot('Spine2', AX, 0.02); rot('Spine2', AY, -0.06 * s); upd();
+      rot('Head', AY, 0.1 * s); rot('Head', AX, -0.02); upd();
+      leg('Left', A * s, kneeL, 0.14 * Math.max(0, c) - 0.05 * Math.max(0, s));
+      leg('Right', -A * s, kneeR, 0.14 * Math.max(0, -c) - 0.05 * Math.max(0, -s));
+      armsDown(0.92, 0);
+      rot('RightArm', AX, -0.32 * s); rot('LeftArm', AX, 0.32 * s); upd();
+      rot('RightForeArm', AX, -(0.2 + 0.3 * Math.max(0, s))); rot('LeftForeArm', AX, -(0.2 + 0.3 * Math.max(0, -s))); upd();
+      pos.x += -0.018 * c; pos.y += -0.02 + 0.02 * Math.cos(2 * P);
     } else if (kind === 'Run') {
-      const s = Math.sin(P);
-      armsDown(1.1, 0.3);
-      rot('Spine', AX, 0.07); rot('Spine2', AX, 0.09); upd();
-      rot('RightArm', AX, -0.62 * s - 0.22); rot('LeftArm', AX, 0.62 * s - 0.22); upd();
-      rot('RightForeArm', AX, -0.92 + 0.12 * s); rot('LeftForeArm', AX, -0.92 - 0.12 * s); upd();
-      rot('LeftUpLeg', AX, -0.8 * s - 0.08); rot('RightUpLeg', AX, 0.8 * s - 0.08); upd();
-      rot('LeftLeg', AX, Math.max(0, -s) * 1.3 + 0.32); rot('RightLeg', AX, Math.max(0, s) * 1.3 + 0.32); upd();
-      rot('Hips', AY, 0.075 * s); rot('Spine2', AY, -0.14 * s); rot('Head', AY, 0.05 * s); upd();
-      pos.x += 0.01 * s; pos.y += -0.045 * Math.cos(2 * P) + 0.02;
-    } else if (kind === 'Type') {
-      const wig = Math.sin(P * 9), wigL = Math.sin(P * 9 + 1.4);
-      armsDown(1.1, 0.14);
-      rot('Spine2', AX, 0.06); upd();
-      rot('RightArm', AX, -0.3 + wig * 0.018); rot('LeftArm', AX, -0.3 + wigL * 0.018); upd();
-      rot('RightForeArm', AZ, -0.45); rot('LeftForeArm', AZ, 0.45); upd();
-      rot('RightForeArm', AX, -0.78 + wig * 0.035); rot('LeftForeArm', AX, -0.78 + wigL * 0.035); upd();
-      rot('RightHand', AX, -0.08 + wig * 0.05); rot('LeftHand', AX, -0.08 + wigL * 0.05); upd();
-      rot('Head', AX, 0.12); rot('Head', AY, 0.04 * Math.sin(P * 2)); upd();
+      const s = Math.sin(P), c = Math.cos(P);
+      const kneeL = 0.24 + 1.4 * Math.pow(Math.max(0, c), 1.15);
+      const kneeR = 0.24 + 1.4 * Math.pow(Math.max(0, -c), 1.15);
+      rot('Hips', AY, 0.1 * s); rot('Hips', AX, 0.04); upd();
+      rot('Spine', AX, 0.1 + 0.02 * Math.sin(2 * P)); rot('Spine', AY, -0.1 * s); upd();
+      rot('Spine2', AX, 0.06); rot('Spine2', AY, -0.08 * s); upd();
+      rot('Head', AY, 0.1 * s); rot('Head', AX, -0.14); upd();
+      leg('Left', 0.78 * s + 0.12, kneeL, 0.18 * Math.max(0, c) + 0.06);
+      leg('Right', -0.78 * s + 0.12, kneeR, 0.18 * Math.max(0, -c) + 0.06);
+      armsDown(0.86, 0);
+      rot('RightArm', AX, -(0.55 * s + 0.1)); rot('LeftArm', AX, 0.55 * s - 0.1); upd();
+      rot('RightForeArm', AX, -(1.25 + 0.2 * Math.max(0, s))); rot('LeftForeArm', AX, -(1.25 + 0.2 * Math.max(0, -s))); upd();
+      pos.y += -0.045 + 0.04 * Math.cos(2 * P);
+    } else if (kind === 'Type' || kind === 'SitType') {
+      // Working at a keyboard: both forearms forward at the desk, the hands
+      // together over the keys, the fingers running out of step with each
+      // other and a small glance up at the monitor.
+      const sit = kind === 'SitType';
+      const w = Math.sin(P * 9), wl = Math.sin(P * 9 + 1.7);
+      if (sit) {
+        seated(1);
+        // Leaning in over the desk puts the hands on the keyboard, not on the lap.
+        rot('Spine', AX, 0.07); rot('Spine2', AX, 0.06); upd();
+      } else {
+        rot('Spine', AX, 0.04); upd(); leg('Left', 0.02, 0.05, 0); leg('Right', 0.02, 0.05, 0);
+      }
+      armsDown(sit ? 0.84 : 0.86, 0);
+      rot('RightArm', AX, sit ? -0.6 : -0.42); rot('LeftArm', AX, sit ? -0.6 : -0.42); upd();
+      rot('RightArm', AZ, 0.1); rot('LeftArm', AZ, -0.1); upd();
+      rot('RightForeArm', AX, (sit ? -0.9 : -0.88) + w * 0.03); rot('LeftForeArm', AX, (sit ? -0.9 : -0.88) + wl * 0.03); upd();
+      rot('RightForeArm', AY, 0.3); rot('LeftForeArm', AY, -0.3); upd();
+      rot('RightHand', AX, 0.08 + w * 0.05); rot('LeftHand', AX, 0.08 + wl * 0.05); upd();
+      fingers('Right', 0.16 + 0.14 * w); fingers('Left', 0.16 + 0.14 * wl);
+      rot('Head', AX, (sit ? 0.16 : 0.1) + 0.02 * Math.sin(P * 2)); rot('Head', AY, 0.05 * Math.sin(P * 2)); upd();
     } else if (kind === 'Talk') {
-      const g1 = Math.sin(P * 2), g2 = Math.sin(P * 3 + 0.7);
-      armsDown(1.1, 0.24);
-      rot('Spine2', AX, 0.015 * g1); rot('Spine2', AY, 0.06 * Math.sin(P)); upd();
-      rot('RightArm', AZ, -0.1 + 0.06 * g1); rot('LeftArm', AZ, 0.06); upd();
-      rot('RightArm', AX, -0.12 + 0.16 * g1); rot('LeftArm', AX, -0.05 + 0.07 * g2); upd();
-      rot('RightForeArm', AZ, -0.12); rot('LeftForeArm', AZ, 0.1); upd();
-      rot('RightForeArm', AX, -0.36 + 0.22 * g1); rot('LeftForeArm', AX, -0.26 + 0.1 * g2); upd();
-      rot('RightHand', AX, 0.15 * g1); rot('Head', AY, 0.2 * Math.sin(P)); rot('Head', AX, 0.035 * Math.sin(P * 2)); upd();
+      const s = Math.sin(P), g = Math.sin(P * 2), g2 = Math.sin(P * 3 + 0.8);
+      leg('Left', 0.02, 0.05, 0); leg('Right', 0.02, 0.05, 0);
+      rot('Spine', AX, 0.02); upd();
+      rot('Spine2', AY, 0.06 * s); rot('Spine2', AX, 0.015 * g); upd();
+      armsDown(0.9, 0.2);
+      rot('RightArm', AX, -0.22 - 0.16 * g); rot('RightArm', AZ, -0.1 - 0.06 * g2); upd();
+      rot('RightForeArm', AX, -(0.7 + 0.35 * g)); rot('RightForeArm', AY, 0.2); upd();
+      rot('RightHand', AX, 0.18 * g); upd();
+      rot('LeftArm', AX, -0.06 - 0.05 * g2); rot('LeftArm', AZ, 0.05); upd();
+      rot('LeftForeArm', AX, -(0.42 + 0.1 * g2)); upd();
+      rot('Head', AY, 0.14 * s); rot('Head', AX, 0.03 * Math.sin(P * 2)); upd();
+      pos.x += 0.008 * s;
     } else if (kind === 'Listen') {
-      armsDown(1.08, 0.28);
-      rot('Spine2', AX, 0.035); upd();
-      rot('RightArm', AX, -0.1); rot('LeftArm', AX, -0.1); upd();
-      rot('RightForeArm', AZ, -0.42); rot('LeftForeArm', AZ, 0.42); upd();
-      rot('RightForeArm', AX, -0.5); rot('LeftForeArm', AX, -0.5); upd();
-      rot('RightHand', AX, 0.08); rot('LeftHand', AX, 0.08); upd();
-      rot('Head', AY, 0.12 * Math.sin(P)); rot('Head', AX, 0.02 + Math.max(0, Math.sin(P * 2)) * 0.07); upd();
+      const s = Math.sin(P), nod = Math.max(0, Math.sin(P * 2));
+      leg('Left', 0.02, 0.05, 0); leg('Right', 0.02, 0.05, 0);
+      rot('Spine', AX, 0.02); upd();
+      rot('Spine2', AX, 0.03); rot('Spine2', AY, 0.04 * s); upd();
+      armsDown(0.86, 0.2);
+      rot('RightArm', AX, -0.14); rot('LeftArm', AX, -0.14); upd();
+      rot('RightArm', AZ, 0.08); rot('LeftArm', AZ, -0.08); upd();
+      rot('RightForeArm', AX, -1.0); rot('LeftForeArm', AX, -1.0); upd();
+      rot('RightForeArm', AY, 0.34); rot('LeftForeArm', AY, -0.34); upd();
+      rot('RightHand', AX, 0.1); rot('LeftHand', AX, 0.1); upd();
+      rot('Head', AX, 0.03 + 0.09 * nod); rot('Head', AY, 0.1 * s); upd();
     } else if (kind === 'Present') {
-      armsDown(1.08, 0.2);
-      rot('Spine2', AX, 0.035); upd();
-      rot('LeftArm', AX, -0.12); rot('LeftForeArm', AX, -0.55); upd();
-      rot('RightArm', AZ, -0.25 - 0.06 * Math.sin(P * 2)); upd();
-      rot('RightArm', AX, -1.05 + 0.12 * Math.sin(P * 2)); upd();
-      rot('RightForeArm', AX, -0.28 + 0.14 * Math.sin(P * 3 + 0.5)); upd();
-      rot('RightHand', AX, 0.15 * Math.sin(P * 3 + 0.8)); upd();
-      rot('Head', AY, 0.18 * Math.sin(P)); rot('Spine2', AY, 0.05 * Math.sin(P * 2)); upd();
+      // The right arm points at the wall, the torso opens toward it and the
+      // left hand keeps the room with a small gesture.
+      const s = Math.sin(P * 2), s3 = Math.sin(P * 3 + 0.5);
+      leg('Left', 0.02, 0.05, 0); leg('Right', 0.02, 0.05, 0);
+      rot('Spine', AX, 0.02); upd();
+      rot('Spine2', AX, 0.04); rot('Spine2', AY, -0.1 + 0.04 * Math.sin(P)); upd();
+      armsDown(0.9, 0.12);
+      rot('RightArm', AX, -1.42 - 0.08 * s); rot('RightArm', AZ, -0.2 - 0.06 * s); upd();
+      rot('RightForeArm', AX, -(0.3 + 0.16 * s3)); upd();
+      rot('RightHand', AX, -0.2 + 0.12 * s3); upd();
+      rot('LeftArm', AX, -0.2 - 0.05 * s); rot('LeftArm', AZ, -0.12); upd();
+      rot('LeftForeArm', AX, -(0.75 + 0.12 * s3)); upd();
+      rot('Head', AY, -0.12 + 0.12 * Math.sin(P)); rot('Head', AX, -0.06); upd();
+    } else if (kind === 'Turn') {
+      // Turning on the spot: the weight rolls onto one foot while the other
+      // lifts, and the hips lead the shoulders into the turn.
+      const s = Math.sin(P);
+      rot('Hips', AY, 0.12 * s); upd();
+      rot('Spine', AY, -0.08 * s); rot('Spine', AX, 0.02); upd();
+      rot('Spine2', AY, -0.06 * s); upd();
+      rot('Head', AY, 0.1 * s); upd();
+      leg('Left', 0.16 * Math.max(0, s), 0.34 * Math.max(0, s), 0.12 * Math.max(0, s));
+      leg('Right', 0.16 * Math.max(0, -s), 0.34 * Math.max(0, -s), 0.12 * Math.max(0, -s));
+      armsDown(0.9, 0.18);
+      rot('RightArm', AX, -0.14 * s); rot('LeftArm', AX, 0.14 * s); upd();
+      pos.x += 0.012 * s; pos.y -= 0.008 * Math.abs(s);
+    } else if (kind === 'StartWalk' || kind === 'StopWalk') {
+      // The first step out of idle, or the last step into a stop: one foot
+      // steps, the weight follows it and the arms give the counter swing.
+      const u = Math.min(1, Math.max(0, P / (Math.PI * 2)));
+      const s = Math.sin(Math.PI * u);
+      rot('Hips', AY, 0.05 * s); upd();
+      rot('Spine', AX, 0.03 * s); rot('Spine', AY, -0.05 * s); upd();
+      rot('Spine2', AY, -0.04 * s); upd();
+      rot('Head', AY, 0.06 * s); upd();
+      leg('Right', 0.4 * s, 0.72 * s, 0.14 * s);
+      leg('Left', -0.1 * s, 0.12 * s, -0.06 * s);
+      armsDown(0.92, 0.18);
+      rot('RightArm', AX, 0.24 * s); rot('LeftArm', AX, -0.24 * s); upd();
+      pos.x -= 0.012 * s; pos.y -= 0.016 * s;
+    } else if (kind === 'Interact') {
+      // Reach out, touch the surface, come back: the right arm leads and the
+      // torso and head follow the hand.
+      const u = Math.min(1, Math.max(0, P / (Math.PI * 2)));
+      const reach = Math.sin(Math.PI * u);
+      leg('Left', 0.02, 0.05, 0); leg('Right', 0.02, 0.05, 0);
+      rot('Spine', AX, 0.04 * reach); upd();
+      rot('Spine2', AX, 0.08 * reach); rot('Spine2', AY, -0.1 * reach); upd();
+      armsDown(0.9, 0.14);
+      rot('RightArm', AX, -0.1 - 1.15 * reach); rot('RightArm', AZ, -0.08 * reach); upd();
+      rot('RightForeArm', AX, -(0.45 - 0.3 * reach)); upd();
+      rot('RightHand', AX, 0.15 * reach); upd();
+      rot('LeftArm', AX, -0.08 * reach); upd();
+      rot('Head', AX, 0.1 * reach); rot('Head', AY, -0.06 * reach); upd();
+    } else if (kind === 'Sit' || kind === 'SitIdle' || kind === 'StandUp') {
+      // The seated pose: hips on the seat, thighs forward on the cushion,
+      // shins down, soles flat, the hands resting on the thighs and the head
+      // following the room. Sit eases in, StandUp eases out, SitIdle holds.
+      const u = Math.min(1, Math.max(0, P / (Math.PI * 2)));
+      const k = kind === 'StandUp' ? easeInOut(u) : kind === 'Sit' ? 1 - easeInOut(u) : 0;
+      const seat = 1 - k;
+      seated(seat);
+      armsDown(0.86 - 0.02 * seat, 0.18 + 0.4 * seat);
+      rot('RightArm', AX, -0.1 - 0.28 * seat); rot('LeftArm', AX, -0.1 - 0.28 * seat); upd();
+      rot('RightForeArm', AY, 0.3 * seat); rot('LeftForeArm', AY, -0.3 * seat); upd();
+      rot('RightHand', AX, 0.14 * seat); rot('LeftHand', AX, 0.14 * seat); upd();
+      fingers('Right', 0.1 * seat); fingers('Left', 0.1 * seat);
+      rot('Head', AY, 0.12 * Math.sin(P) * seat); rot('Head', AX, 0.04 + 0.02 * Math.sin(P * 2) * seat); upd();
     } else {
       armsDown(1.1, 0.2);
     }
@@ -174,11 +362,17 @@ export class CharacterSystem {
     const B = Object.fromEntries(bones.map(b => [b.name, b]));
     const names = bones.map(b => b.name);
     const hasHips = !!B.Hips;
-    const defs = [
-      { name: 'Idle', dur: 4.0 }, { name: 'Walk', dur: 1.0 }, { name: 'Run', dur: 0.64 },
-      { name: 'Type', dur: 1.8 }, { name: 'Talk', dur: 3.2 }, { name: 'Listen', dur: 2.8 }, { name: 'Present', dur: 3.0 }
-    ];
     const clips = {};
+    // Every seated clip is built once per seat height (see SEAT_VARIANTS):
+    // the variant is picked when a character is put on a seat.
+    const defs = CLIP_DEFS.map(d => ({ name: d.name, dur: d.dur, kind: d.name, tilt: 0 }));
+    for (const v of SEAT_VARIANTS) {
+      for (const d of defs.slice()) {
+        if (!SEAT_CLIPS.includes(d.kind)) continue;
+        if (!v.key) { d.tilt = v.tilt; continue; }
+        defs.push({ name: d.kind + v.key, dur: d.dur, kind: d.kind, tilt: v.tilt });
+      }
+    }
     for (const def of defs) {
       const frames = Math.max(2, Math.round(def.dur * FPS) + 1);
       const times = new Float32Array(frames);
@@ -189,7 +383,7 @@ export class CharacterSystem {
         times[i] = t * def.dur;
         this._restoreBones(bones, rest);
         scene.updateMatrixWorld(true);
-        this._applyPose(B, def.name, t * Math.PI * 2, rest);
+        this._applyPose(B, def.kind, t * Math.PI * 2, rest, def.tilt);
         scene.updateMatrixWorld(true);
         for (const n of names) B[n].quaternion.toArray(qVals[n], i * 4);
         if (hipVals) B.Hips.position.toArray(hipVals, i * 3);
@@ -237,10 +431,32 @@ export class CharacterSystem {
     const m = baseMat.clone();
     const recolored = this._recolorMap(baseMat.map, hex, baseName);
     if (recolored) m.map = recolored;
-    m.color.set(0xffffff); m.roughness = rough; m.metalness = 0.0; m.envMapIntensity = 0.75;
+    m.color.set(0xffffff); m.roughness = rough; m.metalness = 0.0; m.envMapIntensity = 0.95;
     m.emissive = new THREE.Color(0x000000); m.emissiveMap = null; m.emissiveIntensity = 0;
     m.transparent = false; m.opacity = 1; m.depthWrite = true;
     return m;
+  }
+
+  /* An employee's palette is authored on the profile: outfit, hair and skin
+     belong to the professional, not to the identity. */
+  _personaPalette(persona) {
+    const key = 'persona:' + [persona.suit, persona.skin, persona.hair].join('|');
+    if (this.paletteCache.has(key)) return this.paletteCache.get(key);
+    const palette = {};
+    for (const [name, base] of this.baseMats.entries()) {
+      if (/Outfit_Top/i.test(name)) palette[name] = this._clothMat(name, base, persona.suit, 0.72);
+      else if (/Outfit_Bottom/i.test(name)) palette[name] = this._clothMat(name, base, mixHex(persona.suit, 0.78), 0.78);
+      else if (/Outfit_Footwear/i.test(name)) palette[name] = this._clothMat(name, base, '#1c1714', 0.5);
+      else if (/Headwear/i.test(name)) palette[name] = this._clothMat(name, base, mixHex(persona.hair, 0.8), 0.68);
+      else {
+        const m = base.clone();
+        m.envMapIntensity = /Skin|Body/i.test(name) ? 1.0 : 1.05;
+        if (/Skin/i.test(name)) m.color = new THREE.Color(persona.skin);
+        palette[name] = m;
+      }
+    }
+    this.paletteCache.set(key, palette);
+    return palette;
   }
 
   getPalette(identity, suitIndex = 0) {
@@ -257,7 +473,7 @@ export class CharacterSystem {
       else if (/Headwear/i.test(name)) palette[name] = this._clothMat(name, base, mixHex(suitHex, 0.6), 0.68);
       else {
         const m = base.clone();
-        m.envMapIntensity = /Skin|Body/i.test(name) ? 0.7 : 0.9;
+        m.envMapIntensity = /Skin|Body/i.test(name) ? 1.0 : 1.05;
         if (/Skin|Head/i.test(name)) m.roughness = Math.min(0.85, base.roughness ?? 0.7);
         palette[name] = m;
       }
@@ -280,23 +496,25 @@ export class CharacterSystem {
   }
 
   /* =========================================================
-     INSTANCES & ANIMATION CONTROL
+     INSTANCES (animation only; movement belongs to CharacterRuntime)
      ========================================================= */
-  _makeInstance(spec, identity, opts = {}) {
+  createCharacter(spec, identity, opts = {}) {
+    if (this.rb && this.rb.ready) return this.rb.createCharacter(spec, identity, opts);
     const proto = this.avatarProto.scene;
     const group = new THREE.Group(); group.name = 'Human_' + (spec.role || 'npc');
     const model = cloneSkeleton(proto);
-    const height = spec.height || 1.78;
+    const persona = spec.persona || null;
+    const height = spec.height || (persona && persona.height) || 1.78;
     const scale = height / this.baseHeight;
-    const rnd = (spec.seed || 1) * 9301 + 49297;
-    const widthScale = 0.95 + ((rnd % 100) / 100) * 0.11;
-    group.scale.set(scale * widthScale, scale, scale * widthScale);
+    const seed = spec.seed || 1;
+    const widthScale = 0.95 + (((seed * 9301 + 49297) % 100) / 100) * 0.11;
+    const build = (persona && persona.build) || widthScale;
+    group.scale.set(scale * build, scale, scale * build);
     group.add(model);
 
-    const palette = this.getPalette(identity, spec.suit || 0);
+    const palette = persona ? this._personaPalette(persona) : this.getPalette(identity, spec.suit || 0);
     const showHat = spec.hat === undefined ? true : !!spec.hat;
-    const cast = opts.castShadow !== false;
-    this._applyPalette(model, palette, showHat, cast, opts.receiveShadow !== false);
+    this._applyPalette(model, palette, showHat, opts.shadow !== false, opts.receiveShadow !== false);
 
     let driver = null;
     model.traverse(o => {
@@ -307,140 +525,34 @@ export class CharacterSystem {
     const mixer = new THREE.AnimationMixer(driver);
     const actions = {};
     for (const [name, clip] of Object.entries(this.clips)) {
-      const a = mixer.clipAction(clip); a.enabled = true; a.clampWhenFinished = false; actions[name] = a;
+      const a = mixer.clipAction(clip); a.enabled = true; a.setEffectiveWeight(0); actions[name] = a;
     }
     const bones = {};
     if (driver && driver.skeleton) for (const b of driver.skeleton.bones) bones[b.name.replace(/^mixamorig/, '')] = b;
-    // Avatar +Z is its forward direction; every authored ry in the project uses the camera/game
-    // convention (0 = north/-Z), so rotate the visual root by PI.
-    const baseRy = (spec.ry || 0) + Math.PI;
-    const char = {
-      spec, group, model, mixer, actions, bones, activity: spec.activity || 'idle', role: spec.role || 'npc',
-      phase: (spec.seed || 1) * 1.37, loco: null, path: null, pathTarget: 0, pathDir: 1, speed: spec.speed || 1.1,
-      baseX: spec.x || 0, baseZ: spec.z || 0, baseRy, identityId: identity.id, suit: spec.suit || 0, hat: showHat, driver
+    return {
+      spec, role: spec.role || 'npc', activity: spec.activity || 'idle',
+      group, model, mixer, actions, bones, driver, height, seed, persona
     };
-    group.position.set(char.baseX, 0, char.baseZ);
-    group.rotation.y = baseRy;
-    return char;
   }
 
-  _loco(char, name, fade = 0.25) {
-    if (char.loco === name) return;
-    const next = char.actions[name] || char.actions.Idle;
-    const prev = char.loco ? char.actions[char.loco] : null;
-    if (!next) return;
-    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1);
-    if (fade <= 0) {
-      next.play(); if (prev && prev !== next) prev.stop();
-    } else {
-      next.fadeIn(fade).play(); if (prev && prev !== next) prev.fadeOut(fade);
+  setIdentityPalette(char, identity) {
+    if (this.rb && this.rb.ready) return this.rb.setIdentityPalette(char, identity);
+    if (!char || !char.model) return;
+    const palette = this.getPalette(identity, char.spec.suit || 0);
+    this._applyPalette(char.model, palette, char.spec.hat === undefined ? true : !!char.spec.hat, true, true);
+  }
+
+  disposeCharacter(char) {
+    if (this.rb && this.rb.ready) return this.rb.disposeCharacter(char);
+    if (!char) return;
+    if (char.mixer) { try { char.mixer.stopAllAction(); } catch (e) { /* noop */ } }
+    if (char.accessories && char.accessories.meshes) {
+      for (const m of char.accessories.meshes) { try { m.geometry.dispose(); } catch (e) { /* noop */ } }
     }
-    char.loco = name; char._locoAction = next;
-  }
-
-  spawnMain(identity) {
-    if (!this.available) return null;
-    const spec = { role: 'main', x: 0, z: 2.75, ry: 0, activity: 'idle', suit: 0, height: 1.8, seed: 3 };
-    const char = this._makeInstance(spec, identity, { castShadow: true });
-    char.group.name = 'MainCharacter';
-    this.scene.add(char.group);
-    char.isMain = true;
-    this._loco(char, 'Idle', 0);
-    this.main = char;
-    return char;
-  }
-
-  setMainIdentity(identity) {
-    if (!this.main) return;
-    const palette = this.getPalette(identity, 0);
-    this._applyPalette(this.main.model, palette, this.main.hat, true, true);
-    this.main.identityId = identity.id;
-  }
-
-  spawnNPCs(parent, specs, identity, opts = {}) {
-    this.clearNPCs();
-    if (!this.available || !parent) return;
-    this.npcRoot = parent;
-    const limit = opts.maxNpc || 30;
-    const list = specs.slice(0, limit);
-    const castLimit = opts.castLimit ?? this.castLimit;
-    list.forEach((spec, i) => {
-      const char = this._makeInstance(spec, identity, { castShadow: i < castLimit });
-      parent.add(char.group);
-      const actMap = { type: 'Type', talk: 'Talk', listen: 'Listen', present: 'Present', walk: 'Walk' };
-      const want = actMap[char.activity] || 'Idle';
-      if (char.activity === 'walk' && spec.path && spec.path.length > 1) {
-        const path = spec.path.map(p => ({ x: p.x, z: p.z }));
-        char.path = path; char.pathTarget = 1; char.pathDir = 1;
-        char.group.position.set(path[0].x, 0, path[0].z);
-        const dx = path[1].x - path[0].x, dz = path[1].z - path[0].z;
-        char.baseRy = Math.atan2(dx, dz); char.group.rotation.y = char.baseRy;
-        this._loco(char, 'Walk', 0);
-        if (char._locoAction) char._locoAction.setEffectiveTimeScale(Math.max(0.55, char.speed / 2.08));
-      } else if (char.actions[want]) {
-        this._loco(char, want, 0);
-      } else {
-        this._loco(char, 'Idle', 0);
-      }
-      if (char._locoAction) char._locoAction.time = (i * 0.63) % (char._locoAction.getClip().duration || 1);
-      this.npcs.push(char);
-    });
-  }
-
-  clearNPCs() {
-    for (const ch of this.npcs) {
-      // SkeletonUtils.clone gives every skinned mesh its own skeleton, and each
-      // skeleton owns a bone-matrix texture; free them or every transform leaks.
-      const skels = new Set();
-      ch.group.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
-      for (const s of skels) {
-        if (s.boneTexture) { try { s.boneTexture.dispose(); } catch (e) { /* noop */ } s.boneTexture = null; }
-      }
-      if (ch.group.parent) ch.group.parent.remove(ch.group);
-      try { ch.mixer.stopAllAction(); } catch (e) { /* noop */ }
-    }
-    this.npcs = [];
-    this.npcRoot = null;
-  }
-
-  setMainLocomotion(speed) {
-    const m = this.main; if (!m) return;
-    if (speed > 2.25) {
-      this._loco(m, 'Run', 0.22);
-      if (m._locoAction) m._locoAction.setEffectiveTimeScale(Math.min(1.5, speed / 3.45));
-    } else if (speed > 0.12) {
-      this._loco(m, 'Walk', 0.22);
-      if (m._locoAction) m._locoAction.setEffectiveTimeScale(Math.max(0.55, Math.min(1.3, speed / 2.08)));
-    } else {
-      this._loco(m, 'Idle', 0.3);
-      if (m._locoAction) m._locoAction.setEffectiveTimeScale(1);
-    }
-  }
-
-  update(dt) {
-    if (!this.available) return;
-    if (this.main) this.main.mixer.update(dt);
-    const turn = Math.min(1, dt * 5.2);
-    for (const ch of this.npcs) {
-      if (ch.path && ch.path.length > 1) {
-        const target = ch.path[ch.pathTarget];
-        const dx = target.x - ch.group.position.x, dz = target.z - ch.group.position.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 0.13) {
-          let next = ch.pathTarget + ch.pathDir;
-          if (next >= ch.path.length) { ch.pathDir = -1; next = ch.pathTarget - 1; }
-          else if (next < 0) { ch.pathDir = 1; next = ch.pathTarget + 1; }
-          ch.pathTarget = Math.max(0, Math.min(ch.path.length - 1, next));
-        } else {
-          const step = Math.min(dist, ch.speed * dt);
-          ch.group.position.x += (dx / dist) * step; ch.group.position.z += (dz / dist) * step;
-          const desired = Math.atan2(dx, dz);
-          let diff = desired - ch.group.rotation.y;
-          while (diff > Math.PI) diff -= Math.PI * 2; while (diff < -Math.PI) diff += Math.PI * 2;
-          ch.group.rotation.y += diff * turn;
-        }
-      }
-      ch.mixer.update(dt);
+    const skels = new Set();
+    if (char.group) char.group.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
+    for (const s of skels) {
+      if (s.boneTexture) { try { s.boneTexture.dispose(); } catch (e) { /* noop */ } s.boneTexture = null; }
     }
   }
 }

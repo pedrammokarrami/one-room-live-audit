@@ -2,8 +2,40 @@ import * as THREE from 'three';
 
 let ANISOTROPY = 8;
 let TEXTURE_RENDERER = null;
+let QUALITY_SCALE = 1;
+let ROUGHNESS_ENABLED = true;
+/* Every texture this module authors is registered so the HUD can report the
+   real texture budget instead of a guess. */
+const REGISTRY = new Map();
+
 export function setTextureAnisotropy(v) { ANISOTROPY = Math.min(16, Math.max(1, v || 8)); }
 export function setTextureRenderer(renderer) { TEXTURE_RENDERER = renderer || null; }
+/* Resolution multiplier applied at authoring time. LOW authors half-size maps,
+   which is a true 4× cut in upload cost — not a filter applied afterwards. */
+export function setTextureQualityScale(v) { QUALITY_SCALE = Math.min(1, Math.max(0.35, v || 1)); }
+export function setTextureRoughnessMaps(v) { ROUGHNESS_ENABLED = !!v; }
+export function roughnessMapsEnabled() { return ROUGHNESS_ENABLED; }
+export function scaledSize(size) {
+  const s = Math.round(size * QUALITY_SCALE);
+  return Math.max(64, Math.min(size, s));
+}
+export function textureRegistry() {
+  return Array.from(REGISTRY.values());
+}
+export function textureRegistryBytes() {
+  let bytes = 0;
+  for (const t of REGISTRY.values()) {
+    const img = t && t.image;
+    const w = (img && (img.width || img.videoWidth)) || 0;
+    const h = (img && (img.height || img.videoHeight)) || 0;
+    bytes += w * h * 4 * 1.34;
+  }
+  return bytes;
+}
+function register(tex, kind) {
+  if (tex && tex.isTexture) REGISTRY.set(tex.uuid, tex);
+  return tex;
+}
 // Upload a freshly-authored CanvasTexture immediately. Mobile Safari may discard the
 // backing store of a long-lived canvas under memory pressure before its first render.
 function uploadNow(tex) {
@@ -55,7 +87,102 @@ export function finishTexture(canvas, { repeat = [1, 1], srgb = true, rotation =
   if (rotation) { tex.center.set(0.5, 0.5); tex.rotation = rotation; }
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.needsUpdate = true;
+  register(tex);
   return uploadNow(tex);
+}
+
+/* ---------------- Roughness from albedo ----------------
+   Real surfaces are never uniformly rough: pigment pools, grain lifts, wear
+   polishes edges. Deriving roughness variation from the albedo's local luminance
+   gives every material micro-variation without a texture download, and it is what
+   stops large planes reading as tinted plastic.
+
+   IMPORTANT: three.js multiplies roughnessMap.g by material.roughness, so the map
+   is authored as a *modulator* near 1.0 (0.55..1.0). Authoring absolute values
+   here would square the roughness and turn a satin oak floor into a mirror. */
+export function roughnessFromCanvas(canvas, { base = 1.0, variance = 0.26, contrast = 1.0, seed = 1, size = 256, repeat = [1, 1], rotation = 0 } = {}) {
+  if (!ROUGHNESS_ENABLED) return null;
+  const w = Math.min(size, canvas.width), h = Math.min(size, canvas.height);
+  const src = makeCanvas(w, h); src.getContext('2d').drawImage(canvas, 0, 0, w, h);
+  const sd = src.getContext('2d').getImageData(0, 0, w, h).data;
+  const out = makeCanvas(w, h); const octx = out.getContext('2d');
+  const img = octx.createImageData(w, h);
+  const d = img.data;
+  const r = rng(seed);
+  // Local luminance is compared against a blurred neighbourhood: crevices
+  // (darker than their surroundings) read as rougher and slightly occluded.
+  const lum = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < sd.length; i += 4, p++) lum[p] = (sd[i] * 0.3 + sd[i + 1] * 0.59 + sd[i + 2] * 0.11) / 255;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      let sum = 0, n = 0;
+      for (let oy = -2; oy <= 2; oy++) {
+        for (let ox = -2; ox <= 2; ox++) {
+          const xx = (x + ox + w) % w, yy = (y + oy + h) % h;
+          sum += lum[yy * w + xx]; n++;
+        }
+      }
+      const local = sum / n;
+      const detail = (lum[p] - local) * -2.4;      // crevices darker → rougher
+      const grain = (r() - 0.5) * 1.6;
+      let v = base + (detail + grain) * variance * contrast;
+      v = Math.max(0.55, Math.min(1, v));
+      const c = Math.round(v * 255);
+      const i = p * 4;
+      d[i] = c; d[i + 1] = c; d[i + 2] = c; d[i + 3] = 255;
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  return register(finishTexture(out, { repeat, srgb: false, rotation }));
+}
+
+/* Fine isotropic micro-normal used to break up perfectly smooth paint, metal
+   and lacquer at close range (the "orange peel" of a sprayed surface). */
+export function microNormalTexture({ seed = 1, size = 256, strength = 0.55, repeat = [12, 12] } = {}) {
+  const S = scaledSize(size);
+  const c = makeCanvas(S, S); const ctx = c.getContext('2d'); const r = rng(seed);
+  ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < S * S * 0.02; i++) {
+    const x = r() * S, y = r() * S, rad = 0.6 + r() * 2.4;
+    ctx.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.10)';
+    ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill();
+  }
+  return register(makeNormalFromCanvas(c, strength, repeat));
+}
+
+/* Smudge / handling map for glass. Clearcoat roughness uses it so panes catch
+   the room unevenly instead of behaving like an invisible plane. */
+export function glassDirtTexture({ seed = 9, size = 256, repeat = [3, 2] } = {}) {
+  const S = scaledSize(size);
+  const c = makeCanvas(S, S); const ctx = c.getContext('2d'); const r = rng(seed);
+  ctx.fillStyle = '#d8d8d8'; ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 220; i++) {
+    const x = r() * S, y = r() * S, rad = 4 + r() * 34;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+    g.addColorStop(0, r() > 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(120,120,120,0.20)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill();
+  }
+  return register(finishTexture(c, { repeat, srgb: false }));
+}
+
+/* Brushed-metal streak map: horizontal streaks give elongated highlights on a
+   metal that has no anisotropy term in this renderer. */
+export function brushedTexture({ seed = 21, size = 256, repeat = [2, 1], streaks = 900 } = {}) {
+  const S = scaledSize(size);
+  const c = makeCanvas(S, S); const ctx = c.getContext('2d'); const r = rng(seed);
+  ctx.fillStyle = '#8f8f8f'; ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < streaks; i++) {
+    const y = r() * S, len = S * (0.15 + r() * 0.85), x = r() * S;
+    ctx.strokeStyle = r() > 0.5 ? `rgba(255,255,255,${0.03 + r() * 0.09})` : `rgba(0,0,0,${0.03 + r() * 0.09})`;
+    ctx.lineWidth = 0.5 + r() * 1.1;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len, y + (r() - 0.5) * 0.8); ctx.stroke();
+  }
+  return {
+    roughness: register(finishTexture(c, { repeat, srgb: false })),
+    normal: makeNormalFromCanvas(c, 0.35, repeat)
+  };
 }
 
 export function makeNormalFromCanvas(canvas, strength = 1.5, repeat = [1, 1], rotation = 0) {
@@ -102,7 +229,7 @@ export function woodTexture({
   light = '#c79a68', mid = '#a97646', dark = '#6e492b', planks = 12,
   repeat = [1, 1], rotation = 0, seed = 1, vertical = false, size = 1024, jointed = true
 } = {}) {
-  const W = size, H = size;
+  const S = scaledSize(size); const W = S, H = S;
   const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
   ctx.fillStyle = mid; ctx.fillRect(0, 0, W, H);
   const ph = H / planks;
@@ -167,7 +294,9 @@ export function woodTexture({
   return {
     canvas: finalCanvas,
     map: finishTexture(finalCanvas, { repeat, rotation }),
-    normal: makeNormalFromCanvas(finalCanvas, 1.2, repeat, rotation)
+    normal: makeNormalFromCanvas(finalCanvas, 1.2, repeat, rotation),
+    // Wood is polished on plank faces and rougher inside every joint.
+    roughness: roughnessFromCanvas(finalCanvas, { base: 0.42, variance: 0.3, seed: seed + 3, size: 256, repeat, rotation })
   };
 }
 
@@ -176,7 +305,7 @@ export function stoneTexture({
   base = '#8d8d88', light = '#aaa9a2', dark = '#5b5b58', vein = '#6a6a66',
   style = 'concrete', repeat = [1, 1], rotation = 0, seed = 2, size = 1024
 } = {}) {
-  const W = size, H = size;
+  const S = scaledSize(size); const W = S, H = S;
   const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
   ctx.fillStyle = base; ctx.fillRect(0, 0, W, H);
 
@@ -263,13 +392,20 @@ export function stoneTexture({
   return {
     canvas: c,
     map: finishTexture(c, { repeat, rotation }),
-    normal: makeNormalFromCanvas(c, style === 'plaster' ? 0.85 : 1.15, repeat, rotation)
+    normal: makeNormalFromCanvas(c, style === 'plaster' ? 0.85 : 1.15, repeat, rotation),
+    // Stone is burnished on the face and dull in every pit and vein; plaster is
+    // almost uniform, so its roughness barely moves.
+    roughness: roughnessFromCanvas(c, {
+      base: style === 'marble' ? 0.22 : style === 'plaster' ? 0.86 : 0.62,
+      variance: style === 'marble' ? 0.1 : style === 'plaster' ? 0.055 : 0.2,
+      seed: seed + 13, size: 256, repeat, rotation
+    })
   };
 }
 
 /* ---------------- Fabric / leather bump ---------------- */
 export function weaveTexture({ base = '#8a8a8a', seed = 5, repeat = [6, 6], size = 512, type = 'fabric' } = {}) {
-  const W = size, H = size; const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
+  const S = scaledSize(size); const W = S, H = S; const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
   ctx.fillStyle = base; ctx.fillRect(0, 0, W, H);
   if (type === 'fabric') {
     const step = 4;
@@ -302,12 +438,26 @@ export function weaveTexture({ base = '#8a8a8a', seed = 5, repeat = [6, 6], size
     }
   }
   addNoise(ctx, W, H, 8, seed + 2, 0);
-  return { canvas: c, normal: makeNormalFromCanvas(c, type === 'fabric' ? 0.65 : 1.0, repeat) };
+  return {
+    canvas: c,
+    normal: makeNormalFromCanvas(c, type === 'fabric' ? 0.65 : 1.0, repeat),
+    roughness: roughnessFromCanvas(c, { base: type === 'fabric' ? 0.9 : 0.45, variance: type === 'fabric' ? 0.09 : 0.2, seed: seed + 4, size: 256, repeat })
+  };
 }
 
 /* ---------------- Rug ---------------- */
 export function rugTexture(colors = ['#cdbba3', '#3b3a36', '#b78a5e'], seed = 1, style = 'bands') {
-  const W = 1024, H = 768; const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
+  const W = scaledSize(1024), H = Math.round(scaledSize(1024) * 0.75);
+  const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
+  /* Wool reads darker than a colour swatch: the pile absorbs light that a flat
+     swatch would reflect, and a big pale rug is the first thing to clip in a
+     sunlit room. The whole rug is knocked back before the pattern is drawn so the
+     pattern keeps its contrast. */
+  const darken = (hex, f = 0.74) => {
+    const col = new THREE.Color(hex).multiplyScalar(f);
+    return '#' + col.getHexString();
+  };
+  colors = colors.map((h, i) => (i === 0 ? darken(h, 0.72) : darken(h, 0.9)));
   ctx.fillStyle = colors[0]; ctx.fillRect(0, 0, W, H);
   // subtle wool mottling
   for (let i = 0; i < 2600; i++) {
@@ -359,12 +509,16 @@ export function rugTexture(colors = ['#cdbba3', '#3b3a36', '#b78a5e'], seed = 1,
   }
   addNoise(ctx, W, H, 10, seed + 5, 0);
   const tex = finishTexture(c, { repeat: [1, 1] });
-  return { canvas: c, map: tex, normal: makeNormalFromCanvas(c, 1.0, [1, 1]) };
+  return {
+    canvas: c, map: tex,
+    normal: makeNormalFromCanvas(c, 1.0, [1, 1]),
+    roughness: roughnessFromCanvas(c, { base: 0.92, variance: 0.08, seed: seed + 6, size: 256, repeat: [1, 1] })
+  };
 }
 
 /* ---------------- Moss wall ---------------- */
 export function mossTexture(seed = 4) {
-  const W = 768, H = 768; const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
+  const S = scaledSize(768); const W = S, H = S; const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
   ctx.fillStyle = '#263a25'; ctx.fillRect(0, 0, W, H);
   const greens = ['#3f5c2f', '#4f6f38', '#6c8b4a', '#324a2b', '#7f9a57', '#2c4027', '#889b5d', '#576f3b'];
   for (let i = 0; i < 9000; i++) {
@@ -382,12 +536,16 @@ export function mossTexture(seed = 4) {
     ctx.globalAlpha = 1; ctx.fillStyle = grd; ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
   }
   ctx.globalAlpha = 1;
-  return { map: finishTexture(c, { repeat: [1, 1] }), normal: makeNormalFromCanvas(c, 2.6, [1, 1]) };
+  return {
+    map: finishTexture(c, { repeat: [1, 1] }),
+    normal: makeNormalFromCanvas(c, 2.6, [1, 1]),
+    roughness: roughnessFromCanvas(c, { base: 0.94, variance: 0.07, seed: seed + 2, size: 256, repeat: [1, 1] })
+  };
 }
 
 /* ---------------- Abstract art ---------------- */
 export function artTexture(seed = 1, palette = ['#1a2534', '#c98a54', '#e9d7bc', '#8d6b4f'], style = 0) {
-  const W = 768, H = 1024; const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
+  const W = scaledSize(768), H = Math.round(scaledSize(768) * 1.333); const c = makeCanvas(W, H); const ctx = c.getContext('2d'); const r = rng(seed);
   const grd = ctx.createLinearGradient(0, 0, W, H);
   grd.addColorStop(0, palette[0]); grd.addColorStop(1, palette[3]);
   ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);

@@ -1,0 +1,15 @@
+{
+  "name": "aigameria-one-room",
+  "private": true,
+  "description": "ONE ROOM — persistent architectural room with the AIGAMERIA character engine",
+  "type": "module",
+  "scripts": {
+    "serve": "node tools/serve.mjs",
+    "test": "playwright test",
+    "test:e2e": "playwright test tests/e2e",
+    "test:pipeline": "playwright test tests/pipeline"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.1"
+  }
+}

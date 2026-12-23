@@ -1,10 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
-import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -14,12 +8,19 @@ import { ScreenManager } from './screens.js';
 import { createFurnitureKit } from './furniture.js';
 import { buildLayout } from './departments.js';
 import { CharacterSystem } from './characters.js';
+import { CharacterRuntime } from './character/runtime.js';
+import { PHYS } from './character/physics.js';
 import { UI } from './ui.js';
 import { IDENTITIES, getIdentity, getDept, ORDER } from './data.js';
-import { setTextureAnisotropy, setTextureRenderer } from './textures.js';
+import { EMPLOYEES } from './character/roster.js';
+import { setPlanner } from './character/ai/brain.js';
+import { setTextureAnisotropy, setTextureRenderer, setTextureQualityScale, setTextureRoughnessMaps, textureRegistryBytes } from './textures.js';
+import { probeCapabilities, decideProfile, getProfile, describeProfile, readStoredOverride, storeOverride } from './quality.js';
+import { RealismEngine } from './realism.js';
 
-const QUALITY = (() => { try { return new URLSearchParams(window.location.search).get('quality'); } catch (e) { return null; } })();
-const IS_MOBILE = QUALITY === 'desktop' ? false : QUALITY === 'mobile' ? true : (((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 900));
+const QUERY = (() => { try { return new URLSearchParams(window.location.search); } catch (e) { return null; } })();
+const QUALITY_OVERRIDE = (QUERY && QUERY.get('quality')) || readStoredOverride();
+const STILL_MODE = !!(QUERY && (QUERY.get('still') === '1' || QUERY.get('capture') === '1'));
 const MOVE_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const clamp = THREE.MathUtils.clamp;
 const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -28,12 +29,15 @@ const easeInCubic = (t) => t * t * t;
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
 function baseFov() { return state.deptId === 'all' ? 42 : 50; }
 
-const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0 };
+const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0, timing: {}, debugOverlay: false, engine: null };
 window.addEventListener('error', (ev) => { dbg.errors.push(String(ev.message || ev.error || 'error')); });
 window.addEventListener('unhandledrejection', (ev) => { dbg.errors.push(String(ev.reason || 'rejection')); });
+/* Named load marks so boot cost is measurable instead of guessed. */
+const T0 = (typeof performance !== 'undefined' ? performance.now() : 0);
+function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - T0); }
 
-let renderer, scene, camera, composer, ssaoPass, bloomPass, smaaPass;
-let mats, K, arch, screenManager, characters;
+let renderer, scene, camera, realism, caps, profileInfo;
+let mats, K, arch, screenManager, characters, runtime;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
 let loopStarted = false;
@@ -59,8 +63,14 @@ const ui = new UI({
   onInspectorClose: () => { state.inspecting = false; },
   onInspectorOpen: () => { state.inspecting = true; hidePrompt(); },
   onCinematic: onCinematicClick,
+  onQualityCycle: () => {
+    const order = ['low', 'medium', 'high'];
+    const i = order.indexOf(realism ? realism.profile.id : 'medium');
+    setQuality(order[(i + 1) % order.length]);
+  },
   onHelpOpen: () => { state.helpOpen = true; },
-  onHelpClose: () => { state.helpOpen = false; }
+  onHelpClose: () => { state.helpOpen = false; },
+  onDebug: () => { toggleDebug(); }
 });
 ui.setupIdentityNav(IDENTITIES);
 ui.setIdentity(getIdentity('startup'), 'all');
@@ -74,20 +84,20 @@ init().catch((err) => { console.error(err); handleFatal(err); });
 async function init() {
   const canvas = document.getElementById('scene');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
+  caps = probeCapabilities(renderer);
+  profileInfo = decideProfile(caps, QUALITY_OVERRIDE);
+  const profile = getProfile(profileInfo.id);
   // WebKit sometimes returns null from getProgramInfoLog() on the first draw of a
   // freshly linked program, which makes three.js throw while reading shader logs and
   // drops that frame. Mobile drops the diagnostic check; uniforms are still cached.
-  if (IS_MOBILE) renderer.debug.checkShaderErrors = false;
-  pixelRatio = IS_MOBILE ? 0.95 : Math.min(window.devicePixelRatio || 1, 1.55);
-  renderer.setPixelRatio(pixelRatio);
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  setTextureAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  if (profile.rank === 0) renderer.debug.checkShaderErrors = false;
+
+  // Texture authoring resolution is fixed before any material is built, so a low
+  // profile pays for small maps instead of uploading large ones and filtering them.
+  setTextureQualityScale(profile.texture.scale);
+  setTextureRoughnessMaps(profile.texture.roughnessMaps);
   setTextureRenderer(renderer);
+  setTextureAnisotropy(Math.min(profile.texture.anisotropy, renderer.capabilities.getMaxAnisotropy()));
 
   scene = new THREE.Scene();
   scene.background = new THREE.Color('#0a0d13');
@@ -95,35 +105,31 @@ async function init() {
   camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.08, 620);
   camera.position.set(10.0, 5.2, -34); camera.lookAt(0, 2.8, -9);
 
+  realism = new RealismEngine({ renderer, scene, camera, profileId: profile.id, caps });
+  realism.configureRenderer();
+  pixelRatio = realism.pixelRatio;
+
   await Promise.race([document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve(), new Promise(r => setTimeout(r, 1400))]);
   ui.setLoading(0.08, 'Mixing stone, timber, metal and glass');
   await nextFrame();
 
-  mats = createMaterials();
+  mats = createMaterials(profile);
+  mark('materials');
   ui.setLoading(0.16, 'Raising the architecture');
   await nextFrame();
 
-  arch = buildArchitecture(scene, mats, renderer);
-  if (IS_MOBILE) {
-    // RectAreaLights are the most expensive lights on mobile GPUs; keep the
-    // sun, HDR image lighting, screens and a lifted hemisphere/ambient fill.
-    arch.lights.sun.shadow.mapSize.set(1024, 1024);
-    arch.lights.sun.shadow.radius = 1.5;
-    arch.lights.rectN.visible = false;
-    arch.lights.rectE.visible = false;
-    arch.lights.cove.forEach(l => { l.visible = false; });
-    arch.lights.entryFill.visible = false;
-  }
-
+  arch = buildArchitecture(scene, mats, renderer, { profile, realism });
+  mark('architecture');
   ui.setLoading(0.23, 'Lighting the sky');
   await nextFrame();
   await loadEnvironment();
+  mark('environment');
   ui.setLoading(0.33, 'Framing the quiet details');
   await nextFrame();
 
   screenManager = new ScreenManager();
   K = createFurnitureKit(mats, screenManager);
-  if (!IS_MOBILE) setupComposer();
+  realism.setupComposer();
 
   // characters
   characters = new CharacterSystem(scene, renderer);
@@ -137,17 +143,26 @@ async function init() {
   }
   ui.setLoading(0.86, 'Casting the people');
   await nextFrame();
+  mark('characters');
+
+  runtime = new CharacterRuntime({ scene, characters, profile });
+  try {
+    await runtime.init();
+  } catch (err) {
+    console.warn('[ONE ROOM] Character engine unavailable.', err);
+    dbg.errors.push('engine: ' + String(err && err.message ? err.message : err));
+  }
+  mark('engine');
+  ui.setLoading(0.9, 'Building the navigation mesh');
+  await nextFrame();
 
   const identity = getIdentity('startup');
   applyIdentityVisuals(identity);
-  if (characters.available) {
-    characters.spawnMain(identity);
-    player.group = characters.main.group;
-  }
   ui.setLoading(0.92, 'Furnishing ten worlds');
   await nextFrame();
 
   activateInitialLayout(identity, 'all');
+  mark('layout');
   state.identityId = identity.id; state.deptId = 'all';
   ui.setIdentity(identity, 'all');
   state.ready = true; dbg.ready = true;
@@ -161,20 +176,55 @@ async function init() {
   bindInput(canvas);
   renderer.setAnimationLoop(tick);
   loopStarted = true;
+  ui.setQuality(profileReport());
   ui.setLoading(1, 'The room is ready');
   ui.setReady();
   updateDrawerDebugInfo();
+  mark('ready');
+
+  if (STILL_MODE) enterStillMode();
+}
+
+/* Deterministic framing for before/after evidence. Used by ?still=1 and by the
+   screenshot harness; it never runs for a normal visit. */
+function enterStillMode() {
+  const q = QUERY || new URLSearchParams('');
+  const identity = getIdentity(q.get('identity') || 'startup');
+  const dept = q.get('dept') || 'all';
+  const px = parseFloat(q.get('x') || '4.2'), py = parseFloat(q.get('y') || '1.62'), pz = parseFloat(q.get('z') || '7.8');
+  const lx = parseFloat(q.get('lx') || '-1.2'), ly = parseFloat(q.get('ly') || '1.3'), lz = parseFloat(q.get('lz') || '-7.0');
+  state.entered = true;
+  state.introActive = false;
+  ui.el.gate.style.display = 'none';
+  ui.el.hud.classList.add('is-hidden');
+  const idEl = document.getElementById('veil'); if (idEl) idEl.style.display = 'none';
+  instantSwitch(identity.id, dept);
+  cam.mode = 'boot';
+  if (runtime && runtime.ready) {
+    // Settle the room: everyone walks to their place, the sitter sits, before
+    // the frame is taken.
+    runtime.settle(parseFloat(q.get('settle') || '6'));
+  }
+  if (runtime && runtime.player && runtime.player.group) runtime.player.group.visible = q.get('character') === '1';
+  camera.position.set(px, py, pz);
+  camera.fov = parseFloat(q.get('fov') || '60');
+  camera.updateProjectionMatrix();
+  camera.lookAt(lx, ly, lz);
+  dbg.still = true;
 }
 
 async function loadEnvironment() {
+  // The HDRI is used for the sky beyond the glazing and for grazing reflections
+  // on the glass. The room's *interior* reflections come from a probe built from
+  // the identity palette (see RealismEngine.buildInteriorProbe), because a stock
+  // outdoor HDRI can never reflect this room's own window wall.
   try {
     const hdr = await new RGBELoader().loadAsync('assets/hdr/venice_sunset_1k.hdr');
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
     const rt = pmrem.fromEquirectangular(hdr);
-    scene.environment = rt.texture;
-    scene.environmentIntensity = 1.0;
+    realism.useEnvironmentTexture(rt.texture);
     hdr.dispose(); pmrem.dispose();
   } catch (err) {
     console.warn('[ONE ROOM] HDR environment unavailable, using generated studio environment.', err);
@@ -183,36 +233,22 @@ async function loadEnvironment() {
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envScene = new RoomEnvironment();
       const rt = pmrem.fromScene(envScene, 0.04);
-      scene.environment = rt.texture; scene.environmentIntensity = 1.0; pmrem.dispose();
+      realism.useEnvironmentTexture(rt.texture);
+      pmrem.dispose();
     } catch (e2) { dbg.errors.push('environment: ' + String(e2)); }
   }
 }
 
 function setupComposer() {
-  composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
-  if (!IS_MOBILE) {
-    ssaoPass = new SSAOPass(scene, camera, window.innerWidth, window.innerHeight);
-    ssaoPass.kernelRadius = 9;
-    ssaoPass.minDistance = 0.0022;
-    ssaoPass.maxDistance = 0.11;
-    composer.addPass(ssaoPass);
-  }
-  bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.22, 0.58, 0.88);
-  composer.addPass(bloomPass);
-  composer.addPass(new OutputPass());
-  smaaPass = new SMAAPass(window.innerWidth * pixelRatio, window.innerHeight * pixelRatio);
-  composer.addPass(smaaPass);
-  composer.setPixelRatio(pixelRatio);
-  composer.setSize(window.innerWidth, window.innerHeight);
+  if (realism) realism.setupComposer();
 }
 
 function onWindowResize() {
   if (!renderer) return;
   const w = window.innerWidth, h = window.innerHeight;
   camera.aspect = w / h; camera.updateProjectionMatrix();
-  renderer.setPixelRatio(pixelRatio); renderer.setSize(w, h);
-  if (composer) { composer.setPixelRatio(pixelRatio); composer.setSize(w, h); }
+  if (realism) { realism.resize(w, h); pixelRatio = realism.pixelRatio; }
+  else { renderer.setPixelRatio(pixelRatio); renderer.setSize(w, h); }
 }
 
 function handleFatal(err) {
@@ -229,15 +265,11 @@ function applyIdentityVisuals(identity) {
   if (arch) {
     arch.applyArchPreset(identity.arch);
     arch.applyLighting(identity.lighting);
-    // Mobile skips the costly area/cove fixtures, so lift the cheap hemisphere
-    // and ambient fills to keep shaded areas readable without losing contrast.
-    if (IS_MOBILE) {
-      const c = identity.lighting;
-      arch.lights.hemi.intensity = c.hemiIntensity * 1.7;
-      arch.lights.ambient.intensity = c.ambient * 2.1;
-    }
+    // The indirect probe follows the identity: each room reflects its own
+    // palette and its own window wall instead of a shared stock environment.
+    if (realism) realism.buildInteriorProbe(identity.lighting, identity.arch, { windowGain: identity.arch === 'techlab' ? 1.15 : 1 });
   }
-  if (characters && characters.available && characters.main) characters.setMainIdentity(identity);
+  if (characters && characters.available && runtime && runtime.player) characters.setIdentityPalette(runtime.player, identity);
 }
 
 function collectInteractions(root) {
@@ -254,20 +286,32 @@ function collectInteractions(root) {
 function createLayout(identity, deptId) {
   const built = buildLayout({ identityId: identity.id, deptId, mats, K, screenManager });
   const furnRoot = built.root; furnRoot.name = 'LayoutFurniture';
-  const npcRoot = new THREE.Group(); npcRoot.name = 'LayoutPeople';
-  scene.add(furnRoot); scene.add(npcRoot);
-  const castLimit = IS_MOBILE ? 4 : 6;
-  const maxNpc = IS_MOBILE ? 13 : 30;
-  if (characters && characters.available) characters.spawnNPCs(npcRoot, built.characters, identity, { castLimit, maxNpc });
+  scene.add(furnRoot);
+  const castLimit = realism.profile.cast.shadowCastLimit;
+  const maxNpc = realism.profile.cast.maxNpc;
   screenManager.setActive(built.screens);
+  let engineStats = null;
+  if (runtime && runtime.ready) {
+    engineStats = runtime.setLayout({
+      identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id,
+      identity, colliders: built.colliders, seats: built.seats || [], characters: built.characters,
+      spawn: built.spawn, parent: scene, maxNpc, castLimit
+    });
+    if (engineStats && engineStats.nav && !engineStats.nav.success) dbg.warnings.push('navmesh build failed: ' + engineStats.nav.error);
+  }
+  const npcRoot = runtime && runtime.npcRoot ? runtime.npcRoot : new THREE.Group();
   furnRoot.updateMatrixWorld(true);
+  // Contact occlusion is measured from the un-merged meshes: per-piece bounds are
+  // still available here, and it costs one instanced draw call afterwards.
+  if (realism) realism.buildLayoutContactShadows(furnRoot);
   const merged = mergeLayoutGeometry(furnRoot);
   if (merged.mergedCount) dbg.warnings.push('merged ' + merged.removedCount + ' static meshes into ' + merged.mergedCount + ' batches');
+  if (realism) realism.initNpcContactShadows(npcRoot, maxNpc);
   const interactions = collectInteractions(furnRoot);
   return {
     identity, identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id, mode: built.mode, dept: built.dept || null,
-    furnRoot, npcRoot, colliders: built.colliders, interactions, screens: built.screens, lights: built.lights,
-    spawn: built.spawn, view: built.view || null, characters: built.characters
+    furnRoot, npcRoot, colliders: built.colliders, seats: built.seats || [], interactions, screens: built.screens, lights: built.lights,
+    spawn: built.spawn, view: built.view || null, characters: built.characters, engine: engineStats
   };
 }
 
@@ -316,6 +360,8 @@ function mergeLayoutGeometry(root) {
 
 function removeActiveLayout() {
   if (activeLayout) {
+    if (realism) { realism.clearLayoutContactShadows(); realism.disposeNpcContactShadows(); }
+    if (runtime) runtime.clearLayout();
     if (activeLayout.furnRoot) {
       // Merged batches and per-layout pieces go; cached kit geometries stay.
       const geos = new Set();
@@ -325,9 +371,8 @@ function removeActiveLayout() {
     }
     if (activeLayout.npcRoot && activeLayout.npcRoot.parent) activeLayout.npcRoot.parent.remove(activeLayout.npcRoot);
     activeLayout = null;
-  }
+  } else if (runtime) runtime.clearLayout();
   activeInteractions = []; promptTarget = null; promptId = null; hidePrompt();
-  if (characters) characters.clearNPCs();
 }
 
 function activateInitialLayout(identity, deptId) {
@@ -339,7 +384,10 @@ function activateInitialLayout(identity, deptId) {
 
 function teleportPlayer(x, z, ry = 0) {
   player.x = x; player.z = z; player.yaw = ry; player.vx = 0; player.vz = 0;
-  if (player.group) { player.group.position.set(x, 0, z); player.group.rotation.y = ry + Math.PI; }
+  if (runtime && runtime.player) {
+    runtime.teleportPlayer(x, z, ry);
+    if (runtime.player.anim) runtime.player.anim.play('Idle', 0);
+  }
 }
 function resetOrbit(layout) {
   const v = layout && layout.view;
@@ -411,7 +459,6 @@ function finishIntro() {
   ui.el.hud.classList.remove('is-intro');
   camera.fov = 42; camera.updateProjectionMatrix();
   resetOrbit(activeLayout);
-  if (player.group) player.group.rotation.y = player.yaw + Math.PI;
   camLook.set(player.x, 1.3, player.z);
   dbg.enteredAt = performance.now() / 1000;
 }
@@ -639,31 +686,10 @@ function orbitDesired() {
   return new THREE.Vector3(x, y, z);
 }
 
-function resolveCollisions(px, pz) {
-  const r = player.radius;
-  px = clamp(px, -13.35, 13.35); pz = clamp(pz, -8.35, 8.5);
-  const cols = activeLayout ? activeLayout.colliders : [];
-  for (let iter = 0; iter < 2; iter++) {
-    for (let i = 0; i < cols.length; i++) {
-      const c = cols[i]; const cos = Math.cos(c.ry || 0), sin = Math.sin(c.ry || 0);
-      const dx = px - c.x, dz = pz - c.z;
-      let lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
-      const qx = clamp(lx, -c.hw, c.hw), qz = clamp(lz, -c.hd, c.hd);
-      let ox = lx - qx, oz = lz - qz; const d2 = ox * ox + oz * oz;
-      if (d2 < r * r) {
-        if (d2 > 1e-8) { const d = Math.sqrt(d2); const p = (r - d) / d; ox *= p; oz *= p; }
-        else {
-          const ex = c.hw - Math.abs(lx), ez = c.hd - Math.abs(lz);
-          if (ex < ez) { ox = (lx >= 0 ? 1 : -1) * (ex + r); oz = 0; }
-          else { ox = 0; oz = (lz >= 0 ? 1 : -1) * (ez + r); }
-        }
-        lx += ox; lz += oz;
-        px = c.x + lx * cos + lz * sin; pz = c.z - lx * sin + lz * cos;
-      }
-    }
-    px = clamp(px, -13.35, 13.35); pz = clamp(pz, -8.35, 8.5);
-  }
-  return [px, pz];
+function toggleDebug() {
+  dbg.debugOverlay = !dbg.debugOverlay;
+  ui.setDebug(dbg.debugOverlay);
+  return dbg.debugOverlay;
 }
 
 function readRawInput() {
@@ -678,44 +704,22 @@ function readRawInput() {
   return { f, s, mag: Math.min(1, len) };
 }
 
-function updatePlayer(dt) {
+/* Turns the keyboard / joystick / drag state into the player's desired
+   movement and hands it to the character runtime. The body itself is moved by
+   the same Rapier character controller that moves every NPC. */
+function updatePlayerControl() {
   const raw = readRawInput();
   const movingIntent = raw.mag > 0.18;
   if (state.inspecting) {
     if (movingIntent && cam.mode === 'orbit' && !state.transitioning) { ui.closeInspector(false); state.inspecting = false; }
   }
   const canMove = state.entered && cam.mode === 'orbit' && !state.transitioning && !state.inspecting && !state.introActive && !ui.isHelpOpen() && !state.helpOpen;
-  let tvx = 0, tvz = 0;
-  if (canMove && movingIntent) {
-    const fwdX = -Math.sin(orbit.yaw), fwdZ = -Math.cos(orbit.yaw);
-    const rightX = Math.cos(orbit.yaw), rightZ = -Math.sin(orbit.yaw);
-    let mx = fwdX * raw.f + rightX * raw.s; let mz = fwdZ * raw.f + rightZ * raw.s;
-    const ml = Math.hypot(mx, mz);
-    if (ml > 1) { mx /= ml; mz /= ml; }
-    const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
-    const speed = sprint ? 3.45 : 2.08;
-    tvx = mx * speed * raw.mag; tvz = mz * speed * raw.mag;
-  }
-  const accel = 1 - Math.exp(-(canMove ? 11 : 16) * dt);
-  player.vx += (tvx - player.vx) * accel; player.vz += (tvz - player.vz) * accel;
-  if (Math.abs(player.vx) < 0.01) player.vx = 0; if (Math.abs(player.vz) < 0.01) player.vz = 0;
-  if (player.vx !== 0 || player.vz !== 0) {
-    const nx = player.x + player.vx * dt, nz = player.z + player.vz * dt;
-    const [cx, cz] = resolveCollisions(nx, nz);
-    player.x = cx; player.z = cz;
-  }
-  const sp = Math.hypot(player.vx, player.vz);
-  if (sp > 0.14) {
-    const targetYaw = Math.atan2(-player.vx, -player.vz);
-    let diff = targetYaw - player.yaw;
-    while (diff > Math.PI) diff -= Math.PI * 2; while (diff < -Math.PI) diff += Math.PI * 2;
-    player.yaw += diff * Math.min(1, dt * 9.5);
-  }
-  if (player.group) {
-    player.group.position.set(player.x, 0, player.z);
-    player.group.rotation.y = player.yaw + Math.PI;
-  }
-  if (characters && characters.available) characters.setMainLocomotion(sp);
+  const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+  if (runtime) runtime.setPlayerControl({ f: canMove ? raw.f : 0, s: canMove ? raw.s : 0, sprint, canMove, yaw: orbit.yaw });
+  // Camera and prompts follow the body the physics core actually moved.
+  const ps = runtime ? runtime.playerState() : { x: player.x, z: player.z, yaw: player.yaw };
+  player.x = ps.x; player.z = ps.z; player.yaw = ps.yaw;
+  player.radius = PHYS.player.radius;
 }
 
 function updateOrbitCamera(dt) {
@@ -804,15 +808,16 @@ function tickInner(ts) {
 
   // frame timing
   dbg.acc += dt; dbg.frameCount++;
+  if (realism) realism.sampleFrame(rawDt);
   if (dbg.acc >= 0.5) {
     dbg.fps = Math.round(dbg.frameCount / dbg.acc); dbg.frameCount = 0; dbg.acc = 0;
     if (dbg.enteredAt && !dbg.degraded && now - dbg.enteredAt > 8 && cam.mode === 'orbit') {
-      if (dbg.fps < 23) { dbg.lowFrames = (dbg.lowFrames || 0) + 0.5; if (dbg.lowFrames >= 2.5) degradeGraphics(); }
+      if (dbg.fps < 24) { dbg.lowFrames = (dbg.lowFrames || 0) + 0.5; if (dbg.lowFrames >= 2.5) degradeGraphics(); }
       else dbg.lowFrames = 0;
     }
   }
 
-  if (state.entered) updatePlayer(dt); else if (characters && characters.available) characters.setMainLocomotion(0);
+  updatePlayerControl();
 
   if (cam.mode === 'intro') updateIntro(rawDt);
   else if (cam.mode === 'transition') updateTransition(rawDt);
@@ -821,30 +826,279 @@ function tickInner(ts) {
 
   if (cam.mode !== 'transition' && state.transitioning) updateTransition(rawDt);
 
-  if (characters) characters.update(animDt);
+  if (runtime) runtime.update(animDt);
   if (screenManager) screenManager.update(now, animDt);
   if (arch) arch.update(now, animDt);
   if (state.entered) updatePrompt();
+  if (realism && runtime && runtime.list.length) realism.updateNpcContactShadows(runtime.list);
 
   renderAll();
+  if (dbg.debugOverlay) drawDebugOverlay();
   // debug info updates at 1Hz
   if (Math.floor(now) !== Math.floor(now - dt) && window.ONE_ROOM) updateDrawerDebugInfo();
 }
 
 function renderAll() {
-  if (composer) composer.render(); else renderer.render(scene, camera);
+  if (realism) realism.render(); else renderer.render(scene, camera);
   dbg.drawCalls = renderer.info.render.calls;
   renderer.setRenderTarget(null);
   if (arch) arch.renderOverlay(renderer, camera);
 }
 
+/* =========================================================
+   COLLISION & NAVIGATION DEBUG OVERLAY (2D, over the WebGL frame)
+   ========================================================= */
+function projectPoint(x, y, z, out) {
+  _dbgV.set(x, y, z).project(camera);
+  if (_dbgV.z > 1) return false;
+  out.x = (_dbgV.x * 0.5 + 0.5) * dbgCtx.canvas.width;
+  out.y = (-_dbgV.y * 0.5 + 0.5) * dbgCtx.canvas.height;
+  return true;
+}
+const _dbgV = new THREE.Vector3();
+const _p0 = { x: 0, y: 0 }, _p1 = { x: 0, y: 0 }, _p2 = { x: 0, y: 0 }, _p3 = { x: 0, y: 0 };
+let dbgCtx = null;
+
+function drawDebugOverlay() {
+  const cv = ui.el.debugOverlay; if (!cv || !runtime) return;
+  dbgCtx = dbgCtx || cv.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || window.innerWidth, h = cv.clientHeight || window.innerHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const ctx = dbgCtx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const scale = 1;
+  const snap = runtime.snapshot();
+  ctx.lineWidth = 1;
+
+  // Obstacles (collider footprints).
+  ctx.strokeStyle = 'rgba(255, 92, 80, 0.85)';
+  for (const c of snap.colliders) {
+    if (c.tag === 'wallW' || c.tag === 'wallE' || c.tag === 'wallN' || c.tag === 'wallS' || c.tag === 'floor') continue;
+    const corners = [[-c.hw, -c.hd], [c.hw, -c.hd], [c.hw, c.hd], [-c.hw, c.hd]];
+    ctx.beginPath();
+    let started = false;
+    for (const [lx, lz] of corners) {
+      const x = c.x + lx * Math.cos(c.ry) + lz * Math.sin(c.ry);
+      const z = c.z - lx * Math.sin(c.ry) + lz * Math.cos(c.ry);
+      if (!projectPoint(x, 0.02, z, _p0)) { started = false; break; }
+      if (!started) { ctx.moveTo(_p0.x * scale, _p0.y * scale); started = true; }
+      else ctx.lineTo(_p0.x * scale, _p0.y * scale);
+    }
+    if (started) ctx.closePath();
+    ctx.stroke();
+  }
+
+  // Navigation mesh: the walkable rectangles after agent-radius erosion.
+  ctx.fillStyle = 'rgba(90, 220, 170, 0.16)';
+  ctx.strokeStyle = 'rgba(90, 220, 170, 0.55)';
+  for (const r of snap.nav.meshRects) {
+    if (!projectPoint(r.x, 0.02, r.z, _p0)) continue;
+    if (!projectPoint(r.x + r.w, 0.02, r.z + r.d, _p2)) continue;
+    const x = Math.min(_p0.x, _p2.x) * scale, y = Math.min(_p0.y, _p2.y) * scale;
+    const ww = Math.abs(_p2.x - _p0.x) * scale, hh = Math.abs(_p2.y - _p0.y) * scale;
+    ctx.fillRect(x, y, ww, hh);
+    ctx.strokeRect(x, y, ww, hh);
+  }
+
+  // Bodies and their paths, then every layer of each character: the physics
+  // capsule, the rendered root, the NavMesh agent, the skeleton's hips and
+  // feet (ground contact), the seat and workstation anchors, the facing and
+  // the velocity physics actually resolved.
+  const _wv = new THREE.Vector3();
+  for (const ch of snap.chars) {
+    const rt = runtime.byId.get(ch.id) || null;
+    if (ch.corners && ch.corners.length > 1) {
+      ctx.strokeStyle = ch.isPlayer ? 'rgba(255, 255, 255, 0.8)' : 'rgba(110, 210, 255, 0.85)';
+      ctx.beginPath();
+      let started = false;
+      for (const p of ch.corners) {
+        if (!projectPoint(p.x, 0.05, p.z, _p0)) { started = false; continue; }
+        if (!started) { ctx.moveTo(_p0.x * scale, _p0.y * scale); started = true; }
+        else ctx.lineTo(_p0.x * scale, _p0.y * scale);
+      }
+      ctx.stroke();
+    }
+    if (ch.goal) {
+      if (projectPoint(ch.goal.x, 0.05, ch.goal.z, _p0)) {
+        ctx.strokeStyle = ch.isPlayer ? '#ffffff' : '#ffd479';
+        ctx.beginPath(); ctx.arc(_p0.x * scale, _p0.y * scale, 4 * scale, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    // Physics capsule: the kinematic body and its collider, base to head.
+    const radius = rt ? rt.radius : 0.29;
+    const height = rt ? rt.height : 1.78;
+    const capBase = ch.capY !== null ? ch.capY : 0;
+    if (projectPoint(ch.x, capBase, ch.z, _p0) && projectPoint(ch.x, capBase + height, ch.z, _p1)) {
+      ctx.strokeStyle = 'rgba(96, 214, 255, 0.9)';
+      ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+      let rx = 8 * scale;
+      if (projectPoint(ch.x + radius, capBase, ch.z, _p2)) rx = Math.abs(_p2.x - _p0.x);
+      ctx.beginPath(); ctx.ellipse(_p0.x, _p0.y, rx, rx * 0.4, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    // Ground contact: the soles the skeleton actually has, coloured by height.
+    if (rt && rt.bones) {
+      let lowest = Infinity;
+      for (const n of ['LeftFoot', 'RightFoot', 'LeftToe_End', 'RightToe_End']) {
+        const b = rt.bones[n]; if (!b) continue;
+        b.getWorldPosition(_wv);
+        if (_wv.y < lowest) lowest = _wv.y;
+        if (projectPoint(_wv.x, _wv.y, _wv.z, _p0)) {
+          ctx.fillStyle = _wv.y < 0.04 ? '#7dff9b' : '#ffa94d';
+          ctx.beginPath(); ctx.arc(_p0.x, _p0.y, 2 * scale, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      // Skeleton root (the hips bone) against the rendered root.
+      const hips = rt.bones.Hips;
+      if (hips) {
+        hips.getWorldPosition(_wv);
+        if (projectPoint(_wv.x, _wv.y, _wv.z, _p0)) {
+          ctx.fillStyle = '#5cff8a';
+          ctx.beginPath(); ctx.arc(_p0.x, _p0.y, 3 * scale, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      // Rendered root: where the model was drawn.
+      if (projectPoint(ch.x, ch.renderY || 0, ch.z, _p0)) {
+        ctx.strokeStyle = 'rgba(255, 96, 210, 0.95)';
+        ctx.beginPath();
+        ctx.moveTo(_p0.x - 5 * scale, _p0.y); ctx.lineTo(_p0.x + 5 * scale, _p0.y);
+        ctx.moveTo(_p0.x, _p0.y - 5 * scale); ctx.lineTo(_p0.x, _p0.y + 5 * scale);
+        ctx.stroke();
+      }
+      // NavMesh agent position.
+      if (ch.nav && projectPoint(ch.nav.x, 0.02, ch.nav.z, _p0)) {
+        ctx.fillStyle = 'rgba(255, 232, 96, 0.95)';
+        ctx.beginPath(); ctx.arc(_p0.x, _p0.y, 2.5 * scale, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    // Physics velocity: the motion the fixed steps actually resolved.
+    if ((ch.pvx || ch.pvz) && projectPoint(ch.x, capBase + 0.1, ch.z, _p0) && projectPoint(ch.x + ch.pvx * 0.3, capBase + 0.1, ch.z + ch.pvz * 0.3, _p1)) {
+      ctx.strokeStyle = 'rgba(96, 214, 255, 0.9)';
+      ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+    }
+    // Workstation / seat anchor the character is interacting with.
+    if (ch.work && projectPoint(ch.work.x, 0.75, ch.work.z, _p0)) {
+      const s = 5 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.strokeRect(_p0.x - s, _p0.y - s, s * 2, s * 2);
+    }
+    if (projectPoint(ch.x, 0.03, ch.z, _p0)) {
+      const cx = _p0.x * scale, cy = _p0.y * scale;
+      // radius circle projected as a small ring; the facing line shows the yaw
+      const fx = Math.sin(ch.yaw) * 0.55, fz = Math.cos(ch.yaw) * 0.55;
+      ctx.strokeStyle = ch.collisions > 0 ? '#ff5c50' : (ch.isPlayer ? '#ffffff' : '#70e0b0');
+      ctx.beginPath(); ctx.arc(cx, cy, Math.max(3, 10 * scale), 0, Math.PI * 2); ctx.stroke();
+      if (projectPoint(ch.x + fx, 0.03, ch.z + fz, _p1)) {
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(_p1.x * scale, _p1.y * scale); ctx.stroke();
+      }
+      ctx.font = `${9 * scale}px ui-monospace, Menlo, monospace`;
+      ctx.fillStyle = ch.isPlayer ? '#ffffff' : (ch.collisions > 0 ? '#ff9d94' : '#c8f5e1');
+      const who = ch.isPlayer ? 'player' : (ch.profile ? ch.profile.profession : ch.role);
+      ctx.fillText(who + ' · ' + ch.state + ' · ' + ch.anim, cx + 12 * scale, cy - 8 * scale);
+    }
+  }
+  // Seat anchors: the registered seat surface, its facing and who holds it.
+  for (const s of snap.seats) {
+    if (!projectPoint(s.x, s.y, s.z, _p0)) continue;
+    const d = 4 * scale;
+    ctx.strokeStyle = s.occupiedBy ? '#ffb347' : (s.reservedBy ? '#ffe066' : 'rgba(200, 200, 200, 0.7)');
+    ctx.beginPath();
+    ctx.moveTo(_p0.x, _p0.y - d); ctx.lineTo(_p0.x + d, _p0.y); ctx.lineTo(_p0.x, _p0.y + d); ctx.lineTo(_p0.x - d, _p0.y);
+    ctx.closePath(); ctx.stroke();
+    if (projectPoint(s.x + Math.sin(s.ry) * 0.35, s.y, s.z + Math.cos(s.ry) * 0.35, _p1)) {
+      ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+    }
+    ctx.font = `${8 * scale}px ui-monospace, Menlo, monospace`;
+    ctx.fillStyle = 'rgba(230, 230, 230, 0.85)';
+    ctx.fillText('seat ' + s.id + ' ' + s.kind + ' y' + s.y.toFixed(2), _p0.x + 6 * scale, _p0.y + d + 8 * scale);
+  }
+
+  if (ui.el.debugStats) {
+    const info = runtime.snapshot();
+    let seated = 0, working = 0, walking = 0, grounded = 0, lowestFoot = Infinity;
+    for (const c of info.chars) {
+      if (c.state === 'seated' || c.anim === 'Sit' || c.anim === 'SitIdle' || c.anim === 'SitType') seated++;
+      if (c.state === 'atStation') working++;
+      if (c.anim === 'Walk') walking++;
+      if (c.grounded) grounded++;
+    }
+    for (const ch of runtime.list) {
+      if (!ch.bones) continue;
+      for (const n of ['LeftFoot', 'RightFoot', 'LeftToe_End', 'RightToe_End']) {
+        const b = ch.bones[n]; if (!b) continue;
+        b.getWorldPosition(_wv);
+        if (_wv.y < lowestFoot) lowestFoot = _wv.y;
+      }
+    }
+    const lines = [
+      'COLLISION & NAV DEBUG',
+      'profile ' + (realism ? realism.profile.label : '-') + ' · fps ' + dbg.fps,
+      'nav ' + (info.nav.result && info.nav.result.success ? 'OK' : 'FAIL') + ' · cages ' + info.nav.navRects + ' rects · ' + (info.nav.bytes / 1024).toFixed(0) + ' KB' + (info.nav.cached ? ' (stored)' : ' (built ' + info.nav.buildMs + ' ms)'),
+      'bodies ' + info.characters + ' (npcs ' + info.npcs + ') · working ' + working + ' · walking ' + walking + ' · seated ' + seated + ' · grounded ' + grounded,
+      'lowest foot bone y ' + (isFinite(lowestFoot) ? lowestFoot.toFixed(3) : '-') + ' m · capsule gap ' + PHYS.groundOffset.toFixed(2) + ' m',
+      'colliders ' + (info.colliders.length) + ' static · ' + info.recoveries.length + ' recoveries · ' + info.violations.length + ' interaction faults',
+      'blue capsule · pink render root · green hips · feet green/amber · yellow nav · white workstation · diamond seat'
+    ];
+    ui.el.debugStats.textContent = lines.join('\n');
+  }
+}
+
+/* Adaptive fallback steps the whole profile down one level, so what the user is
+   told in the HUD is always what is actually rendering. */
 function degradeGraphics() {
-  if (dbg.degraded) return;
+  if (dbg.degraded || !realism) return;
+  if (!realism.degrade()) { dbg.degraded = true; return; }
   dbg.degraded = true;
-  if (ssaoPass) ssaoPass.enabled = false;
-  if (bloomPass) bloomPass.strength = 0.18;
-  if (pixelRatio > 1.05) { pixelRatio = Math.max(1.0, pixelRatio * 0.78); onWindowResize(); }
-  dbg.warnings.push('adaptive quality: SSAO disabled / resolution lowered at ' + dbg.fps + ' fps');
+  pixelRatio = realism.pixelRatio;
+  applyProfileToScene();
+  onWindowResize();
+  dbg.warnings.push('adaptive quality → ' + realism.profile.id + ' at ' + dbg.fps + ' fps');
+  ui.setQuality(profileReport());
+  ui.toast('Rendering quality reduced to <b>' + realism.profile.label + '</b> to hold frame rate.', 4200);
+}
+
+/* Re-apply everything that depends on the active profile. */
+function applyProfileToScene() {
+  if (!realism) return;
+  const p = realism.profile;
+  realism.configureRenderer();
+  realism.setupComposer();
+  setTextureAnisotropy(Math.min(p.texture.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+  if (arch) {
+    arch.applyLightBudget();
+    realism.applyShadowQuality(arch.lights.sun);
+    arch.applyLighting(getIdentity(state.identityId).lighting);
+  }
+  if (runtime) runtime.applyProfile(p);
+}
+
+function profileReport() {
+  const p = realism.profile;
+  return {
+    id: p.id, label: p.label, source: profileInfo.source, reason: profileInfo.reason,
+    detail: describeProfile(p), blurb: p.blurb, features: realism.features,
+    degraded: realism.degraded, caps: { gpu: caps.gpu, family: caps.gpuFamily, cores: caps.cores, memoryGB: caps.deviceMemory || null, dpr: caps.dpr, webgl: caps.webgl }
+  };
+}
+
+function setQuality(id, persist = true) {
+  if (!realism) return false;
+  const next = getProfile(id);
+  if (next.id === realism.profile.id) return false;
+  realism.profile = next;
+  realism.degraded = false; realism.degradeReason = null;
+  dbg.degraded = false;
+  profileInfo = { id: next.id, source: 'manual', reason: 'chosen in the quality control' };
+  applyProfileToScene();
+  pixelRatio = realism.pixelRatio;
+  onWindowResize();
+  if (persist) storeOverride(next.id);
+  ui.setQuality(profileReport());
+  ui.toast('Quality <b>' + next.label + '</b> — ' + describeProfile(next), 3600);
+  return true;
 }
 
 function updateDrawerDebugInfo() {
@@ -852,8 +1106,11 @@ function updateDrawerDebugInfo() {
   dbg.drawCalls = renderer.info.render.calls;
   dbg.stats = {
     fps: dbg.fps, drawCalls: dbg.drawCalls, triangles: renderer.info.render.triangles,
-    npcCount: characters ? characters.npcs.length : 0, interactions: activeInteractions.length,
-    colliders: activeLayout ? activeLayout.colliders.length : 0, charsLoaded: characters ? characters.available : false
+    npcCount: runtime ? runtime.list.length - (runtime.player ? 1 : 0) : 0, interactions: activeInteractions.length,
+    colliders: activeLayout ? activeLayout.colliders.length : 0, charsLoaded: characters ? characters.available : false,
+    profile: realism ? realism.profile.id : null, contactDecals: realism ? realism.contact.count : 0,
+    engine: runtime && runtime.ready ? { nav: !!(runtime.navResult && runtime.navResult.success), recoveries: runtime.recoveries.length } : null,
+    textureMB: +(textureRegistryBytes() / (1024 * 1024)).toFixed(1)
   };
 }
 
@@ -890,8 +1147,13 @@ window.ONE_ROOM = {
   get stats() { return dbg.stats || { fps: dbg.fps, npcCount: 0, interactions: 0, colliders: 0, drawCalls: 0, clips: dbg.clips, characters: dbg.characters }; },
   get errors() { return dbg.errors.slice(); },
   get warnings() { return dbg.warnings.slice(); },
-  get quality() { return { degraded: !!dbg.degraded, pixelRatio, ssao: !!(ssaoPass && ssaoPass.enabled) }; },
+  get quality() { return profileReport(); },
+  get performance() { return realism ? realism.stats() : null; },
+  get exposure() { return realism ? realism.calibrated : null; },
+  recalibrate: () => (realism ? realism.calibrateExposure({ targetHigh: 0.84 }) : null),
+  get timing() { return { marks: dbg.timing, t0: Math.round(T0) }; },
   get debug() { return { dbg, state, orbit, player: { x: player.x, z: player.z, yaw: player.yaw }, cam }; },
+  setQuality: (id) => setQuality(id),
   enter: () => onEnterRoom(),
   setIdentity: (id) => { if (!state.entered) return instantSwitch(id, 'all'); onIdentityClick(id); return true; },
   setDepartment: (deptId) => { if (!state.entered) return instantSwitch(state.identityId, deptId); onDepartmentClick(deptId); return true; },
@@ -907,11 +1169,51 @@ window.ONE_ROOM = {
   closeInspector: () => ui.closeInspector(true),
   cinematic: () => onCinematicClick(),
   get interactions() { return activeInteractions.map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
-  get charactersInfo() { return characters ? { available: characters.available, clips: Object.keys(characters.clips), main: !!characters.main, npcs: characters.npcs.map(n => ({ role: n.role, activity: n.activity, x: +n.group.position.x.toFixed(2), z: +n.group.position.z.toFixed(2) })) } : null; },
+  get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
+  get workforce() { return runtime ? runtime.workforceReport() : null; },
+  get roster() { return EMPLOYEES.map(e => ({ id: e.id, name: e.name, profession: e.profession, title: e.title, dept: e.dept, persona: e.persona, personality: e.personality, expertise: e.expertise, goals: e.goals })); },
+  inspectEmployee: (nameOrId) => {
+    if (!runtime) return null;
+    const ch = runtime.list.find(c => c.profile && (c.profile.id === nameOrId || c.profile.name === nameOrId));
+    if (!ch) return null;
+    return Object.assign(runtime.workforceReport().employees.find(e => e.charId === ch.id) || {}, {
+      brain: ch.brain ? ch.brain.summary() : null,
+      memories: ch.brain ? ch.brain.memory.slice() : [],
+      relationships: ch.brain ? ch.brain.relationshipSnapshot() : []
+    });
+  },
+  get aiEvents() { return runtime && runtime.events ? runtime.events.snapshot() : { open: 0, completed: 0, events: [] }; },
+  setPlanner: (fn) => { setPlanner(fn); return true; },
+  get identities() { return IDENTITIES.map(i => ({ id: i.id, name: i.name, depts: i.depts.map(d => ({ id: d.id, builder: d.builder, name: d.name })) })); },
+  get runtime() { return runtime; },
+  get snapshot() { return runtime ? runtime.snapshot() : null; },
+  get navInfo() { return runtime ? runtime.snapshot().nav : null; },
+  simulate: (seconds, opts) => (runtime ? runtime.simulate(seconds, opts) : null),
+  settle: (seconds) => (runtime ? runtime.settle(seconds) : null),
+  restage: () => (runtime ? runtime.restage() : null),
+  toggleDebug: () => toggleDebug(),
+  setDebug: (on) => { dbg.debugOverlay = !!on; ui.setDebug(dbg.debugOverlay); return dbg.debugOverlay; },
+  addDynamicObstacle: (x, z, hw, hd, h, opts) => (runtime && runtime.ready ? !!runtime.addDynamicObstacle(x, z, hw, hd, h, opts) : false),
+  setObstacleVelocity: (obstacleOrVx, vx, vz) => {
+    if (!runtime || !runtime.obstacles.length) return false;
+    let entry = runtime.obstacles[runtime.obstacles.length - 1], v1 = obstacleOrVx, v2 = vx;
+    if (obstacleOrVx && typeof obstacleOrVx === 'object') { entry = obstacleOrVx; v1 = vx; v2 = vz; }
+    runtime.setObstacleVelocity(entry, v1, v2);
+    return true;
+  },
+  placeObstacle: (x, z, ry = 0) => { if (!runtime || !runtime.obstacles.length) return false; runtime.placeObstacle(runtime.obstacles[runtime.obstacles.length - 1], x, z, ry); return true; },
+  removeDynamicObstacle: () => { if (!runtime || !runtime.obstacles.length) return false; runtime.removeDynamicObstacle(runtime.obstacles[runtime.obstacles.length - 1]); return true; },
+  seatKind: (kind) => (runtime ? runtime.seatKind(kind) : null),
+  addDynamicBox: (x, z, hw, hh, hd, ry = 0) => {
+    if (!runtime || !runtime.ready) return null;
+    const e = runtime.physics.addDynamicBox(x, z, hw, hh, hd, ry);
+    return e ? { x, z, hw, hh, hd, ry } : null;
+  },
   get screenManager() { return screenManager; },
   get renderer() { return renderer; },
   get scene() { return scene; },
   get camera() { return camera; },
   get characters() { return characters; },
+  get realism() { return realism; },
   get layouts() { return { identity: state.identityId, dept: state.deptId, mode: activeLayout ? activeLayout.mode : null, screens: activeLayout ? activeLayout.screens.length : 0 }; }
 };

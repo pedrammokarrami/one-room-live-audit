@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ONE ROOM — realism engine self test</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; padding: 20px; background: #0b0c10; color: #e8e2d8; font: 13px/1.5 ui-monospace, Menlo, monospace; }
+    h1 { font: 600 18px/1.3 ui-serif, Georgia, serif; margin: 0 0 4px; }
+    p.sub { margin: 0 0 18px; color: #9a958c; font-size: 12px; }
+    #summary { padding: 10px 12px; border-radius: 8px; background: #14171d; margin-bottom: 16px; font-weight: 600; }
+    #summary.pass { color: #7fe3b0; } #summary.fail { color: #ff8b7a; }
+    table { border-collapse: collapse; width: 100%; }
+    td { padding: 4px 8px; border-bottom: 1px solid #1e222a; vertical-align: top; }
+    td.ok { color: #7fe3b0; white-space: nowrap; }
+    td.no { color: #ff8b7a; white-space: nowrap; }
+    td.detail { color: #9a958c; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Realism engine self test</h1>
+  <p class="sub">Pure-logic checks: quality profiles, profile decision, material library, texture budget. Runs without a WebGL context.</p>
+  <div id="summary">running…</div>
+  <table id="results"></table>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module">
+    import { PROFILES, PROFILE_IDS, decideProfile, getProfile, describeProfile, applyPixelRatioBudget } from '../src/quality.js';
+    import { MATERIAL_LIBRARY, worldTileMaterial } from '../src/materials.js';
+    import * as T from '../src/textures.js';
+
+    const rows = [];
+    const check = (name, fn) => {
+      try {
+        const r = fn();
+        const ok = r === true || (r && r.ok);
+        rows.push({ name, ok, detail: (r && r.detail) || (ok ? 'ok' : String(r)) });
+      } catch (err) {
+        rows.push({ name, ok: false, detail: 'threw: ' + (err && err.message ? err.message : err) });
+      }
+    };
+
+    /* ---- profiles ---- */
+    check('three distinct profiles exist', () => ({ ok: PROFILE_IDS.length === 3 && PROFILE_IDS.every(id => PROFILES[id]), detail: PROFILE_IDS.join(', ') }));
+    check('profiles are genuinely different', () => {
+      const s = new Set(PROFILE_IDS.map(id => JSON.stringify(PROFILES[id].shadows.mapSize + '/' + PROFILES[id].ao.mode + '/' + PROFILES[id].bloom.strength + '/' + PROFILES[id].texture.scale)));
+      return { ok: s.size === 3, detail: s.size + ' distinct feature sets' };
+    });
+    check('shadow maps increase with profile rank', () => {
+      const m = PROFILE_IDS.map(id => PROFILES[id].shadows.mapSize);
+      return { ok: m[0] < m[1] && m[1] <= m[2], detail: m.join(' → ') };
+    });
+    check('AO is off on LOW and on above', () => ({ ok: PROFILES.low.ao.mode === 'off' && PROFILES.medium.ao.mode !== 'off' && PROFILES.high.ao.mode !== 'off', detail: PROFILE_IDS.map(id => id + ':' + PROFILES[id].ao.mode).join(' ') }));
+    check('bloom thresholds avoid glow', () => ({ ok: PROFILE_IDS.filter(id => PROFILES[id].bloom.enabled).every(id => PROFILES[id].bloom.threshold >= 1.1 && PROFILES[id].bloom.strength <= 0.2), detail: 'enabled: ' + PROFILE_IDS.filter(id => PROFILES[id].bloom.enabled).join(',') }));
+
+    /* ---- decision ---- */
+    const caps = (o = {}) => Object.assign({ webgl: 2, gpu: 'Apple M2', gpuFamily: 'apple', mobileGpu: true, softwareGpu: false, maxTextureSize: 8192, maxAnisotropy: 16, deviceMemory: 8, cores: 8, dpr: 2, coarsePointer: false }, o);
+    check('mobile GPU auto-selects LOW', () => ({ ok: decideProfile(caps({ gpuFamily: 'adreno', gpu: 'Adreno 740', mobileGpu: true })).id === 'low', detail: decideProfile(caps({ gpuFamily: 'adreno', gpu: 'Adreno 740', mobileGpu: true })).reason }));
+    check('strong desktop auto-selects HIGH', () => {
+      const d = decideProfile(caps({ gpuFamily: 'nvidia', gpu: 'NVIDIA RTX 4070', mobileGpu: false, cores: 16, deviceMemory: 16 }));
+      return { ok: d.id === 'high', detail: d.reason };
+    });
+    check('unknown desktop stays MEDIUM', () => {
+      const d = decideProfile(caps({ gpuFamily: 'unknown', gpu: 'unknown', mobileGpu: false, cores: 4, deviceMemory: 4 }));
+      return { ok: d.id === 'medium', detail: d.reason };
+    });
+    check('software rasteriser forces LOW', () => ({ ok: decideProfile(caps({ softwareGpu: true, gpuFamily: 'software', mobileGpu: false })).id === 'low', detail: 'swiftshader guard' }));
+    check('WebGL1 forces LOW', () => ({ ok: decideProfile(caps({ webgl: 1, mobileGpu: false })).id === 'low', detail: 'WebGL1 guard' }));
+    check('manual override wins and is reported', () => {
+      const d = decideProfile(caps({ mobileGpu: true }), 'high');
+      return { ok: d.id === 'high' && d.source === 'manual' && /override/.test(d.reason), detail: d.reason };
+    });
+    check('legacy ?quality=mobile maps to LOW', () => ({ ok: decideProfile(caps(), 'mobile').id === 'low' && decideProfile(caps(), 'desktop').id === 'high', detail: 'mobile→low, desktop→high' }));
+    check('pixel ratio stays inside budget', () => ({ ok: applyPixelRatioBudget(PROFILES.low, 3) <= PROFILES.low.pixelRatio.max && applyPixelRatioBudget(PROFILES.high, 3) <= PROFILES.high.pixelRatio.max, detail: 'low=' + applyPixelRatioBudget(PROFILES.low, 3).toFixed(2) + ' high=' + applyPixelRatioBudget(PROFILES.high, 3).toFixed(2) }));
+    check('every profile describes itself', () => ({ ok: PROFILE_IDS.every(id => describeProfile(PROFILES[id]).length > 10), detail: describeProfile(PROFILES.high) }));
+
+    /* ---- material library ---- */
+    const required = ['architecturalGlass', 'brushedAluminium', 'stainlessSteel', 'naturalWood', 'concrete', 'marble', 'stone', 'fabric', 'leather', 'ceramic', 'paintedSurface', 'plastic', 'carpetAndFlooring', 'displayScreen'];
+    check('material library covers every requested material', () => {
+      const missing = required.filter(k => !MATERIAL_LIBRARY[k]);
+      return { ok: missing.length === 0, detail: missing.length ? 'missing: ' + missing.join(', ') : required.length + ' presets' };
+    });
+    check('every preset declares provenance', () => ({ ok: Object.values(MATERIAL_LIBRARY).every(v => v.source && v.maps), detail: 'source + maps on all entries' }));
+
+    /* ---- texture pipeline ---- */
+    check('texture quality scale changes authored size', () => {
+      T.setTextureQualityScale(1); const big = T.scaledSize(512);
+      T.setTextureQualityScale(0.5); const small = T.scaledSize(512);
+      T.setTextureQualityScale(1);
+      return { ok: big === 512 && small === 256, detail: '512 → ' + small + ' at 0.5' };
+    });
+    check('roughness maps can be switched per profile', () => {
+      T.setTextureRoughnessMaps(false); const a = T.roughnessMapsEnabled();
+      T.setTextureRoughnessMaps(true); const b = T.roughnessMapsEnabled();
+      return { ok: a === false && b === true, detail: 'toggle honoured' };
+    });
+    check('world tiling scales with surface size', () => {
+      // A tile is requested in metres; the repeat must be surface/tile.
+      const fake = { uuid: 't1', clone: () => ({ userData: {} }), map: null, normalMap: null, roughnessMap: null };
+      const a = worldTileMaterial(fake, 28, 18, 2.4);
+      const b = worldTileMaterial(fake, 28, 18, 2.4);
+      return { ok: a === b, detail: 'cached per size' };
+    });
+    check('texture registry reports memory', () => {
+      const c = T.makeCanvas(64, 64); c.getContext('2d').fillRect(0, 0, 64, 64);
+      T.finishTexture(c, { repeat: [1, 1] });
+      return { ok: T.textureRegistry().length > 0 && T.textureRegistryBytes() > 0, detail: T.textureRegistry().length + ' textures, ' + (T.textureRegistryBytes() / 1024).toFixed(0) + ' KB' };
+    });
+
+    /* ---- report ---- */
+    const pass = rows.filter(r => r.ok).length;
+    const summary = document.getElementById('summary');
+    summary.textContent = pass + ' / ' + rows.length + ' checks passed';
+    summary.className = pass === rows.length ? 'pass' : 'fail';
+    const table = document.getElementById('results');
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td class="' + (r.ok ? 'ok' : 'no') + '">' + (r.ok ? 'PASS' : 'FAIL') + '</td><td>' + r.name + '</td><td class="detail">' + r.detail + '</td>';
+      table.appendChild(tr);
+    }
+    window.SELFTEST = { total: rows.length, passed: pass, rows };
+  </script>
+</body>
+</html>

@@ -92,8 +92,8 @@ export function installProps(K, mats, textures) {
     K.add(g, K.box(0.62, 0.5, 0.012, mats.brass, false, false), 0, 0.44, 0.387);
     K.add(g, K.rbox(0.84, 0.05, 0.84, 0.025, mats.marbleLight, true, true, 3), 0, 0.865, 0);
     K.add(g, K.rbox(0.68, 0.035, 0.68, 0.02, mats.marbleDark, true, true), 0, 0.907, 0);
-    // vitrine glass
-    const glass = mats.glassClear;
+    // vitrine glass — uses true refraction on profiles that can pay for it
+    const glass = mats.glassFine;
     const gw = 0.62, gh = 0.72, gy = 0.925 + gh / 2;
     const pane = (w, h, px, py, pz, rx = 0, ry2 = 0) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), glass); m.position.set(px, py, pz); m.rotation.x = rx; m.rotation.y = ry2; m.renderOrder = 6; g.add(m); return m; };
     pane(gw, gh, 0, gy, gw / 2, 0, 0);
@@ -143,7 +143,7 @@ export function installProps(K, mats, textures) {
     K.add(g, K.rbox(0.5, 0.035, 0.3, 0.015, mats.blackMetal, true, true), 0, 0.0175, 0);
     // side handle
     K.add(g, K.box(0.045, 0.22, 0.05, mats.blackMetal), -0.265, 0.15, 0);
-    const mat = new THREE.MeshBasicMaterial({ map: oscTexture(o.accent || '#4edccb'), toneMapped: false });
+    const mat = mats.screenPanel(oscTexture(o.accent || '#4edccb'), { intensity: 1.1 });
     const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.19), mat); scr.position.set(-0.055, 0.165, 0.142); g.add(scr);
     K.add(g, K.box(0.33, 0.22, 0.012, mats.blackMetal), -0.055, 0.165, 0.135);
     // knobs / buttons

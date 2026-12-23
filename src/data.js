@@ -1,40 +1,46 @@
 /* =========================================================
    ONE ROOM — business configuration data
    Everything that changes between identities/departments lives here.
+
+   Lighting values are physical, not decorative: `sunIntensity` is the direct
+   daylight term, `rectN`/`rectE` are the two glazing area sources (nits),
+   `coveIntensity` is the artificial cove strip (candela) and `exposure` is the
+   filmic exposure the whole room is graded at. The realism engine multiplies
+   these by the active quality profile, so one preset drives all three tiers.
    ========================================================= */
 
 const LIGHT = {
   startup: {
-    exposure: 0.78, sunColor: '#ffcf9e', sunIntensity: 2.25, sunPos: [11, 15, -24], sunDir: [0.31, 0.31, -0.9],
-    hemiSky: '#b9d2ff', hemiGround: '#5a3e2a', hemiIntensity: 0.24, ambientColor: '#ffe6cf', ambient: 0.05,
-    rectColor: '#ffd3a4', rectN: 4.2, rectE: 2.4, coveColor: '#ffc78f', coveIntensity: 12,
-    skyTop: '#17345f', skyHorizon: '#ffae78', skyBottom: '#3e3632', skySun: '#ffd4a2', skyCloud: '#f4cdb4', cloudAmt: 0.55,
-    fogColor: '#c99070', fogDensity: 0.0046, cityLight: 1.05, cityTint: '#bfb7ae', cityGlow: '#ffdfb4',
-    envIntensity: 0.52, shaftColor: '#ffd3a1', shaftOpacity: 0.06, dustColor: '#ffe2be', dustOpacity: 0.36
+    exposure: 0.95, sunColor: '#ffe6cb', sunIntensity: 2.2, sunPos: [11, 15, -24], sunDir: [0.31, 0.31, -0.9],
+    hemiSky: '#c8dcf4', hemiGround: '#5a4636', hemiIntensity: 0.38, ambientColor: '#fff0e2', ambient: 0.03,
+    rectColor: '#ffe8cc', rectN: 7.5, rectE: 4.8, coveColor: '#ffdcbe', coveIntensity: 15, bounceColor: '#ffe6cd', bounceIntensity: 12,
+    skyTop: '#4e7ba8', skyHorizon: '#ffdcb8', skyBottom: '#5c544a', skySun: '#fff0dc', skyCloud: '#fae6d4', cloudAmt: 0.5,
+    fogColor: '#d3b9a4', fogDensity: 0.0026, cityLight: 0.32, cityTint: '#b7bcc4', cityGlow: '#ffe3c2',
+    envIntensity: 0.9, shaftColor: '#ffe6c8', shaftOpacity: 0.04, dustColor: '#ffe9d2', dustOpacity: 0.2
   },
   techlab: {
-    exposure: 0.82, sunColor: '#d7ebff', sunIntensity: 2.1, sunPos: [14, 18, -18], sunDir: [0.38, 0.42, -0.82],
-    hemiSky: '#bcd7f5', hemiGround: '#2c333a', hemiIntensity: 0.3, ambientColor: '#dbe9ff', ambient: 0.055,
-    rectColor: '#c4e5ff', rectN: 4.4, rectE: 2.8, coveColor: '#cfe6ff', coveIntensity: 12,
-    skyTop: '#0d2440', skyHorizon: '#6a9bc4', skyBottom: '#1f2c3b', skySun: '#d7ecff', skyCloud: '#b9cfe4', cloudAmt: 0.42,
-    fogColor: '#5c7a98', fogDensity: 0.0042, cityLight: 0.28, cityTint: '#b7cadc', cityGlow: '#d9efff',
-    envIntensity: 0.56, shaftColor: '#bfe2ff', shaftOpacity: 0.05, dustColor: '#d8efff', dustOpacity: 0.3
+    exposure: 0.92, sunColor: '#eaf3ff', sunIntensity: 2.3, sunPos: [14, 18, -18], sunDir: [0.38, 0.42, -0.82],
+    hemiSky: '#cbe0f5', hemiGround: '#2c333a', hemiIntensity: 0.44, ambientColor: '#e4efff', ambient: 0.032,
+    rectColor: '#dcecff', rectN: 9.5, rectE: 6.4, coveColor: '#d5e8fb', coveIntensity: 16, bounceColor: '#cfe4f8', bounceIntensity: 10,
+    skyTop: '#5b88b4', skyHorizon: '#cfe0ea', skyBottom: '#39424c', skySun: '#f2f9ff', skyCloud: '#dbe9f2', cloudAmt: 0.38,
+    fogColor: '#9db2c2', fogDensity: 0.0028, cityLight: 0.18, cityTint: '#b6c4cf', cityGlow: '#d9efff',
+    envIntensity: 1.0, shaftColor: '#d8ecff', shaftOpacity: 0.035, dustColor: '#dcefff', dustOpacity: 0.18
   },
   psychology: {
-    exposure: 0.8, sunColor: '#ffe0b5', sunIntensity: 2.15, sunPos: [-8, 13, -22], sunDir: [-0.3, 0.34, -0.89],
-    hemiSky: '#e8e3d6', hemiGround: '#6b5a48', hemiIntensity: 0.3, ambientColor: '#fff2df', ambient: 0.06,
-    rectColor: '#ffe1bf', rectN: 4.2, rectE: 2.5, coveColor: '#ffd5a6', coveIntensity: 12,
-    skyTop: '#657a90', skyHorizon: '#f1c79c', skyBottom: '#6a5d50', skySun: '#ffe0b8', skyCloud: '#ead7c3', cloudAmt: 0.76,
-    fogColor: '#c9b49d', fogDensity: 0.0040, cityLight: 0.42, cityTint: '#cfc4b6', cityGlow: '#ffe4c0',
-    envIntensity: 0.56, shaftColor: '#ffe0b8', shaftOpacity: 0.055, dustColor: '#fff0d8', dustOpacity: 0.42
+    exposure: 0.96, sunColor: '#fff2df', sunIntensity: 2.15, sunPos: [-8, 13, -22], sunDir: [-0.3, 0.34, -0.89],
+    hemiSky: '#eeeade', hemiGround: '#6b5a48', hemiIntensity: 0.46, ambientColor: '#fff4e6', ambient: 0.032,
+    rectColor: '#ffe8ce', rectN: 9.0, rectE: 6.0, coveColor: '#ffdcb6', coveIntensity: 17, bounceColor: '#ffe8cf', bounceIntensity: 12,
+    skyTop: '#82a0b6', skyHorizon: '#fbe0c4', skyBottom: '#6b6258', skySun: '#fff0d8', skyCloud: '#f4e6d6', cloudAmt: 0.66,
+    fogColor: '#d3c2ae', fogDensity: 0.0026, cityLight: 0.25, cityTint: '#c6c1b8', cityGlow: '#ffe4c0',
+    envIntensity: 1.0, shaftColor: '#ffeed6', shaftOpacity: 0.035, dustColor: '#fff2de', dustOpacity: 0.22
   },
   hq: {
-    exposure: 0.84, sunColor: '#ffc98e', sunIntensity: 2.0, sunPos: [9, 12, -25], sunDir: [0.3, 0.2, -0.93],
-    hemiSky: '#3e4b6b', hemiGround: '#241b16', hemiIntensity: 0.26, ambientColor: '#ffd9b5', ambient: 0.045,
-    rectColor: '#ffd2a0', rectN: 4.0, rectE: 2.4, coveColor: '#ffc58a', coveIntensity: 14,
-    skyTop: '#070f22', skyHorizon: '#d47a55', skyBottom: '#18161c', skySun: '#ffb37b', skyCloud: '#8a6a74', cloudAmt: 0.35,
-    fogColor: '#3c3440', fogDensity: 0.0052, cityLight: 1.5, cityTint: '#9da5b5', cityGlow: '#ffd6a0',
-    envIntensity: 0.6, shaftColor: '#ffbe8a', shaftOpacity: 0.055, dustColor: '#ffd6ac', dustOpacity: 0.35
+    exposure: 0.98, sunColor: '#ffd2a4', sunIntensity: 1.9, sunPos: [9, 12, -25], sunDir: [0.3, 0.2, -0.93],
+    hemiSky: '#4c5a76', hemiGround: '#241b16', hemiIntensity: 0.36, ambientColor: '#ffd9b5', ambient: 0.03,
+    rectColor: '#ffd6a8', rectN: 8.0, rectE: 5.5, coveColor: '#ffc990', coveIntensity: 19, bounceColor: '#ffd6a8', bounceIntensity: 12,
+    skyTop: '#12213a', skyHorizon: '#c97547', skyBottom: '#1a181e', skySun: '#ffb37b', skyCloud: '#7d6170', cloudAmt: 0.3,
+    fogColor: '#3a3442', fogDensity: 0.0036, cityLight: 1.3, cityTint: '#98a0b0', cityGlow: '#ffd6a0',
+    envIntensity: 0.9, shaftColor: '#ffc491', shaftOpacity: 0.035, dustColor: '#ffdcb6', dustOpacity: 0.2
   }
 };
 

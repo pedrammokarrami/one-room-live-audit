@@ -15,13 +15,24 @@ function rugColors(identity) {
 }
 
 function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
-  const colliders = [], screens = [], lights = [], characterSpecs = [];
+  const colliders = [], screens = [], lights = [], characterSpecs = [], seats = [];
+  /* Accent lights are authored per department, but in the `All` overview five to
+     ten pods share one floor: unchained, they summed into a white blow-out. They
+     are now scoped like the practical fixtures they represent — a local wash per
+     pod, not room lighting — so the sum stays inside the exposure. */
+  const ACCENT_GAIN = 0.34;
+  const ACCENT_REACH = 6.5;
   const ctx = {
     identity, dept, mode, mats, K, screenManager,
+    root: null,   // the group a builder's furniture hangs from (set before it runs)
     accent: dept.accent || identity.accent,
     style: dept.style || 'dark',
-    colliders, screens, lights, characterSpecs,
+    colliders, screens, lights, characterSpecs, seats,
     ctx: { col(x, z, hw, hd, ry = 0) { colliders.push({ x, z, hw, hd, ry: ry || 0 }); } },
+    /* A chair registers its seat so a sitter can find it: its anchor, the
+       direction the sitter faces (the chair's own facing), its kind and the
+       height of the surface the sitter's hips rest on. */
+    seat(x, z, ry = 0, kind = 'chair', y = 0.46) { seats.push({ x, z, ry: ry || 0, kind, y }); },
     spec(overrides = {}) {
       return Object.assign({ kind: dept.screenKind, title: dept.screenTitle, subtitle: dept.screenSub, accent: (overrides.accent || dept.accent || identity.accent), style: dept.style || 'dark', dept: dept.name }, overrides);
     },
@@ -33,21 +44,34 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
       return Object.assign({ title: dept.heroTitle, kicker: dept.name, description: dept.heroDesc, metrics: dept.metrics, onUse: () => 'The interface responds. Systems nominal.' }, overrides);
     },
     opt(extra = {}) {
-      return Object.assign({ screens, ctx: ctx.ctx, lights, accent: ctx.accent, style: ctx.style, deptName: dept.name, seed: 1 }, extra);
+      return Object.assign({ screens, ctx: ctx.ctx, lights, seat: ctx.seat, accent: ctx.accent, style: ctx.style, deptName: dept.name, seed: 1 }, extra);
     },
     light(root, color, intensity, distance, x, y, z) {
-      const pl = new THREE.PointLight(color, intensity, distance, 2); pl.position.set(x, y, z); root.add(pl); lights.push(pl); return pl;
+      const pl = new THREE.PointLight(color, intensity * ACCENT_GAIN, Math.min(distance, ACCENT_REACH), 2);
+      pl.position.set(x, y, z); root.add(pl); lights.push(pl); return pl;
     }
   };
   return ctx;
 }
 
 function addWorker(ctx, x, z, ry, o = {}) {
-  ctx.characterSpecs.push(Object.assign({ role: o.role || 'worker', x, z, ry, activity: o.activity || 'type', suit: o.suit ?? 0, height: o.height ?? 1.78, seed: ctx.characterSpecs.length + 1 }, o));
+  const spec = Object.assign({ role: o.role || 'worker', x, z, ry, activity: o.activity || 'type', suit: o.suit ?? 0, height: o.height ?? 1.78, seed: ctx.characterSpecs.length + 1 }, o);
+  /* A department's primary workstation is offered to its employee: in a pod
+     the single desk (or stage) belongs to the department's lead, and in a
+     focused room every registered desk is a workstation its builders staff. */
+  const isPrimary = (spec.role === 'worker') || (ctx.mode === 'pod' && spec.role === 'presenter');
+  if (isPrimary && !spec.employeeDept && ctx.dept) spec.employeeDept = ctx.dept.id;
+  ctx.characterSpecs.push(spec);
 }
 function workerAtDesk(ctx, d, o = {}) {
-  const ry = d.ry || 0; const off = (d.d || 0.8) / 2 + (o.gap ?? 0.47);
-  addWorker(ctx, d.x + Math.sin(ry) * off, d.z + Math.cos(ry) * off, ry, Object.assign({ activity: 'type' }, o));
+  const ry = d.ry || 0; const off = (d.d || 0.8) / 2 + (o.gap ?? 0.44);
+  const x = d.x + Math.sin(ry) * off, z = d.z + Math.cos(ry) * off;
+  addWorker(ctx, x, z, ry, Object.assign({ activity: 'type' }, o));
+  // Every desk has a task chair at the worker's place, facing the desk: it is
+  // the seat the worker sits on, registered like every other chair.
+  if (ctx.root && o.chair !== false) {
+    ctx.K.officeChair(ctx.root, ctx.opt({ x, z, ry: ry + PI, material: o.chairMaterial || 'leatherCharcoal', base: 'steel', seatKind: 'deskTask' }));
+  }
 }
 function addTalkers(ctx, x1, z1, x2, z2, o = {}) {
   const r1 = face(x1, z1, x2, z2), r2 = face(x2, z2, x1, z1);
@@ -157,7 +181,6 @@ const strategy = {
   },
   pod(ctx, root) {
     const K = ctx.K, C = rugColors(ctx.identity);
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: C, style: 'organic', seed: 13 }));
     const { g: wall } = heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'walnut', success: 'Strategy views advanced.' });
     const d = { x: -1.0, z: -0.38, ry: -0.04, w: 1.45, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', monitors: 1, monitorSpec: ctx.spec({ title: 'Strategy Desk', subtitle: 'FOUNDER WORKSPACE' }), lamp: true, drawerSide: 1, mug: false })));
@@ -213,7 +236,6 @@ const product = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#c5c0b7', '#363c45', ctx.accent], style: 'check', seed: 23 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'whiteLacquer', success: 'Design views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.03, w: 1.5, d: 0.62, h: 0.74 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'whiteLacquer', body: 'whiteLacquer', base: 'blackMetal', monitors: 2, monitorSpecs: [ctx.spec(), ctx.secondarySpec()], lamp: false, drawerSide: -1, mug: false })));
@@ -242,11 +264,11 @@ const lab = {
     K.desk(root, ctx.opt(Object.assign({}, dA, { top: 'graphite', body: 'graphite', base: 'steel', monitors: 0, drawers: true, accessories: false, mug: false, notebook: false, pad: false, lamp: false })));
     K.oscilloscope(root, { x: -8.85, baseY: 0.905, z: -4.47, ry: 0.08, accent: ctx.accent });
     K.productObject(root, { x: -7.95, y: 0.9, z: -4.42, type: 'device', scale: 0.72, accent: ctx.accent, body: 'blackLacquer', ry: -0.2 });
-    workerAtDesk(ctx, dA, { suit: 1, gap: 0.46 });
+    workerAtDesk(ctx, dA, { suit: 1, gap: 0.44 });
     // research bench B
     const dB = { x: -8.45, z: -1.95, ry: -0.04, w: 2.05, d: 0.82, h: 0.9 };
     K.desk(root, ctx.opt(Object.assign({}, dB, { top: 'whiteLacquer', body: 'whiteLacquer', base: 'steel', monitors: 1, monitorSpec: ctx.secondarySpec({ title: 'Experiment Log', subtitle: 'RUN 041 · LIVE' }), drawers: true, accessories: true, lamp: true, mug: true })));
-    workerAtDesk(ctx, dB, { suit: 2, gap: 0.46 });
+    workerAtDesk(ctx, dB, { suit: 2, gap: 0.44 });
     // central experiment island
     const isl = { x: 0.0, z: -0.95, ry: 0.0, w: 3.2, d: 1.0, h: 0.9 };
     K.desk(root, ctx.opt(Object.assign({}, isl, { top: 'graphite', body: 'graphite', base: 'steel', monitors: 0, drawers: false, modesty: false, accessories: false, mug: false, notebook: false, pad: false, lamp: false })));
@@ -277,7 +299,6 @@ const lab = {
   },
   pod(ctx, root) {
     const K = ctx.K, C = rugColors(ctx.identity);
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: C, style: 'bands', seed: 33 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'graphite', success: 'Research views advanced.' });
     const rack = K.serverRack(root, ctx.opt({ x: 1.68, z: -1.02, ry: -0.38, accent: ctx.accent, col: false }));
     rack.scale.setScalar(0.78);
@@ -334,7 +355,6 @@ const marketing = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#decabd', '#5c4648', ctx.accent], style: 'organic', seed: 43 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'whiteLacquer', success: 'Campaign views advanced.' });
     const ring = K.ringLight(root, { x: 1.62, z: -0.35, ry: -0.45, h: 1.55 }); ring.scale.setScalar(0.62);
     K.productPlinth(root, ctx.opt({ x: 1.28, z: -0.98, h: 0.82, shape: 'round', mat: 'creamLacquer', top: 'marbleLight', type: 'bottle', color: 0xe7b59a, accent: ctx.accent, productScale: 0.95 }));
@@ -382,7 +402,6 @@ const sales = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#cdbca6', '#2f343d', ctx.accent], style: 'bands', seed: 53 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'walnut', success: 'Revenue views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.02, w: 1.5, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec(), ctx.secondarySpec()], lamp: true, drawerSide: 1, mug: false })));
@@ -435,7 +454,6 @@ const support = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#c4cbc5', '#2f3a3a', ctx.accent], style: 'check', seed: 63 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.34, w: 3.25, h: 1.66, back: 'oakLight', success: 'Queue views advanced.' });
     const d = { x: -0.9, z: -0.38, ry: 0.02, w: 1.55, d: 0.62, h: 0.74 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'whiteLacquer', body: 'whiteLacquer', base: 'blackMetal', monitors: 1, monitorSpec: ctx.spec({ title: 'Agent Console', subtitle: 'LIVE QUEUE' }), lamp: false, drawerSide: -1, mug: false })));
@@ -461,10 +479,10 @@ const finance = {
     // finance bench
     const dA = { x: -5.65, z: -3.75, ry: 0.02, w: 2.1, d: 0.84, h: 0.76 };
     K.desk(root, ctx.opt(Object.assign({}, dA, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec({ title: 'Finance Bench', subtitle: 'CLOSE & FORECAST' }), ctx.spec({ kind: 'finance', title: 'Ledger', subtitle: 'MAY CLOSE' })], lamp: true, drawerSide: -1 })));
-    workerAtDesk(ctx, dA, { suit: 0, gap: 0.46 });
+    workerAtDesk(ctx, dA, { suit: 0, gap: 0.44 });
     const dB = { x: -3.35, z: -3.75, ry: -0.02, w: 2.1, d: 0.84, h: 0.76 };
     K.desk(root, ctx.opt(Object.assign({}, dB, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec({ kind: 'finance', title: 'Planning', subtitle: 'DRIVER MODEL' }), ctx.spec({ kind: 'ops', title: 'Ops Telemetry', subtitle: 'THROUGHPUT' })], lamp: true, drawerSide: 1 })));
-    workerAtDesk(ctx, dB, { suit: 3, gap: 0.46 });
+    workerAtDesk(ctx, dB, { suit: 3, gap: 0.44 });
     // planning table
     const table = { x: 1.25, z: -0.9, ry: 0.05, w: 3.05, d: 1.32, h: 0.75 };
     K.meetingTable(root, ctx.opt(Object.assign({}, table, { top: 'oakLight', base: 'walnut', frame: 'brass', chairs: 6, chairMaterial: 'leatherCharcoal', chairLegs: 'walnut', settings: true, centerpiece: true })));
@@ -489,7 +507,6 @@ const finance = {
   },
   pod(ctx, root) {
     const K = ctx.K, mats = ctx.mats;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: rugColors(ctx.identity), style: 'bands', seed: 73 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'walnut', success: 'Finance views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.02, w: 1.5, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec(), ctx.secondarySpec()], lamp: true, drawerSide: 1, mug: false })));
@@ -541,7 +558,6 @@ const hr = {
   },
   pod(ctx, root) {
     const K = ctx.K, mats = ctx.mats;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.5, d: 2.3, colors: ['#d8ccbb', '#6d665d', ctx.accent], style: 'organic', seed: 82 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'oakLight', success: 'People views advanced.' });
     const d = { x: -0.92, z: -0.38, ry: 0.02, w: 1.5, d: 0.6, h: 0.74 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'oakLight', body: 'oakLight', base: 'walnut', legs: 'wood', monitors: 1, monitorSpec: ctx.spec({ title: 'Talent Desk', subtitle: 'PEOPLE & TALENT' }), lamp: false, drawerSide: -1, mug: false })));
@@ -596,7 +612,9 @@ const meeting = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.6, d: 2.4, colors: rugColors(ctx.identity), style: 'bands', seed: 93 }));
+    // No rug in the overview: ten pods abreast put ten pale 3.6 x 2.4 m rugs in
+    // one continuous field, which reads as a white band across the whole floor.
+    // The focused layouts keep their rug; the overview uses the architecture floor.
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.34, w: 3.25, h: 1.66, back: 'walnut', success: 'Conference views advanced.' });
     K.meetingTable(root, ctx.opt({ x: 0, z: -0.25, ry: 0, w: 2.5, d: 0.8, h: 0.74, top: 'walnut', base: 'blackMetal', chairs: 4, oneSide: true, chairMaterial: 'leatherCharcoal', chairLegs: 'walnut', settings: true, centerpiece: true }));
     addWorker(ctx, 0.25, -0.99, PI, { role: 'presenter', activity: 'present', suit: 0, height: 1.8 });
@@ -620,9 +638,12 @@ const ceo = {
     // executive desk (founder faces the room)
     const d = { x: -5.9, z: -2.65, ry: PI - 0.16, w: 2.4, d: 1.0, h: 0.77 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', base: 'walnut', legs: 'wood', modesty: 'wood', monitors: 2, monitorSpecs: [ctx.spec({ title: 'Founder Console', subtitle: 'EXECUTIVE OVERVIEW' }), ctx.spec({ kind: 'finance', title: 'Company Pulse', subtitle: 'REAL-TIME KPIs' })], lamp: true, drawerSide: 1, pad: true, notebook: true })));
-    workerAtDesk(ctx, d, { suit: 0, gap: 0.56 });
-    K.conferenceChair(root, ctx.opt({ x: -6.65, z: -1.38, ry: PI + 0.08, material: 'leatherCognac', legs: 'walnut', col: false }));
-    K.conferenceChair(root, ctx.opt({ x: -5.1, z: -1.28, ry: PI - 0.12, material: 'leatherCognac', legs: 'walnut', col: false }));
+    workerAtDesk(ctx, d, { suit: 0, gap: 0.44 });
+    // Founder's high-back office chair (executive) and a visitor's task chair
+    // (office), beside a guest conference chair: one seat of every kind.
+    K.officeChair(root, ctx.opt({ x: -6.65, z: -1.38, ry: PI + 0.08, high: true, base: 'brass', material: 'leatherCognac', legs: 'walnut' }));
+    K.officeChair(root, ctx.opt({ x: -5.1, z: -1.28, ry: PI - 0.12, base: 'steel', material: 'leatherCognac', legs: 'walnut' }));
+    K.conferenceChair(root, ctx.opt({ x: -7.55, z: -1.2, ry: PI + 0.16, material: 'leatherCognac', legs: 'walnut', col: false }));
     K.floorLamp(root, ctx.opt({ x: -8.45, z: -4.1, h: 1.78, meta: 'brass', shade: 0xf2e3cb, light: true, lights: ctx.lights, intensity: 16, distance: 7.5 }));
     // library shelf, left wall
     K.shelf(root, ctx.opt({ x: -11.35, z: -2.0, ry: PI / 2, w: 2.55, h: 2.45, d: 0.4, shelves: 5, material: 'walnutDark', seed: 11 }));
@@ -651,7 +672,6 @@ const ceo = {
   },
   pod(ctx, root) {
     const K = ctx.K;
-    K.rug(root, ctx.opt({ x: 0, z: 0.25, w: 3.6, d: 2.3, colors: rugColors(ctx.identity), style: 'bands', seed: 102 }));
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.15, h: 1.66, back: 'walnutDark', success: 'Executive views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.02, w: 1.5, d: 0.62, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, d, { top: 'walnut', body: 'walnut', modesty: 'wood', monitors: 1, monitorSpec: ctx.spec({ title: 'Founder Desk', subtitle: 'CEO OFFICE' }), lamp: true, drawerSide: 1, mug: false })));
@@ -689,13 +709,15 @@ function getAnchors(n) {
 function buildAll({ identity, mats, K, screenManager }) {
   const depts = identity.depts; const anchors = getAnchors(depts.length);
   const root = new THREE.Group(); root.name = 'AllDepartments';
-  const colliders = [], screens = [], lights = [], podChars = [];
+  const colliders = [], screens = [], lights = [], podChars = [], seats = [];
   depts.forEach((dept, i) => {
     const a = anchors[i]; if (!a) return;
     const sub = makeCtx({ identity, dept, mode: 'pod', mats, K, screenManager });
     const pg = new THREE.Group(); pg.position.set(a.x, 0, a.z); pg.name = 'Pod_' + dept.id; root.add(pg);
+    sub.root = pg;
     BUILDERS[dept.builder].pod(sub, pg);
     sub.colliders.forEach(c => colliders.push({ x: c.x + a.x, z: c.z + a.z, hw: c.hw, hd: c.hd, ry: c.ry }));
+    sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry, kind: s.kind, y: s.y }));
     screens.push(...sub.screens); lights.push(...sub.lights);
     sub.characterSpecs.forEach(cs => podChars.push(Object.assign({}, cs, { x: cs.x + a.x, z: cs.z + a.z, seed: i * 10 + cs.seed })));
   });
@@ -707,19 +729,34 @@ function buildAll({ identity, mats, K, screenManager }) {
   characters.push({ role: 'walker', x: -11.9, z: 7.5, ry: 0, activity: 'walk', path: [{ x: -11.9, z: 7.5 }, { x: -11.9, z: -7.8 }], speed: 1.12, suit: 1 + (ORDER.indexOf(depts[0].builder) % 3), height: 1.8, seed: 201 });
   characters.push({ role: 'talker', x: talkX, z: plazaZ, ry: face(talkX, plazaZ, talkX + 1.15, plazaZ), activity: 'talk', suit: 2, height: 1.77, seed: 202 });
   characters.push({ role: 'listener', x: talkX + 1.15, z: plazaZ, ry: face(talkX + 1.15, plazaZ, talkX, plazaZ), activity: 'listen', suit: 3, height: 1.83, seed: 203 });
+  // Two people sit in the overview: the runtime reserves one free seat each
+  // (anchor, facing and approach come from the registered chair, never a
+  // random position) and they walk to it, sit, wait, stand and come back.
+  if (seats.some(s => s.kind !== 'deskTask')) {
+    for (let i = 0; i < 2; i++) {
+      characters.push({ role: 'sitter', x: 0, z: aisleZ, ry: 0, activity: 'sit', suit: 3 + i, height: i ? 1.74 : 1.81, seed: 301 + i });
+    }
+  }
   characters.push(...podChars);
-  return { root, colliders, screens, lights, characters, mode: 'all', spawn: { x: 0, z: 2.75 }, anchorCount: depts.length };
+  return { root, colliders, screens, lights, characters, seats, mode: 'all', spawn: { x: 0, z: 2.75 }, anchorCount: depts.length };
 }
 
 function buildFocus({ identity, dept, mats, K, screenManager }) {
   const ctx = makeCtx({ identity, dept, mode: 'focus', mats, K, screenManager });
   const root = new THREE.Group(); root.name = 'Focus_' + dept.id;
+  ctx.root = root;
   const builder = BUILDERS[dept.builder] || BUILDERS.strategy;
   builder.focus(ctx, root);
   // The founder office is laid out off-centre (desk left, lounge right); a slight
   // orbit offset keeps the desk and the executive wall inside the spawn framing.
   const view = dept.builder === 'ceo' ? { yaw: 0.32, pitch: 0.36, dist: 7.4 } : null;
-  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters: ctx.characterSpecs, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
+  const characters = ctx.characterSpecs.slice();
+  // One person sits in a focused room when it has a chair to sit on (a desk
+  // task chair belongs to its own worker); the runtime reserves that seat from
+  // the registered seats with the chair's own anchor.
+  const realSeat = ctx.seats.find(s => s.kind !== 'deskTask');
+  if (realSeat) characters.push({ role: 'sitter', x: realSeat.x, z: realSeat.z, ry: realSeat.ry, activity: 'sit', suit: 2, height: 1.76, seed: 311 });
+  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters, seats: ctx.seats, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
 }
 
 export function buildLayout({ identityId, deptId = 'all', mats, K, screenManager }) {
