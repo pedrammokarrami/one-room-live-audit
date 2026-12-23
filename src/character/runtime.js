@@ -419,6 +419,12 @@ export class CharacterRuntime {
     this.work = new WorkSystem({
       snapshot: () => (this.layoutReady ? this.snapshot() : null),
       permissionsOf: (p) => permissionsFor(p),
+      // The live roster lets the work system report each worker's real role,
+      // skills, tools, state and verification.
+      employees: () => this.list.filter(c => !c.isPlayer && c.profile && !c.profile.support).map(c => ({
+        id: c.profile.id, name: c.profile.name, profession: c.profile.profession,
+        expertise: Array.isArray(c.profile.expertise) ? c.profile.expertise.slice() : []
+      })),
       // A work question opens a real consultation between the two employees in
       // the existing interaction bus: the host answers from its own seat.
       consult: ({ from, to, topic }) => {

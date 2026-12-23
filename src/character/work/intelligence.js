@@ -21,8 +21,10 @@
    isolated worker and can be recovered.
    ========================================================= */
 import { TaskSystem } from './taskgraph.js';
-import { ToolRegistry, permissionsFor, hashText } from './tools.js';
+import { ToolRegistry, permissionsFor, hashText, PROFESSION_PERMISSIONS } from './tools.js';
 import { IsolatedExecutor } from './fixture.js';
+import { NvidiaClient } from './nvidia.js';
+import { AiWorkforce } from './ai-workforce.js';
 
 const MAX_STEP_RESULTS = 'step-results';
 
@@ -148,6 +150,16 @@ export class WorkSystem {
     this.providerInfo = { configured: false, calls: 0, failures: 0, lastError: null };
     this.running = new Map();     // taskId -> { promise, controller, employee }
     this.active = new Map();      // employee -> { taskId, step, activity, label }
+    // Mission 06 (AI-native): the NVIDIA brain is optional. The deterministic
+    // planner above stays the offline fallback and the execution substrate.
+    this.employeesHook = typeof opts.employees === 'function' ? opts.employees : null;
+    this.aiClient = new NvidiaClient();
+    this.aiWorkforce = new AiWorkforce(this);
+    this.aiRuns = [];
+    this.lastAiRun = null;
+    this.aiSeq = 1;
+    this.aiActivity = new Map();  // employee -> { state, label, at } (transient AI-stage state)
+    this.verifications = new Map(); // employee -> last independent verification result
     this.workflows = 0;
     this.startedAt = null;
     this.finishedAt = null;
@@ -229,7 +241,15 @@ export class WorkSystem {
       // A fresh isolated executor starts with the controlled repository's
       // pristine fixture; reset it once before the first tool call.
       if (!this.executor.primed) await this.executor.reset();
-      const plan = await this.plan(task, employee);
+      // An AI run (or a repair) can supply the exact step list it selected;
+      // otherwise the deterministic/provider planner produces the steps.
+      const plan = opts.plan && Array.isArray(opts.plan.steps)
+        ? {
+            deliverable: opts.plan.deliverable || 'the requested work',
+            steps: opts.plan.steps.map((s, i) => ({ key: s.key || ('s' + (i + 1)), label: s.label || s.tool || ('step ' + (i + 1)), tool: s.tool, args: s.args || {} })),
+            source: opts.plan.source || 'provided'
+          }
+        : await this.plan(task, employee);
       const stepResults = [];
       const pace = opts.stepDelayMs ?? this.stepDelayMs;
       for (const step of plan.steps) {
@@ -346,7 +366,100 @@ export class WorkSystem {
     const a = this.active.get(employee);
     if (!a) return null;
     const anim = { coding: 'SitType', research: 'SitIdle', review: 'Present', reporting: 'Present', collaborating: 'Talk' }[a.activity] || 'SitType';
-    return { taskId: a.taskId, step: a.step, activity: a.activity, label: a.label, anim };
+    return { taskId: a.taskId, step: a.step, activity: a.activity, label: a.label, anim, state: 'working' };
+  }
+
+  /* ---------------- worker state (from the real task/AI state) ---------------- */
+  _setAiActivity(employee, state, extra = {}) {
+    if (!employee) return;
+    this.aiActivity.set(employee, Object.assign({ state, at: this.time }, extra));
+  }
+  _clearAiActivity(employee) {
+    if (!employee) return;
+    const cur = this.aiActivity.get(employee);
+    if (cur && (cur.state === 'thinking' || cur.state === 'planning' || cur.state === 'working' || cur.state === 'waiting' || cur.state === 'verifying')) this.aiActivity.delete(employee);
+  }
+  _currentTaskFor(employee) {
+    if (!employee) return null;
+    const order = this.tasks.order;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const t = this.tasks.getTask(order[i]);
+      if (!t) continue;
+      if (t.assignee === employee || t.claimedBy === employee || (t.review && t.review.reviewer === employee)) return t;
+    }
+    return null;
+  }
+  /* Idle, Thinking, Planning, Working, Waiting, Failed, Verifying, Completed —
+     derived from the real task/AI state, never invented by an animation. */
+  workerState(employee) {
+    const ai = this.aiActivity.get(employee);
+    if (ai && ai.state) return ai.state;
+    if (this.active.has(employee)) return 'working';
+    const task = this._currentTaskFor(employee);
+    if (!task) return 'idle';
+    const status = task.status;
+    if (status === 'working') return 'working';
+    if (status === 'blocked') {
+      const open = task.blockers.filter(b => !b.resolved).pop();
+      return open && /approval/.test(open.note || '') ? 'waiting' : 'failed';
+    }
+    if (status === 'failed' || status === 'cancelled') return 'failed';
+    if (status === 'submitted' || status === 'reviewing') return 'verifying';
+    if (status === 'completed') return 'completed';
+    return 'waiting';
+  }
+  workerStateDetail(employee) {
+    const task = this._currentTaskFor(employee);
+    const state = this.workerState(employee);
+    const ai = this.aiActivity.get(employee);
+    return {
+      state, label: ai && ai.label ? ai.label : (task ? task.title : 'idle'),
+      taskId: task ? task.id : null, at: +(this.time || 0).toFixed(1)
+    };
+  }
+  verificationFor(employee) {
+    const v = this.verifications.get(employee);
+    if (v) return Object.assign({}, v);
+    const task = this._currentTaskFor(employee);
+    if (!task) return null;
+    const ev = (task.evidence || []).filter(e => e.kind === 'verification').pop();
+    return ev ? { taskId: task.id, pass: !!ev.pass, by: ev.by || 'deterministic-verifier', at: ev.at ?? null } : null;
+  }
+  /* Every worker: role, skills, usable tools, permissions, real task and state. */
+  workers() {
+    const roster = this.employeesHook ? (this.employeesHook() || []) : [];
+    return Object.keys(PROFESSION_PERMISSIONS).map(role => {
+      const person = roster.find(e => e && (e.id === role || e.profession === role)) || null;
+      const task = this._currentTaskFor(role);
+      const allowed = this.tools.describe().filter(t => !t.permission || this.tools.hasPermission(role, t.permission)).map(t => t.name);
+      return {
+        role,
+        name: person && person.name ? person.name : role,
+        skills: person && Array.isArray(person.expertise) ? person.expertise.slice() : [],
+        availableTools: allowed,
+        permissions: permissionsFor(role).slice(),
+        currentTask: task ? { id: task.id, title: task.title, status: task.status, assignee: task.assignee } : null,
+        executionState: this.workerState(role),
+        verificationResult: this.verificationFor(role)
+      };
+    });
+  }
+
+  /* ---------------- AI-native brain API ---------------- */
+  connectAi(opts) { return this.aiWorkforce.connect(opts); }
+  disconnectAi() {
+    this.aiWorkforce.client.disconnect();
+    this.aiActivity.clear();
+    return this.aiWorkforce.status();
+  }
+  detectAi() { return this.aiWorkforce.client.detect(); }
+  askAi(prompt, opts) { return this.aiWorkforce.ask(prompt, opts); }
+  aiRun(prompt, opts) { return this.aiWorkforce.runPrompt(prompt, opts); }
+  aiResume(runId, opts) { return this.aiWorkforce.resume(runId, opts); }
+  aiStatus() { return this.aiWorkforce.status(); }
+  aiRunRecord(runId) {
+    const run = this.aiRuns.find(r => r.id === runId) || (this.lastAiRun && this.lastAiRun.id === runId ? this.lastAiRun : null);
+    return run ? this.aiWorkforce._summary(run) : null;
   }
   activityHistory({ taskId = null, employee = null, limit = 60 } = {}) { return this.tasks.history({ taskId, employee, limit }); }
   callTool(name, args, ctx = {}) {
@@ -485,7 +598,11 @@ export class WorkSystem {
       consultations: this.consultations.slice(-12),
       running: [...this.running.keys()],
       active: [...this.active.entries()].map(([employee, a]) => Object.assign({ employee }, a)),
-      workflows: this.workflows, startedAt: this.startedAt, finishedAt: this.finishedAt, lastWorkflow: this.lastWorkflow
+      workflows: this.workflows, startedAt: this.startedAt, finishedAt: this.finishedAt, lastWorkflow: this.lastWorkflow,
+      ai: this.aiStatus(),
+      workers: this.workers(),
+      aiRuns: this.aiRuns.length,
+      lastAiRun: this.lastAiRun ? this.aiWorkforce._summary(this.lastAiRun) : null
     };
   }
 
@@ -511,6 +628,8 @@ export class WorkSystem {
     this.providerInfo = { configured: false, calls: 0, failures: 0, lastError: null };
     this.workflows = 0; this.startedAt = null; this.finishedAt = null; this.lastWorkflow = null;
     this.consultations = [];
+    this.aiRuns = []; this.lastAiRun = null; this.aiSeq = 1;
+    this.aiActivity.clear(); this.verifications.clear();
     return this.snapshot();
   }
 }

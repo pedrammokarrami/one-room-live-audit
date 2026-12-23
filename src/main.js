@@ -998,7 +998,8 @@ function drawDebugOverlay() {
       ctx.fillStyle = ch.isPlayer ? '#ffffff' : (ch.collisions > 0 ? '#ff9d94' : '#c8f5e1');
       const who = ch.isPlayer ? 'player' : (ch.profile ? ch.profile.profession : ch.role);
       const work = (!ch.isPlayer && ch.profile && runtime && runtime.work) ? runtime.work.visualFor(ch.profile.id) : null;
-      ctx.fillText(who + ' · ' + ch.state + ' · ' + ch.anim + (work ? ' · ' + work.label : ''), cx + 12 * scale, cy - 8 * scale);
+      const workerState = (!ch.isPlayer && ch.profile && runtime && runtime.work) ? runtime.work.workerState(ch.profile.id) : null;
+      ctx.fillText(who + ' · ' + ch.state + ' · ' + ch.anim + (work ? ' · ' + work.label : '') + (workerState && workerState !== 'idle' ? ' · ' + workerState : ''), cx + 12 * scale, cy - 8 * scale);
     }
   }
   // Seat anchors: the registered seat surface, its facing and who holds it.
@@ -1111,7 +1112,10 @@ function updateDrawerDebugInfo() {
     colliders: activeLayout ? activeLayout.colliders.length : 0, charsLoaded: characters ? characters.available : false,
     profile: realism ? realism.profile.id : null, contactDecals: realism ? realism.contact.count : 0,
     engine: runtime && runtime.ready ? { nav: !!(runtime.navResult && runtime.navResult.success), recoveries: runtime.recoveries.length } : null,
-    textureMB: +(textureRegistryBytes() / (1024 * 1024)).toFixed(1)
+    textureMB: +(textureRegistryBytes() / (1024 * 1024)).toFixed(1),
+    // Real worker state from the work system (idle/thinking/planning/working/
+    // waiting/failed/verifying/completed), only for employees not idle.
+    workers: runtime && runtime.work ? runtime.work.workers().reduce((m, w) => { if (w.executionState !== 'idle') m[w.role] = w.executionState; return m; }, {}) : {}
   };
 }
 
@@ -1215,6 +1219,18 @@ window.ONE_ROOM = {
       callTool: (name, args, ctx) => ws.callTool(name, args || {}, ctx || {}),
       registerTool: (def) => ws.tools.registerToolProvider(def),
       setProvider: (fn) => ws.setProvider(fn),
+      /* AI-native brain (NVIDIA): status, connection, prompt execution, retries. */
+      connectAi: (opts) => ws.connectAi(opts || {}),
+      disconnectAi: () => ws.disconnectAi(),
+      detectAi: () => ws.detectAi(),
+      askAi: (prompt, opts) => ws.askAi(prompt, opts || {}),
+      aiRun: (prompt, opts) => ws.aiRun(prompt, opts || {}),
+      aiResume: (runId, opts) => ws.aiResume(runId, opts || {}),
+      aiStatus: () => ws.aiStatus(),
+      aiRuns: () => ws.aiRuns.map(r => ws.aiWorkforce._summary(r)),
+      aiRunRecord: (runId) => ws.aiRunRecord(runId),
+      workers: () => ws.workers(),
+      workerState: (employee) => ws.workerStateDetail(employee),
       runWorkflow: (opts) => ws.runWorkflow(opts || {}),
       reset: () => ws.reset(),
       visualFor: (employee) => ws.visualFor(employee)
