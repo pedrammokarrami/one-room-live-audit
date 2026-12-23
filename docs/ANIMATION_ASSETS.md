@@ -216,3 +216,35 @@ animation asset integration is made.
     they are static).
   - The procedural RPM avatar + clips remain as the fallback if the Rocketbox
     cast fails to load (`CharacterSystem.load`).
+
+## Final verification — seating acceptance (details and CI in `docs/ACCEPTANCE_M04.md`)
+
+- In-app browser probes on the acceptance code (the published preview at
+  that time was still from `fcbac95`, the code of `a895d8f`): one fresh page
+  loaded **10 character protos and 32 clips** with 0 runtime errors; the
+  seat-registry script over **all 34 layouts** found all seven seat kinds
+  (deskTask 78, meeting 142, armchair 54, sofa 18, executive 2, office 2,
+  conference 2), no seat shared by two people, every sitter with a seat on
+  its anchor and every seat with an approach/exit; the **34-layout sweep**
+  (switch → restage → 5 s simulate) reported 0 runtime errors,
+  0 penetrations, 0 out-of-bounds, 0 non-finite, 0 inside furniture and
+  **0 ungrounded in all 34 layouts**.
+- The seating mechanics were probed again on the preview after another chat
+  republished its uncommitted workforce work on top (the seat/IK code is
+  unchanged): meeting 0.577 m pelvis over 0.495 m, feet 0.099–0.101 m, toes
+  0.004–0.020 m; armchair 0.707 m over 0.625 m, feet 0.098–0.099 m, toes
+  0.005–0.016 m; sofa 0.596 m over 0.52 m, feet 0.095–0.097 m, toes
+  0.003–0.005 m; executive / office / conference 0.571 m over 0.495 m,
+  feet 0.092–0.095 m, toes −0.001–0.003 m; anchors within 0.001 m;
+  `group.rotation.y === ch.yaw`; `Sit` (1.85–2.65 s) → `SitIdle` → `StandUp`
+  → `avoid`/`Walk` (stood at 24–36 s); 0 runtime errors.
+- The definitive proof for the acceptance commit (`8735e1f`) is the CI run:
+  **passed** — https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51334702317
+  (pipeline 2/2: 34/34 layouts validated; e2e 25/25: dynamic 4, engine 5,
+  layouts 3 with `LAYOUT SWEEP 34/34 PASS`, mission03 5, scenarios 8; the
+  second job for the same commit also passed). See
+  `docs/ACCEPTANCE_M04.md` §1 for the full result and the uploaded
+  `playwright-results` artifact (46.5 MB: `results.json`, HTML report,
+  `per-layout-report.json`, M03/S1–S8 screenshots, mission03 and scenarios
+  videos). The branch has since moved on with two later workforce commits
+  from another chat, outside this pass.

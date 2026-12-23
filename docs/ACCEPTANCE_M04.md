@@ -1,10 +1,14 @@
-# Mission 04 — final acceptance evidence (status: PARTIAL)
+# Mission 04 — final acceptance evidence (status: PASS, see the end of this file)
 
 Branch `feature/character-ai`. Commits: `b049d55` (pose/seat/worker rebuild)
 → `5bceda9` (CI fault fixes) → `b27d7a4` (Microsoft Rocketbox cast and FBX
-clips) → this pass (root-track / seated-pose fixes below). The numbers marked
-"live" were measured on `one-room-efek--preview.freemilk.app` in the in-app
-browser (LOW profile), not inferred from unit tests.
+clips) → `fcbac95` (root-track / seated-pose fixes) → `a895d8f` (CI record) →
+`3aa8e3e` (bounded player turn, original restage RNG, test windows) →
+`8735e1f` (walker clip grace). The acceptance commit is `8735e1f`; the branch
+has since gained `838b731` and `5c3800f` (another chat's workforce work,
+outside this pass). The numbers marked "live" were measured on
+`one-room-efek--preview.freemilk.app` in the in-app browser (LOW profile),
+not inferred from unit tests.
 
 ## 1. CI and regression
 
@@ -17,43 +21,121 @@ browser (LOW profile), not inferred from unit tests.
   https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51175468683
   (both jobs; 3 failed, 13 passed, 9 did not run): `dynamic.spec.js:65` seat
   kinds, `engine.spec.js:43` walker, `mission03.spec.js:21` player walk
-  (speed jump 2.08 m/s in one 50 ms step). The fixes of `5bceda9` (worker
-  anchor, player turn, seat timing, teleport grounding, seat order) did not
-  touch these three; the three faults are diagnosed in the bullet below.
+  (speed jump 2.08 m/s in one 50 ms step).
 - CI for `b27d7a4` (Rocketbox): **failed**, 3 failed / 13 passed / 9 did not
-  run (both jobs, runs 51192124634 and 51192132994):
+  run (both jobs, runs 51192124634 and 51192132994): the same three tests
+  (`dynamic.spec.js:65` seat kinds, `engine.spec.js:43` walker,
+  `mission03.spec.js:21` player walk).
   1. `dynamic.spec.js:65` "every registered seating kind …" — the desk
      workers' `stepAside` state called `c.faceYaw(c, …)` instead of
      `rt2.faceYaw(c, …)` (a TypeError once a worker stood up: `tick: enter@
-     runtime.js:192`). Fixed.
+     runtime.js:192`). Fixed in `fcbac95`.
   2. `engine.spec.js:43` "a walker patrols its route …" — the walker's anim
-     was `Idle` with state `patrol` for the first frames after a pause (the
-     crowd agent's speed was under the 0.14 m/s walk threshold). The
-     threshold is now 0.05 m/s.
+     was `Idle`/`Run` with state `patrol` around a waypoint or a stop-start
+     (the crowd agent's speed crossing the walk threshold or spiking). The
+     `_applyCrowdMovement` clip choice now keeps a walking state's `Walk`
+     clip for a 0.35 s grace and only plays `Run` for a goal speed above
+     2.2 m/s (`8735e1f`).
   3. `mission03.spec.js:21` "walking accelerates and stops smoothly" — the
      player's measured speed jumped 2.08 m/s in one 50 ms step because a
      commuting NPC crossed the player's 3 m path. The test now lets the
-     commuters reach their desks first (`simulate(6)`) before the walk.
-- Tests updated in this pass: the walk-cadence test reads each character's
-  own `walkClipSpeed` (the Rocketbox walk clip is 1.21 m/s, the old
-  procedural one 2.08 m/s); the Mission 03 walking test now settles the
-  commuters and walks the 3 m on the open floor north of the pods
-  (`teleport(0, 7.1)`) so a crossing commuter cannot push the player; the
-  Mission 03 sit window is 140 × 50 ms (up to ~3 m walk from `restage`, then
-  the 1.4 s Rocketbox sit) and the behaviour window is 140 s; the engine
-  sitter test samples every 0.25 s (the 1.4 s Sit / StandUp states) and
-  counts the sitter's actual `avoid` / `idle` states as leaving the seat;
-  the Mission 03 behaviour test expects the states and clips that the
-  behaviours really have (`commute`, `atStation`, `observe`; `Idle`, `Walk`,
-  `SitType`, `SitIdle`, `Talk`) — the old `walk` / `interact` state names
-  were stale and the test had not run in CI yet; `seatKind` now prefers a
-  real `sitter` role (the seat-kind test looks the sitter up by that role)
-  and returns its id, and the seat-kind stand-up loop allows 60 s for a
-  sitter far from the player (its AI runs at up to 1/3 rate under LOD);
-  `NavEngine.randomNear` redraws a point Detour returned outside the
-  requested radius; the debug `ONE_ROOM.setObstacleVelocity` accepts an
-  obstacle entry as its first argument (the two-obstacle dynamic test passes
-  one; the old wrapper set the entry object as a velocity).
+     commuters reach their desks first (`simulate(6)`) and walks the open
+     floor north of the pods (`teleport(0, 7.1)`).
+- CI for `a895d8f`: **failed** — runs
+  https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51205860153
+  and .../51272139 (both jobs; 3 failed, 16 passed, 6 did not run):
+  1. `dynamic.spec.js:9` "seats: every chair kind registers …" (the first
+     test of the file),
+  2. `layouts.spec.js:10` "all 34 layouts …" — `expectClean` failed on
+     `ungrounded > 0` in one layout,
+  3. `mission03.spec.js:61` "the player turns in place …" — yaw jumped
+     36.34° (0.634 rad) in one 50 ms step, over the 0.55 rad limit.
+  Causes and fixes: (3) the player's turn-in-place was a 9.5/s exponential
+  approach, which gives 0.634 rad per 50 ms from a quarter turn away; it is
+  now 6.5/s (0.51 rad) in `3aa8e3e`. (1) and (2) were caused by the
+  `NavEngine.randomNear` retry loop added in `fcbac95`: it consumed extra
+  Detour random draws, shifting every restage position, and in the CI's
+  sequence one restaged character stepped off the floor and one seat test
+  saw a bad placement. `randomNear` is restored to its single Detour call in
+  `3aa8e3e`; the Mission 03 sit window is widened to 200 × 50 ms (10 s) to
+  cover the up-to-~5 m restage walk with the original RNG.
+- CI for `3aa8e3e`: **failed** — run
+  https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51330198729
+  (job 158575144510: 1 failed, 21 passed, 3 did not run; the other job
+  158575093977 was still running when read):
+  - **Passed (21):** `dynamic.spec.js` — seats registry, all seven seating
+    kinds, moving obstacle, two moving obstacles (4/4); `layouts.spec.js` —
+    the **34-layout sweep**, the player against walls/NPC and the crowd
+    passage test (3/3, 2.6 min); `mission03.spec.js` — walking,
+    turn-in-place, sitting, behaviour, retarget (5/5); `scenarios.spec.js`
+    S1–S8 (8/8); `engine.spec.js` — the worker-at-workstation test (1).
+  - **Failed (1):** `engine.spec.js:43` "a walker patrols its route and turns
+    back at the end" — `res.samples.every(s => s.anim === 'Walk' ||
+    s.state === 'pause')` false: a sample caught the walker with anim
+    `Idle`/`Run` while its state was `patrol` (a one-step speed blip at a
+    stop-start or a waypoint). Fixed in `8735e1f` (see 2 above).
+  - **Did not run (3):** the tests after the walker in `engine.spec.js`
+    (sitter, walk cadence, blocked NPC) — the file is serial.
+- CI for `8735e1f`: **PASSED (green)** — push run
+  https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51334702317
+  (job 158590517521, 23m 35s) and the pull-request job for the same commit
+  (job 158590547283, 30m 58s) both **passed** (the checks API reports
+  `2 passed, 1 skipped` for `8735e1f`; the skipped check is CodeRabbit).
+  - **NavMesh pipeline: 2 passed (2.5 min)** — `navmesh pipeline validates
+    all 34 layouts` (1.8 min, 34/34 PASS lines, 149,921 bytes total) and
+    `stored navmesh is imported instead of rebuilt` (41.6 s).
+  - **Character engine: 25 passed (20.3 min)**:
+    - dynamic 1: `SEAT KINDS {"deskTask":78,"armchair":54,"meeting":142,
+      "sofa":18,"executive":2,"office":2,"conference":2}` — no doubles, no
+      off-anchor, no missing approach/exit.
+    - dynamic 2: `SEATED KINDS` all seven `true`; `stood back up` all seven
+      `true`.
+    - dynamic 3: moving obstacle — `lane=3.45 moved=6.24m tiles=129
+      maxStepTiles=16 replans=8 path=4pts`, 0 overlaps, 0 penetrations,
+      0 path hits.
+    - dynamic 4: two obstacles — `tiles=104 overlaps=0`.
+    - engine 5: worker at workstation, walker patrol, sitter
+      sit/stay/stand/leave, walk cadence (clip speed 1.21 m/s), blocked NPC
+      replan.
+    - layouts 3: **34/34 layouts PASS** (`LAYOUT SWEEP 34/34 PASS`, per
+      layout: 0 runtime errors, 0 penetrations, 0 out-of-bounds, 0 non-finite,
+      0 inside furniture, `npcMin` 0.60–1.58 m, `playerMin` 0.60–5.82 m,
+      `rec=0` everywhere except `hq/people rec=1`); player vs walls and NPC;
+      crowd passage over 40 s.
+    - mission03 5: walking (StartWalk/StopWalk), turn in place, sitting,
+      behaviour (commute/atStation/observe; Idle/Walk/SitType/SitIdle/Talk),
+      retarget mid-walk.
+    - scenarios 8: S1–S8.
+  - Artifact `playwright-results` uploaded (46,487,834 bytes):
+    `test-results/results.json`, the HTML report, `per-layout-report.json`,
+    the M03 and S1–S8 screenshots and the `mission03` / `scenarios`
+    `video.webm` recordings.
+  - The branch has since moved on with two further commits from another chat
+    (`838b731` ten-person workforce, `5c3800f` cross-department visits);
+    those are not part of this acceptance pass and have their own CI runs.
+- Exact CI commands (`.github/workflows/ci.yml`):
+  ```
+  npm install --no-audit --no-fund
+  npx playwright install --with-deps chromium
+  npx playwright test tests/pipeline
+  npx playwright test tests/e2e
+  ```
+  Single suites: `npx playwright test tests/e2e/dynamic.spec.js`,
+  `.../engine.spec.js`, `.../layouts.spec.js`, `.../mission03.spec.js`,
+  `.../scenarios.spec.js`. `playwright.config.js`: 1 worker, fullyParallel
+  false (files run serially in alphabetical order), 900 s test timeout,
+  Chromium SwiftShader (software WebGL).
+- Test updates in the final pass (all committed in `3aa8e3e`): the
+  walk-cadence test reads each character's own `walkClipSpeed` (Rocketbox
+  1.21 m/s, old procedural 2.08 m/s); Mission 03 walking settles 6 s and
+  walks at `teleport(0, 7.1)`; Mission 03 sit window 200 × 50 ms; Mission 03
+  behaviour 140 s (560 × 0.25 s) and expects the states/clips the behaviours
+  really have (`commute`, `atStation`, `observe`; `Idle`, `Walk`, `SitType`,
+  `SitIdle`, `Talk`); engine sitter test samples 0.25 s over 40 s and counts
+  `avoid` / `idle` as leaving the seat; `seatKind` prefers a `sitter` role
+  and returns its id; seat-kind stand-up loop 50 × 1.5 s (75 s, LOD) and
+  counts `avoid`; debug `ONE_ROOM.setObstacleVelocity` accepts an obstacle
+  entry (the two-obstacle test passes one).
 - `SitType` is still the seated-worker clip name, asserted by
   `engine.spec.js` and `scenarios.spec.js` S8.
 
@@ -145,13 +227,15 @@ runs (meeting 0.578–0.582 m pelvis, 0.101–0.106 m ankles, 0.005–0.019 m
 toes; sofa 0.604 m pelvis, 0.103 m ankles, 0.005–0.018 m toes; armchair
 0.712 m pelvis, 0.106 m ankles, 0.006–0.019 m toes).
 
-The moving-obstacle tests were not re-run in the browser in this pass; the
-`setObstacleVelocity` wrapper they need is fixed, but those tests had not
-run in CI yet, so the next CI run is their first proof.
+The moving-obstacle tests were not re-run in the browser in this pass; they
+ran in CI on `8735e1f` and passed (one obstacle moved 6.24 m, 129 tile
+rebuilds, 0 overlaps/penetrations/path hits; two obstacles, 104 tile
+rebuilds, 0 overlaps).
 
 The other layouts' seat kinds are the same registered chairs (0.495 m or the
-sofa's 0.52 m) with the same clips and lift; the 34-layout sweep that proves
-all of them is the CI run for this pass.
+sofa's 0.52 m) with the same clips and lift; the CI run on `8735e1f` swept
+all 34 layouts (`LAYOUT SWEEP 34/34 PASS`, no faults) and registered all
+seven seat kinds.
 
 ## 5. Runtime error and fault counts
 
@@ -163,9 +247,12 @@ all of them is the CI run for this pass.
 
 ## 6. Known limitations
 
-- CI for this pass is not green yet: it must be run on the commit carrying
-  these fixes before the status can be PARTIAL → PASS (the three failures of
-  `b27d7a4` are fixed, the test windows updated, but no CI result exists yet).
+- The CI run is green on `8735e1f`; the two later commits on the branch
+  (`838b731`, `5c3800f`, another chat's workforce work) are not part of this
+  acceptance pass and have their own CI runs.
+- The published preview currently serves that later working tree (the
+  workforce commits), so the live probes of the acceptance code were taken
+  before it was republished; the definitive proof is the CI run above.
 - No dedicated typing / keystroke clip: Rocketbox has none at a table;
   `SitType` is a seated-at-table breathing idle.
 - The Rocketbox seated clips recline the torso ~18° at the root (authored);
@@ -179,14 +266,15 @@ all of them is the CI run for this pass.
 - No licensed clip from Ready Player Me or Mixamo was integrated; the
   Rocketbox cast (MIT) is the licensed source now in use.
 
-## Status: PARTIAL
+## Status: PASS
 
-Correct: Rocketbox cast and clips loaded (10 characters, 32 clips, 0 errors);
-seated pelvis 0.085 × scale over the seat and soles on the floor for desk,
-meeting, sofa, armchair, executive, office and conference seats (measured
-live); sit/stand cycle through the real clips with no teleport; root-track
-and mixer fixes; `stepAside` fault fixed; seat-kind replay passes for all
-seven kinds. Pending: the CI run for this commit must finish green (the
-failing tests of `b27d7a4` and the stale tests it had not reached are fixed)
-and the 34-layout sweep re-run; the ten-stage evidence is still the CI
-videos, not a dedicated recording; no typing clip exists.
+The final acceptance rule is met on `8735e1f`: **CI green** (both
+`character-engine` jobs passed — pipeline 2/2 and e2e 25/25), **all 34 layouts
+pass** the sweep (34/34, no faults), the **moving-obstacle tests pass**
+(one and two obstacles, 0 overlaps/penetrations, bounded tile rebuilds), and
+**no critical seating or animation regression remains** (seven seat kinds
+registered, sat on and stood up; seated pelvis 0.085 × scale over the seat
+with the soles on the floor; anchors, Sit → SitIdle → StandUp, yaw sync and
+root motion verified live and exercised by the CI tests). The remaining
+items under §6 are known non-blocking limits (no typing clip, the authored
+recline, recoloured textures, no dedicated single recording), not failures.
