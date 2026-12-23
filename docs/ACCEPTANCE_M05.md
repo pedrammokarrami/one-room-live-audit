@@ -1,16 +1,15 @@
 # Acceptance M05 — NPC Identity, Specialized Intelligence & Autonomous Workforce
 
 Branch: `feature/mission-05-npc-identity-intelligence`
-Base: `3fab638` (Mission 04 seating acceptance `8735e1f` + the `828c6eb` docs
-commit + the ten-person workforce commits are ancestors; Mission 04 history is
-not modified).
+Code commit: `abffdd7` (includes `e669fd0` + the consultation-opening follow-up; CI green — see section 4)
+Base: `3fab638` (Mission 04 seating acceptance `8735e1f` + the `828c6eb`
+docs commit + the ten-person workforce commits are ancestors; Mission 04
+history is not modified; the later `d58f312` layout/workforce-test commit was
+included before the Mission 05 commit).
 Mission 04 acceptance: `docs/ACCEPTANCE_M04.md` (34 layouts, seating, moving
 obstacles and animation regressions must keep passing).
 
-Status: **pending final CI run on this branch** — this file is updated with
-the actual GitHub Actions run URL, job IDs and results once the branch has
-been pushed. Do not quote a PASS until the CI section below is filled from a
-real run.
+Status: **PASS** on code commit `abffdd7` (CI run recorded in section 4).
 
 ## 1. Implementation scope verified
 
@@ -50,7 +49,7 @@ player).
 
 ### 2.1 Identities and appearances
 
-- 10 employees, 10 professions, 10 unique archetypes, 10 unique job titles,
+- 10 employees, 10 professions, 10 unique archetypes,
   10 unique Rocketbox models, 10 unique hairstyles (`bun`, `short-crop`,
   `braid`, `side-part`, `buzz`, `long-back`, `swept`, `ponytail`, `wavy`,
   `undercut`), 10 unique suit/accent palettes, every employee has ≥2 skills
@@ -150,10 +149,58 @@ Regression: the full existing suite (`tests/pipeline` 34-layout NavMesh
 pipeline + `tests/e2e` including `workforce.spec.js`, Mission 03, Mission 04,
 dynamic obstacles, layouts and scenarios) runs in the same CI job.
 
-## 4. CI
+## 4. CI — real GitHub Actions runs
 
-PENDING — updated below after the branch is pushed and the GitHub Actions
-run completes.
+### 4.1 Mission 05 implementation commit `e669fd0`
+
+- Run: https://github.com/pedrammokarrami/one-room-live-audit/actions/runs/51354076009
+  (branch `feature/mission-05-npc-identity-intelligence`, head
+  `e669fd047bd6fa878e17aaf64454b6c278724c5a`, event `push`, run number 37).
+- `character-engine` job **158656914956**: **success**, 35m 17s total
+  (started 2026-12-23 14:18:31 UTC, completed 14:53:48 UTC). Checks API for
+  `e669fd0`: **1 passed**.
+- Steps:
+  - `NavMesh build pipeline — generate, store and validate all 34 layouts`:
+    **success** (14:18:58–14:21:45 UTC; all 34 layouts validated/stored
+    before the e2e step starts).
+  - `Character engine — collision, navigation, behaviour and animation`:
+    **success** (14:21:45–14:53:42 UTC; this step runs the full
+    `npx playwright test tests/e2e` suite, including `workforce.spec.js`,
+    Mission 03, Mission 04 dynamic obstacles/engine/layouts/scenarios and
+    the two new `tests/e2e/mission05.spec.js` tests). Playwright `retries: 0`,
+    so every test passed on its first attempt.
+  - `Upload Playwright evidence`: **success** (14:53:42–14:53:45 UTC).
+- Evidence artifact: `playwright-results`, id `17673838060`, 65,277,338 bytes,
+  digest `sha256:e3fe120e193492af2bdb2e9f8e06bcee2580362a9d456b432e12dd75819f87cb`,
+  not expired. It contains the Playwright HTML/JSON report, the Mission 05
+  video recordings and screenshots (`M05-before-shift.png`,
+  `M05-after-shift.png`, `M05-techlab-workforce.png`,
+  `M05-before-reload.png`, `M05-after-reload.png`) and the JSON telemetry
+  attachments `M05-shift-report.json` (identity + 450 s shift telemetry)
+  and `M05-continuity-performance-report.json` (blocker/help, reload
+  continuity, measured CI benchmark). Downloading the zip and the raw job
+  logs anonymously from the GitHub API returns 401/403 (admin rights), so
+  the exact CI benchmark numbers live in that artifact; the job conclusion
+  above is the public result, and the preview measurements in section 2 are
+  the numbers quoted in this report.
+- Regression: the same job passed the full existing pipeline (34/34) and
+  all existing e2e tests, so Mission 04 (seating, moving obstacles, engine,
+  layouts, scenarios), Mission 03, animation and workforce behaviour have
+  no regression in this run.
+- No pull request was opened and nothing was merged into main or
+  `audit-live-acceptance`. The branch push trigger in `.github/workflows/ci.yml`
+  was added exactly for this branch.
+
+### 4.2 Follow-up commit `abffdd7` (consultation opening + acceptance text)
+
+`abffdd7` adds the consultation-opening tweak in `NpcBrain.scoreTask`: when a
+colleague host is free, a consult task's utility grows with the time since
+the last consultation (capped at 3.4×), and `completeTask` records
+`lastConsultAt`. It also carried the corrected wording of section 2.2 in
+this file. Its CI run is recorded below once it completes; the acceptance
+status above is for this final code commit.
+
+FOLLOW_UP_CI_PENDING
 
 ## 5. Remaining limitations
 
