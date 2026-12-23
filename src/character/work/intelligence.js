@@ -153,6 +153,10 @@ export class WorkSystem {
     this.finishedAt = null;
     this.lastWorkflow = null;
     this.stepTimeoutMs = 5000;
+    // Real step execution is very fast (isolated worker round trips are a few
+    // milliseconds). A short pause between steps paces the work so the room's
+    // frames can show the employee's actual activity while it happens.
+    this.stepDelayMs = 45;
   }
 
   setTime(t) { this.tasks.time = t; this.time = t; }
@@ -227,6 +231,7 @@ export class WorkSystem {
       if (!this.executor.primed) await this.executor.reset();
       const plan = await this.plan(task, employee);
       const stepResults = [];
+      const pace = opts.stepDelayMs ?? this.stepDelayMs;
       for (const step of plan.steps) {
         if (controller && controller.signal.aborted) throw Object.assign(new Error('execution cancelled'), { code: 'cancelled' });
         const key = step.key + (step.tool || '');
@@ -259,6 +264,7 @@ export class WorkSystem {
           throw e;
         }
         await Promise.resolve();
+        if (pace > 0) await new Promise(res => setTimeout(res, pace));
       }
       this._setActive(employee, { taskId, step: 'submit', activity: task.activity || 'coding', label: 'submitting the deliverables' });
       const deliverables = deliverablesFor(task, plan, stepResults);
