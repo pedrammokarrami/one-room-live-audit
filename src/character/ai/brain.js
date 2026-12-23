@@ -126,6 +126,9 @@ export class NpcBrain {
         break;
       case 'visit':
         s *= 0.5 + (p.curiosity ?? 0.6) * 0.6 + (1 - n.focus) * 0.25;
+        // Wanderlust: the longer since the last walk, the more a person wants
+        // to see the rest of the company rather than stay in one pod.
+        s *= 1 + Math.min(1.2, ((ctx.time ?? 0) - (this.lastVisitAt ?? 0)) / 90);
         break;
       case 'inspect':
         s *= 0.65 + (p.precision ?? 0.6) * 0.5;
@@ -222,6 +225,7 @@ export class NpcBrain {
       rel.interactions++;
       rel.strength = Math.min(1, rel.strength + 0.03);
     }
+    if (task.kind === 'visit') this.lastVisitAt = ctx.time ?? 0;
     this.workingAt = false;
     this.intent = null;
     this.currentTask = null;

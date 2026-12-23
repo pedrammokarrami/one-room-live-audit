@@ -138,6 +138,40 @@ export function chooseConsultHost(rt, ch) {
   return best;
 }
 
+/* A walkable point by another employee's workstation: the "visit another
+   department" intent is a real trip to a colleague's desk, not a lap of the
+   aisle. Returns null when the room has no other staffed desk. */
+export function chooseVisitPoint(rt, ch) {
+  const candidates = [];
+  for (const other of rt.list) {
+    if (other === ch || other.isPlayer) continue;
+    if (!other.workplace || !other.workplace.desk) continue;
+    const d = Math.hypot(other.workplace.desk.x - ch.x, other.workplace.desk.z - ch.z);
+    if (d < 2.2) continue;
+    candidates.push(other);
+  }
+  if (!candidates.length) return null;
+  // Prefer a different department, then rotate deterministically per visit.
+  const own = ch.spec && ch.spec.employeeDept;
+  const rank = (o) => (o.spec && o.spec.employeeDept && o.spec.employeeDept !== own ? 1 : 0) + (o.profile && !o.profile.support ? 0.4 : 0);
+  candidates.sort((a, b) => rank(b) - rank(a));
+  const pick = candidates[(ch.visitIndex = ((ch.visitIndex || 0) + 1)) % Math.min(4, candidates.length)];
+  const desk = pick.workplace.desk;
+  for (const [dx, dz] of [[0.0, 0.0], [0.7, 0.0], [-0.7, 0.0], [0.0, 0.7], [0.0, -0.7]]) {
+    const n = rt.nav.nearestPoint(desk.x + dx, desk.z + dz);
+    if (!n.success) continue;
+    const p = { x: n.point.x, z: n.point.z };
+    if (Math.hypot(p.x - ch.x, p.z - ch.z) < 2.0) continue;
+    let clear = true;
+    for (const o of rt.list) {
+      if (o === ch || o === pick) continue;
+      if (Math.hypot(p.x - o.x, p.z - o.z) < 0.65) { clear = false; break; }
+    }
+    if (clear) return { point: p, department: pick.spec ? pick.spec.employeeDept : null, host: pick };
+  }
+  return null;
+}
+
 export function describeAssignment(ch) {
   if (!ch || !ch.profile) return null;
   const p = ch.profile;

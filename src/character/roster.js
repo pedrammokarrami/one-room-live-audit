@@ -43,7 +43,7 @@ export const EMPLOYEES = [
     goals: ['raise evaluation coverage without slowing the release cadence', 'publish the drift paper', 'mentor the two research associates'],
     schedule: [
       { label: 'Morning experiments', weight: 3, kinds: ['focus', 'review'] },
-      { label: 'Midday collaboration', weight: 2, kinds: ['consult', 'review'] },
+      { label: 'Midday collaboration', weight: 2, kinds: ['consult', 'review', 'visit'] },
       { label: 'Afternoon analysis', weight: 3, kinds: ['focus'] },
       { label: 'Wrap-up', weight: 1, kinds: ['consult', 'break'] }
     ],
@@ -76,7 +76,7 @@ export const EMPLOYEES = [
       { label: 'Deep work', weight: 4, kinds: ['focus'] },
       { label: 'Pairing', weight: 2, kinds: ['consult'] },
       { label: 'Review & test', weight: 2, kinds: ['review'] },
-      { label: 'Reset', weight: 1, kinds: ['break'] }
+      { label: 'Reset', weight: 1, kinds: ['break', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Interact', focusSeconds: [55, 95], walkSpeed: 1.24, consultRange: 3.0 },
     relationships: [
@@ -107,7 +107,7 @@ export const EMPLOYEES = [
       { label: 'Bay inspection', weight: 3, kinds: ['review', 'focus'] },
       { label: 'Trial runs', weight: 3, kinds: ['focus'] },
       { label: 'Integration', weight: 2, kinds: ['consult'] },
-      { label: 'Maintenance log', weight: 1, kinds: ['break', 'review'] }
+      { label: 'Maintenance log', weight: 1, kinds: ['break', 'review', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Interact', focusSeconds: [38, 70], walkSpeed: 1.2, consultRange: 3.2 },
     relationships: [
@@ -138,7 +138,7 @@ export const EMPLOYEES = [
       { label: 'Blockout', weight: 3, kinds: ['focus'] },
       { label: 'Reference & look dev', weight: 2, kinds: ['review', 'focus'] },
       { label: 'Review with the team', weight: 2, kinds: ['consult'] },
-      { label: 'Studio reset', weight: 1, kinds: ['break'] }
+      { label: 'Studio reset', weight: 1, kinds: ['break', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Present', focusSeconds: [48, 85], walkSpeed: 1.16, consultRange: 3.4 },
     relationships: [
@@ -169,7 +169,7 @@ export const EMPLOYEES = [
       { label: 'Threat review', weight: 3, kinds: ['focus', 'review'] },
       { label: 'Audits', weight: 2, kinds: ['consult', 'focus'] },
       { label: 'Incident desk', weight: 2, kinds: ['focus'] },
-      { label: 'Patrol', weight: 2, kinds: ['break', 'review'] }
+      { label: 'Patrol', weight: 2, kinds: ['break', 'review', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Interact', focusSeconds: [60, 100], walkSpeed: 1.22, consultRange: 4.0 },
     relationships: [
@@ -200,7 +200,7 @@ export const EMPLOYEES = [
       { label: 'Model work', weight: 4, kinds: ['focus'] },
       { label: 'Data review', weight: 2, kinds: ['review'] },
       { label: 'Stakeholder sync', weight: 2, kinds: ['consult'] },
-      { label: 'Dashboard hygiene', weight: 1, kinds: ['break'] }
+      { label: 'Dashboard hygiene', weight: 1, kinds: ['break', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Present', focusSeconds: [50, 90], walkSpeed: 1.18, consultRange: 3.4 },
     relationships: [
@@ -231,7 +231,7 @@ export const EMPLOYEES = [
       { label: 'Bench work', weight: 3, kinds: ['focus'] },
       { label: 'Prototype review', weight: 2, kinds: ['review'] },
       { label: 'Integration', weight: 2, kinds: ['consult'] },
-      { label: 'Parts & tools', weight: 1, kinds: ['break'] }
+      { label: 'Parts & tools', weight: 1, kinds: ['break', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Interact', focusSeconds: [40, 72], walkSpeed: 1.2, consultRange: 3.2 },
     relationships: [
@@ -259,9 +259,9 @@ export const EMPLOYEES = [
     ],
     goals: ['land the quarter on plan', 'turn the roadmap into a decision log', 'unblock the prototype studio'],
     schedule: [
-      { label: 'Progress sweep', weight: 3, kinds: ['consult', 'review'] },
+      { label: 'Progress sweep', weight: 3, kinds: ['consult', 'review', 'visit'] },
       { label: 'Planning', weight: 2, kinds: ['focus'] },
-      { label: 'Team visits', weight: 3, kinds: ['consult'] },
+      { label: 'Team visits', weight: 3, kinds: ['consult', 'visit'] },
       { label: 'Admin', weight: 1, kinds: ['break', 'focus'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Present', focusSeconds: [30, 55], walkSpeed: 1.26, consultRange: 4.5 },
@@ -292,9 +292,9 @@ export const EMPLOYEES = [
     goals: ['ship the onboarding redesign', 'run research with design partners', 'make the system accessible by default'],
     schedule: [
       { label: 'Studio time', weight: 3, kinds: ['focus', 'review'] },
-      { label: 'Research sessions', weight: 2, kinds: ['consult'] },
+      { label: 'Research sessions', weight: 2, kinds: ['consult', 'visit'] },
       { label: 'Design review', weight: 2, kinds: ['consult', 'review'] },
-      { label: 'Reflection', weight: 1, kinds: ['break'] }
+      { label: 'Reflection', weight: 1, kinds: ['break', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Present', focusSeconds: [34, 62], walkSpeed: 1.16, consultRange: 4.2 },
     relationships: [
@@ -325,7 +325,7 @@ export const EMPLOYEES = [
       { label: 'Test runs', weight: 4, kinds: ['focus'] },
       { label: 'Triage', weight: 2, kinds: ['review', 'consult'] },
       { label: 'Bug reports', weight: 2, kinds: ['consult'] },
-      { label: 'Regression watch', weight: 1, kinds: ['break'] }
+      { label: 'Regression watch', weight: 1, kinds: ['break', 'visit'] }
     ],
     behaviour: { workAnim: 'SitType', idleAnim: 'SitIdle', gesture: 'Interact', focusSeconds: [45, 80], walkSpeed: 1.22, consultRange: 3.6 },
     relationships: [

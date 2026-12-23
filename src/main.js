@@ -996,7 +996,8 @@ function drawDebugOverlay() {
       }
       ctx.font = `${9 * scale}px ui-monospace, Menlo, monospace`;
       ctx.fillStyle = ch.isPlayer ? '#ffffff' : (ch.collisions > 0 ? '#ff9d94' : '#c8f5e1');
-      ctx.fillText((ch.isPlayer ? 'player' : ch.role) + ' · ' + ch.state + ' · ' + ch.anim, cx + 12 * scale, cy - 8 * scale);
+      const who = ch.isPlayer ? 'player' : (ch.profile ? ch.profile.profession : ch.role);
+      ctx.fillText(who + ' · ' + ch.state + ' · ' + ch.anim, cx + 12 * scale, cy - 8 * scale);
     }
   }
   // Seat anchors: the registered seat surface, its facing and who holds it.

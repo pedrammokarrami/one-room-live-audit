@@ -142,6 +142,12 @@ studies the artboards, a data scientist presents the metric definitions. A
 seatless employee (the presenter on the meeting stage) uses the same brain with
 `makeStageEmployeeBehavior()` — a standing loop, no invented chair.
 
+A `visit` intent is a real trip to another team's workstation, not a lap of the
+aisle: `chooseVisitPoint()` picks another staffed desk (preferring a different
+department) and a clear NavMesh point beside it. The project manager's team
+visits therefore land in other departments, as do the floor walks the other
+professions take in their collaboration phase.
+
 ### Workstations and rooms
 
 `planWorkplace()` derives each employee's live points from the layout, not from
@@ -187,6 +193,9 @@ Recorded in the live preview (WebKit, desktop viewport, LOW profile):
   `project-manager -> software-engineer, "checks progress"` and
   `project-manager -> software-engineer, "checks progress"` (the PM's progress
   sweep, at 116.6 s and 162.9 s).
+- A 150 s shift with the visit task in the schedule produced a real
+  cross-department visit: `project-manager` (Think Tank & Strategy) walking to
+  the R&D Lab bench, 0 interpenetrations and 0 interaction violations.
 - `workforce.offline === true`, `planner.configured === false`, zero planner
   calls.
 
@@ -208,7 +217,9 @@ and the room to stay fault-free. CI status is reported in the final chat report.
 - The eyes sit on the rig's eye bones and are shallow discs; they read as eyes at
   room distance and in close conversation, not as a hero-character face.
 - Accessories add a few meshes per person (one merged mesh per anchor); on the
-  LOW profile this is a small, measurable draw-call cost.
+  LOW profile this is a small, measurable draw-call cost. The LOW cast budget
+  was raised from 13 to 16 NPCs so all ten employees and the supporting walker,
+  talker, listener and two sitters stay in the overview.
 - The seat lift and foot IK are unchanged; the employee behaviour uses the same
   seat anchors, glides and `Sit`/`StandUp` one-shots as the desk worker, so the
   measured seating contract still holds.

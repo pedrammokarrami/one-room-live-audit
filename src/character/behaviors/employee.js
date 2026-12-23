@@ -1,5 +1,5 @@
 import { StateMachine, faceYawTo } from '../state-machine.js';
-import { chooseConsultHost, consultPoint } from '../assignments.js';
+import { chooseConsultHost, consultPoint, chooseVisitPoint } from '../assignments.js';
 
 /* =========================================================
    EMPLOYEE BEHAVIOUR
@@ -73,7 +73,13 @@ export function makeEmployeeBehavior(rt, ch) {
       return { kind: 'colleague', host, point: consultPoint(rt2, host, c), face: faceYawTo(0, 0, 1, 0) };
     }
     if (intent.place === 'lounge') return { kind: 'stand', point: wp.lounge || wp.plaza || { x: appr.x, z: appr.z }, face: null };
-    if (intent.place === 'plaza') return { kind: 'stand', point: wp.plaza || { x: appr.x, z: appr.z }, face: null };
+    if (intent.place === 'plaza') {
+      // Visiting the floor means walking to another team's workstation, not a
+      // lap of the aisle.
+      const visit = chooseVisitPoint(rt2, c);
+      if (visit) return { kind: 'stand', point: visit.point, face: null, department: visit.department };
+      return { kind: 'stand', point: wp.plaza || { x: appr.x, z: appr.z }, face: null };
+    }
     if (intent.place === 'station') return { kind: 'stand', point: wp.station || { x: appr.x, z: appr.z }, face: seat.ry };
     return { kind: 'stand', point: wp.desk || { x: appr.x, z: appr.z }, face: seat.ry };
   };
@@ -369,7 +375,11 @@ export function makeStageEmployeeBehavior(rt, ch) {
       return host ? { kind: 'colleague', host, point: consultPoint(rt2, host, c) } : { kind: 'stand', point: fallback };
     }
     if (intent.place === 'lounge') return { kind: 'stand', point: wp.lounge || fallback };
-    if (intent.place === 'plaza') return { kind: 'stand', point: wp.plaza || fallback };
+    if (intent.place === 'plaza') {
+      const visit = chooseVisitPoint(rt2, c);
+      if (visit) return { kind: 'stand', point: visit.point, face: null, department: visit.department };
+      return { kind: 'stand', point: wp.plaza || fallback };
+    }
     if (intent.place === 'station') return { kind: 'stand', point: wp.station || fallback, face: home.ry };
     return { kind: 'stand', point: wp.desk || fallback, face: home.ry };
   };

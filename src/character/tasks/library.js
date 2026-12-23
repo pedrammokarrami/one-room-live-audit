@@ -25,7 +25,7 @@ export const GENERIC_TASKS = [
   t({ id: 'focus', kind: 'focus', place: 'desk', anim: 'SitType', label: 'At the workstation', weight: 1.15, duration: [38, 66] }),
   t({ id: 'desk-review', kind: 'review', place: 'deskStand', anim: 'Present', label: 'Reviewing the work at the desk', weight: 0.62, duration: [6, 11], needs: { focus: -0.04, energy: 0.06, social: 0.02 } }),
   t({ id: 'stretch', kind: 'break', place: 'lounge', anim: 'Idle', label: 'Taking a short break', weight: 0.34, duration: [8, 15], needs: { focus: 0.06, energy: 0.28, social: 0.12 } }),
-  t({ id: 'floor-walk', kind: 'visit', place: 'plaza', anim: 'Idle', label: 'Walking the floor', weight: 0.28, duration: [6, 10], needs: { focus: 0.08, energy: 0.04, social: 0.16 } })
+  t({ id: 'floor-walk', kind: 'visit', place: 'plaza', anim: 'Idle', label: 'Walking the floor', weight: 0.55, duration: [6, 10], needs: { focus: 0.08, energy: 0.04, social: 0.16 } })
 ];
 
 /* Each profession's own tasks. Labels and topics are the employee's real
