@@ -162,6 +162,7 @@ test('duplicate execution is prevented and cancellation, timeout and recovery wo
 
     // 2. A host-supplied slow tool, a timeout and a provider plan.
     const t2 = R.work.createTask({ title: 'Slow task', objective: 'Waits forever', acceptance: ['done'], assignee: 'software-engineer', creator: 'project-manager' });
+    R.work.approve(t2.id, 'project-manager');
     R.work.setProvider(async () => ({ deliverable: 'slow', steps: [{ key: 'slow', tool: 'slow.op', args: {} }] }));
     let timeoutErr = null;
     try { await R.work.run(t2.id, { timeoutMs: 40 }); } catch (e) { timeoutErr = { code: e.code, message: e.message }; }
@@ -176,6 +177,7 @@ test('duplicate execution is prevented and cancellation, timeout and recovery wo
 
     // 4. Cancellation: a running task is aborted, its worker terminated, the task marked cancelled.
     const t3 = R.work.createTask({ title: 'Cancel me', objective: 'Slow', acceptance: ['done'], assignee: 'software-engineer', creator: 'project-manager' });
+    R.work.approve(t3.id, 'project-manager');
     R.work.setProvider(async () => ({ deliverable: 'slow', steps: [{ key: 'slow', tool: 'slow.op', args: {} }] }));
     const p3 = R.work.run(t3.id);
     R.work.cancel(t3.id, 'cancelled by the team');

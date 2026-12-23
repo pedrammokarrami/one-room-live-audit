@@ -89,6 +89,7 @@ docs/REALISM.md        architecture decisions, evidence, licences, honest limita
 docs/PERFORMANCE.md    measurements for LOW/MEDIUM/HIGH and all 34 layouts
 docs/CHARACTERS.md     character engine architecture, test plan and final report
 docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipment, limitations
+docs/WORKFORCE_M06.md  Mission 06: real task execution, tools, shared tasks, workflow and tests
 ```
 
 ### Asset / scene contract (future GLB replacement)
@@ -126,6 +127,8 @@ ONE_ROOM.workforce            // employees, brains, workstation assignments, int
 ONE_ROOM.roster               // the ten authored employee profiles
 ONE_ROOM.inspectEmployee(name) // one employee: brain state, memories, relationships
 ONE_ROOM.aiEvents             // consultation log (from, to, topic, duration, outcome)
+ONE_ROOM.work                 // Mission 06: runWorkflow(), createTask(), run(), cancel(), recover(),
+                              //   callTool(), registerTool(), setProvider(), snapshot(), history()
 ONE_ROOM.setPlanner(fn)       // optional async high-level planner; never required
 ONE_ROOM.timing               // load marks in ms (materials, architecture, ... ready)
 ```
