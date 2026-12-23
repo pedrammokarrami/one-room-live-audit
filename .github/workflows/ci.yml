@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [feature/character-ai]
+    branches: [feature/character-ai, feature/mission-06-autonomous-workforce]
   pull_request:
 
 permissions:

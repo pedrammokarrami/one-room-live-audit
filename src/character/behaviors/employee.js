@@ -185,6 +185,14 @@ export function makeEmployeeBehavior(rt, ch) {
       },
       update(rt2, c, dt) {
         rt2.hold(c);
+        // Real work drives the pose: while this employee is executing a task
+        // step, the seated clip follows the step's actual activity (coding,
+        // research, review, ...) instead of a generic typing loop.
+        const work = rt2.work && c.profile ? rt2.work.visualFor(c.profile.id) : null;
+        if (work && !c.responding) {
+          if (c.workAnim !== work.anim) { c.workAnim = work.anim; rt2.setAnim(c, work.anim, 0.3); }
+          c.workLabel = work.label;
+        }
         // A colleague's consultation: turn from the screen, listen, answer.
         const req = c.consultRequest;
         if (req) {
@@ -422,6 +430,12 @@ export function makeStageEmployeeBehavior(rt, ch) {
       },
       update(rt2, c) {
         rt2.hold(c);
+        // Real work drives the pose on the stage too.
+        const work = rt2.work && c.profile ? rt2.work.visualFor(c.profile.id) : null;
+        if (work && !c.responding) {
+          if (c.workAnim !== work.anim) { c.workAnim = work.anim; rt2.setAnim(c, work.anim, 0.3); }
+          c.workLabel = work.label;
+        }
         const req = c.consultRequest;
         if (req) {
           const visitor = rt2.byId.get(req.from);

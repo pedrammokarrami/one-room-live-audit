@@ -10,6 +10,8 @@ import { assignWorkforce, planWorkplace, describeAssignment } from './assignment
 import { makeEmployeeBehavior, makeStageEmployeeBehavior } from './behaviors/employee.js';
 import { profileForSpec } from './roster.js';
 import { setCarriedVisible } from './appearance.js';
+import { WorkSystem } from './work/intelligence.js';
+import { permissionsFor } from './work/tools.js';
 
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — runtime
@@ -411,6 +413,21 @@ export class CharacterRuntime {
     this.deptId = null;
     this.planCalls = 0;
     this._planSeq = 0;
+    // Mission 06: the shared task & knowledge system, real execution tools and
+    // the isolated worker that runs the controlled repository. It keeps its
+    // history across layout switches; only an explicit reset clears it.
+    this.work = new WorkSystem({
+      snapshot: () => (this.layoutReady ? this.snapshot() : null),
+      permissionsOf: (p) => permissionsFor(p),
+      // A work question opens a real consultation between the two employees in
+      // the existing interaction bus: the host answers from its own seat.
+      consult: ({ from, to, topic }) => {
+        const a = this.list.find(c => c.profile && c.profile.id === from);
+        const b = this.list.find(c => c.profile && c.profile.id === to);
+        if (!a || !b || !this.events) return null;
+        return this.events.request({ from: a, host: b, topic, kind: 'consult', time: this.time, duration: 12 });
+      }
+    });
   }
 
   async init() {
@@ -1036,6 +1053,7 @@ export class CharacterRuntime {
 
   _fixedStep(h) {
     this.time += h; this.stepIndex++;
+    if (this.work) this.work.setTime(this.time);
     const p = this.player;
     for (const ch of this.list) {
       if (ch.isPlayer || !ch.sm) continue;
@@ -1530,6 +1548,7 @@ export class CharacterRuntime {
       employeeCount: employees.length,
       brains, decisions, tasks,
       interactions: this.events ? this.events.snapshot() : { open: 0, completed: 0, events: [] },
+      work: this.work ? this.work.snapshot() : null,
       offline: !plannerInfo().configured && this.planCalls === 0,
       planner: plannerInfo(),
       profiles: this.list.filter(c => !c.isPlayer && c.profile).length
@@ -1552,6 +1571,7 @@ export class CharacterRuntime {
     this.clearLayout();
     this.nav.dispose();
     this.physics.dispose();
+    if (this.work) this.work.dispose();
     this.ready = false;
   }
 

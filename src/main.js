@@ -997,7 +997,8 @@ function drawDebugOverlay() {
       ctx.font = `${9 * scale}px ui-monospace, Menlo, monospace`;
       ctx.fillStyle = ch.isPlayer ? '#ffffff' : (ch.collisions > 0 ? '#ff9d94' : '#c8f5e1');
       const who = ch.isPlayer ? 'player' : (ch.profile ? ch.profile.profession : ch.role);
-      ctx.fillText(who + ' · ' + ch.state + ' · ' + ch.anim, cx + 12 * scale, cy - 8 * scale);
+      const work = (!ch.isPlayer && ch.profile && runtime && runtime.work) ? runtime.work.visualFor(ch.profile.id) : null;
+      ctx.fillText(who + ' · ' + ch.state + ' · ' + ch.anim + (work ? ' · ' + work.label : ''), cx + 12 * scale, cy - 8 * scale);
     }
   }
   // Seat anchors: the registered seat surface, its facing and who holds it.
@@ -1183,6 +1184,42 @@ window.ONE_ROOM = {
     });
   },
   get aiEvents() { return runtime && runtime.events ? runtime.events.snapshot() : { open: 0, completed: 0, events: [] }; },
+  /* Mission 06 — the team's work: tasks, tools, knowledge and real execution. */
+  get work() {
+    const ws = runtime && runtime.work ? runtime.work : null;
+    if (!ws) return null;
+    const now = () => ws.time;
+    return {
+      snapshot: () => ws.snapshot(),
+      tools: () => ws.tools.describe(),
+      history: (opts) => ws.activityHistory(opts || {}),
+      knowledge: () => ws.tasks.knowledge.snapshot(),
+      task: (taskId) => ws.tasks.view(ws.tasks.getTask(taskId)),
+      tasks: () => ws.tasks.snapshot().tasks,
+      understand: (taskId) => ws.understand(ws.tasks.getTask(taskId), null),
+      plan: (taskId, employee) => ws.plan(ws.tasks.getTask(taskId), employee || null),
+      createTask: (t) => ws.tasks.createTask(Object.assign({ time: now() }, t || {})),
+      assign: (taskId, assignee, by) => ws.tasks.assign(taskId, assignee, by, now()),
+      breakdown: (parentId, subtasks, by) => ws.tasks.breakdown(parentId, subtasks, by, now()),
+      approve: (taskId, by) => ws.approve(taskId, by),
+      run: (taskId, opts) => ws.run(taskId, opts || {}),
+      cancel: (taskId, reason) => ws.cancel(taskId, reason),
+      recover: (taskId, opts) => ws.recover(taskId, opts || {}),
+      submit: (taskId, by, data) => ws.tasks.submit(taskId, by, Object.assign({ time: now() }, data || {})),
+      review: (taskId, reviewer, data) => ws.tasks.review(taskId, reviewer, Object.assign({ time: now() }, data || {})),
+      complete: (taskId, by) => ws.tasks.complete(taskId, by, { time: now() }),
+      escalate: (taskId, by, reason) => ws.escalate(taskId, by, reason),
+      requestHelp: (taskId, from, to, note) => ws.requestHelp(taskId, from, to, note),
+      answerHelp: (helpId, by) => ws.answerHelp(helpId, by),
+      transfer: (taskId, to, by, note) => ws.transfer(taskId, to, by, note),
+      callTool: (name, args, ctx) => ws.callTool(name, args || {}, ctx || {}),
+      registerTool: (def) => ws.tools.registerToolProvider(def),
+      setProvider: (fn) => ws.setProvider(fn),
+      runWorkflow: (opts) => ws.runWorkflow(opts || {}),
+      reset: () => ws.reset(),
+      visualFor: (employee) => ws.visualFor(employee)
+    };
+  },
   setPlanner: (fn) => { setPlanner(fn); return true; },
   get identities() { return IDENTITIES.map(i => ({ id: i.id, name: i.name, depts: i.depts.map(d => ({ id: d.id, builder: d.builder, name: d.name })) })); },
   get runtime() { return runtime; },
