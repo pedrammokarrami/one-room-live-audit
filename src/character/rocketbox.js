@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
+import { applyProportions, createAccessories } from './appearance.js';
 
 /* =========================================================
    MICROSOFT ROCKETBOX CAST (MIT licence, microsoft/Microsoft-Rocketbox)
@@ -182,6 +183,24 @@ export class RocketboxCast {
     return pal;
   }
 
+  /* An employee's palette is authored, not derived from the identity: the
+     outfit, hair and skin belong to the professional. */
+  getPersonaPalette(persona) {
+    if (!persona) return null;
+    const key = 'persona:' + [persona.suit, persona.skin, persona.hair].join('|');
+    if (this.paletteCache.has(key)) return this.paletteCache.get(key);
+    const mk = (hex, rough, metal = 0) => new THREE.MeshStandardMaterial({ color: new THREE.Color(hex || '#38414d'), roughness: rough, metalness: metal });
+    const pal = {
+      body: mk(persona.suit, 0.78),
+      head: mk(persona.skin, 0.64),
+      hair: mk(persona.hair, 0.72),
+      accent: persona.accent || '#8ea8ff'
+    };
+    this.paletteCache.set(key, pal);
+    return pal;
+  }
+
+
   _applyPalette(model, palette, shadow, receive) {
     model.traverse(o => {
       if (!o.isSkinnedMesh) return;
@@ -193,18 +212,28 @@ export class RocketboxCast {
   }
 
   createCharacter(spec, identity, opts = {}) {
-    const key = String((identity && identity.id) || '') + ':' + (spec.role || '') + ':' + (spec.seed || 0) + ':' + (opts.isPlayer ? 'p' : 'n');
-    let h = 7;
-    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
-    const proto = this.protos[h % this.protos.length];
+    const persona = spec.persona || null;
+    let proto = null;
+    if (persona && persona.model) proto = this.protos.find(p => p.name === persona.model) || null;
+    if (!proto) {
+      const key = String((identity && identity.id) || '') + ':' + (spec.role || '') + ':' + (spec.seed || 0) + ':' + (opts.isPlayer ? 'p' : 'n');
+      let h = 7;
+      for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+      proto = this.protos[h % this.protos.length];
+    }
     const model = cloneSkeleton(proto.model);
     const group = new THREE.Group(); group.name = 'Human_' + (spec.role || 'npc');
     const height = spec.height || 1.78;
     const scale = height / this.baseHeight;
-    group.scale.set(scale, scale, scale);
+    // Build: a person is not just a colour. Width varies with the persona and
+    // the torso / arm bones carry a small length change of their own.
+    const build = persona && persona.build ? persona.build : 1;
+    group.scale.set(scale * build, scale, scale * build);
     group.add(model);
-    const palette = this.getPalette(identity, spec.suit || 0);
+    const palette = persona ? this.getPersonaPalette(persona) : this.getPalette(identity, spec.suit || 0);
     this._applyPalette(model, palette, opts.shadow, opts.receiveShadow);
+    applyProportions(model, persona);
+    const accessories = createAccessories(model, persona);
     let driver = null;
     model.traverse(o => { if (o.isSkinnedMesh && (!driver || o.name === proto.driver.name)) driver = o; });
     if (!driver) driver = model.getObjectByProperty && model.getObjectByProperty('isSkinnedMesh', true);
@@ -227,7 +256,7 @@ export class RocketboxCast {
       group, model, mixer, actions, bones, driver, height, seed: spec.seed || 1,
       clipSet: proto.gender, sitSuffix: '',
       walkClipSpeed: this.walkSpeed, runClipSpeed: this.runSpeed,
-      rbModel: proto.name
+      rbModel: proto.name, persona, accessories
     };
   }
 
@@ -239,6 +268,9 @@ export class RocketboxCast {
   disposeCharacter(char) {
     if (!char) return;
     if (char.mixer) { try { char.mixer.stopAllAction(); } catch (e) { /* noop */ } }
+    if (char.accessories && char.accessories.meshes) {
+      for (const m of char.accessories.meshes) { try { m.geometry.dispose(); } catch (e) { /* noop */ } }
+    }
     const skels = new Set();
     if (char.group) char.group.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
     for (const s of skels) if (s.boneTexture) { try { s.boneTexture.dispose(); } catch (e) { /* noop */ } s.boneTexture = null; }

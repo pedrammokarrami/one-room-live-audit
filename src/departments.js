@@ -55,7 +55,13 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
 }
 
 function addWorker(ctx, x, z, ry, o = {}) {
-  ctx.characterSpecs.push(Object.assign({ role: o.role || 'worker', x, z, ry, activity: o.activity || 'type', suit: o.suit ?? 0, height: o.height ?? 1.78, seed: ctx.characterSpecs.length + 1 }, o));
+  const spec = Object.assign({ role: o.role || 'worker', x, z, ry, activity: o.activity || 'type', suit: o.suit ?? 0, height: o.height ?? 1.78, seed: ctx.characterSpecs.length + 1 }, o);
+  /* A department's primary workstation is offered to its employee: in a pod
+     the single desk (or stage) belongs to the department's lead, and in a
+     focused room every registered desk is a workstation its builders staff. */
+  const isPrimary = (spec.role === 'worker') || (ctx.mode === 'pod' && spec.role === 'presenter');
+  if (isPrimary && !spec.employeeDept && ctx.dept) spec.employeeDept = ctx.dept.id;
+  ctx.characterSpecs.push(spec);
 }
 function workerAtDesk(ctx, d, o = {}) {
   const ry = d.ry || 0; const off = (d.d || 0.8) / 2 + (o.gap ?? 0.44);

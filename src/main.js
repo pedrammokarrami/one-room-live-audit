@@ -12,6 +12,8 @@ import { CharacterRuntime } from './character/runtime.js';
 import { PHYS } from './character/physics.js';
 import { UI } from './ui.js';
 import { IDENTITIES, getIdentity, getDept, ORDER } from './data.js';
+import { EMPLOYEES } from './character/roster.js';
+import { setPlanner } from './character/ai/brain.js';
 import { setTextureAnisotropy, setTextureRenderer, setTextureQualityScale, setTextureRoughnessMaps, textureRegistryBytes } from './textures.js';
 import { probeCapabilities, decideProfile, getProfile, describeProfile, readStoredOverride, storeOverride } from './quality.js';
 import { RealismEngine } from './realism.js';
@@ -1167,6 +1169,20 @@ window.ONE_ROOM = {
   cinematic: () => onCinematicClick(),
   get interactions() { return activeInteractions.map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
   get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
+  get workforce() { return runtime ? runtime.workforceReport() : null; },
+  get roster() { return EMPLOYEES.map(e => ({ id: e.id, name: e.name, profession: e.profession, title: e.title, dept: e.dept, persona: e.persona, personality: e.personality, expertise: e.expertise, goals: e.goals })); },
+  inspectEmployee: (nameOrId) => {
+    if (!runtime) return null;
+    const ch = runtime.list.find(c => c.profile && (c.profile.id === nameOrId || c.profile.name === nameOrId));
+    if (!ch) return null;
+    return Object.assign(runtime.workforceReport().employees.find(e => e.charId === ch.id) || {}, {
+      brain: ch.brain ? ch.brain.summary() : null,
+      memories: ch.brain ? ch.brain.memory.slice() : [],
+      relationships: ch.brain ? ch.brain.relationshipSnapshot() : []
+    });
+  },
+  get aiEvents() { return runtime && runtime.events ? runtime.events.snapshot() : { open: 0, completed: 0, events: [] }; },
+  setPlanner: (fn) => { setPlanner(fn); return true; },
   get identities() { return IDENTITIES.map(i => ({ id: i.id, name: i.name, depts: i.depts.map(d => ({ id: d.id, builder: d.builder, name: d.name })) })); },
   get runtime() { return runtime; },
   get snapshot() { return runtime ? runtime.snapshot() : null; },

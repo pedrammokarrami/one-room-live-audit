@@ -437,6 +437,28 @@ export class CharacterSystem {
     return m;
   }
 
+  /* An employee's palette is authored on the profile: outfit, hair and skin
+     belong to the professional, not to the identity. */
+  _personaPalette(persona) {
+    const key = 'persona:' + [persona.suit, persona.skin, persona.hair].join('|');
+    if (this.paletteCache.has(key)) return this.paletteCache.get(key);
+    const palette = {};
+    for (const [name, base] of this.baseMats.entries()) {
+      if (/Outfit_Top/i.test(name)) palette[name] = this._clothMat(name, base, persona.suit, 0.72);
+      else if (/Outfit_Bottom/i.test(name)) palette[name] = this._clothMat(name, base, mixHex(persona.suit, 0.78), 0.78);
+      else if (/Outfit_Footwear/i.test(name)) palette[name] = this._clothMat(name, base, '#1c1714', 0.5);
+      else if (/Headwear/i.test(name)) palette[name] = this._clothMat(name, base, mixHex(persona.hair, 0.8), 0.68);
+      else {
+        const m = base.clone();
+        m.envMapIntensity = /Skin|Body/i.test(name) ? 1.0 : 1.05;
+        if (/Skin/i.test(name)) m.color = new THREE.Color(persona.skin);
+        palette[name] = m;
+      }
+    }
+    this.paletteCache.set(key, palette);
+    return palette;
+  }
+
   getPalette(identity, suitIndex = 0) {
     const suit = ((suitIndex % identity.suitColors.length) + identity.suitColors.length) % identity.suitColors.length;
     const key = identity.id + ':' + suit;
@@ -481,14 +503,16 @@ export class CharacterSystem {
     const proto = this.avatarProto.scene;
     const group = new THREE.Group(); group.name = 'Human_' + (spec.role || 'npc');
     const model = cloneSkeleton(proto);
-    const height = spec.height || 1.78;
+    const persona = spec.persona || null;
+    const height = spec.height || (persona && persona.height) || 1.78;
     const scale = height / this.baseHeight;
     const seed = spec.seed || 1;
     const widthScale = 0.95 + (((seed * 9301 + 49297) % 100) / 100) * 0.11;
-    group.scale.set(scale * widthScale, scale, scale * widthScale);
+    const build = (persona && persona.build) || widthScale;
+    group.scale.set(scale * build, scale, scale * build);
     group.add(model);
 
-    const palette = this.getPalette(identity, spec.suit || 0);
+    const palette = persona ? this._personaPalette(persona) : this.getPalette(identity, spec.suit || 0);
     const showHat = spec.hat === undefined ? true : !!spec.hat;
     this._applyPalette(model, palette, showHat, opts.shadow !== false, opts.receiveShadow !== false);
 
@@ -507,7 +531,7 @@ export class CharacterSystem {
     if (driver && driver.skeleton) for (const b of driver.skeleton.bones) bones[b.name.replace(/^mixamorig/, '')] = b;
     return {
       spec, role: spec.role || 'npc', activity: spec.activity || 'idle',
-      group, model, mixer, actions, bones, driver, height, seed
+      group, model, mixer, actions, bones, driver, height, seed, persona
     };
   }
 
@@ -522,6 +546,9 @@ export class CharacterSystem {
     if (this.rb && this.rb.ready) return this.rb.disposeCharacter(char);
     if (!char) return;
     if (char.mixer) { try { char.mixer.stopAllAction(); } catch (e) { /* noop */ } }
+    if (char.accessories && char.accessories.meshes) {
+      for (const m of char.accessories.meshes) { try { m.geometry.dispose(); } catch (e) { /* noop */ } }
+    }
     const skels = new Set();
     if (char.group) char.group.traverse(o => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
     for (const s of skels) {

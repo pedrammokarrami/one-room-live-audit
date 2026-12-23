@@ -32,7 +32,7 @@ export const PROFILES = {
     // dark, and two unshadowed point lights cost far less than an area light.
     lights: { area: false, areaIntensity: 0, cove: 2, bounce: 0, interiorFill: 1.7 },
     shafts: { enabled: true, opacityScale: 0.75, dust: false },
-    cast: { maxNpc: 13, shadowCastLimit: 4 },
+    cast: { maxNpc: 16, shadowCastLimit: 4 },
     decor: { detailCull: 9 }
   },
   medium: {

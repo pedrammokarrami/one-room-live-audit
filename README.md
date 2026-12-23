@@ -39,11 +39,14 @@ Walk close to a desk, screen, vitrine or display wall: a prompt appears. Inspect
   `Think Tank & Strategy`, `Product Development`, `R&D Lab`, `Marketing & Growth`, `Sales & Business Development`, `Customer Support`, `Finance & Operations`, `Human Resources & Talent`, `Meeting & Conference`, `CEO & Founder Office`.
 - **Transformation** — selecting an identity or department starts a cinematic camera move and a veil sweep. The old layout sinks into the floor, the room's materials, glazing frames, LEDs, light colours, exposure, environment intensity, fog, sky, city lights, sun shafts and dust are retuned, and the new layout rises into place in the same geometry. The character receives a new outfit palette.
 - **People** — one controllable third-person character plus NPCs, drawn and animated with the **Microsoft Rocketbox** Business cast (MIT, `microsoft/Microsoft-Rocketbox`):
-  - `assets/rocketbox/chars/` — 10 rigged Business avatars (`Business_Male_01..06`, `Business_Female_01..04`), 81-bone 3ds Max Biped rigs in FBX centimetres. Every person in the room is a skeleton-cloned instance of one of them (picked deterministically per identity / role / seed) and keeps its real height (172.9–182.3 cm native).
+  - **Ten employees, ten professions, ten brains.** The room is staffed by a named workforce (`src/character/roster.js`): an AI researcher, software engineer, robotics engineer, 3D artist, cybersecurity expert, data scientist, hardware engineer, project manager, UX designer and QA engineer. Each owns a Rocketbox model of its own, a palette, a build, worn equipment (research tablet, test clipboard, headphones, headset, tool pouch, glasses, lab badge), a personality, expertise, goals, a work schedule, relationships and a department. Every employee is assigned to its department's registered workstation; in the Startup overview all ten pods are staffed, in the Technology R&D Lab they occupy the six groups' benches. See `docs/WORKFORCE.md`.
+  - **Independent AI controllers.** Every NPC — employees and supporting staff — carries an `NpcBrain` (`src/character/ai/brain.js`): needs, a weighted work-schedule phase, memory, relationships and performance, deciding at decision points with a local utility engine over the profession task library. No cloud call is made; decisions are deterministic per seed. An optional asynchronous planner can be supplied with `ONE_ROOM.setPlanner(fn)`, but the room never waits for it. Employees work, review, inspect, walk the floor, take breaks and seek out the colleague their relationship names, with a recorded topic.
+  - **Appearance.** Because the cast's textures are not imported, `src/character/appearance.js` restores what the texture used to carry: eyes built on the rig's own eye bones, brows, glasses, headphones, a support headset, a collar/tie/lapel set, a lab badge and lanyard, a tool pouch, a wrist device and a carried tablet or clipboard. Each accessory group is one merged vertex-coloured mesh per anchor; hand props are put away while seated at a keyboard. Torso/arm bone lengths and build scale vary per person, and a small procedural head gaze plays on top of the clips.
+  - `assets/rocketbox/chars/` — 10 rigged Business avatars (`Business_Male_01..06`, `Business_Female_01..04`), 81-bone 3ds Max Biped rigs in FBX centimetres. Every person in the room is a skeleton-cloned instance of one of them and keeps its real height (172.9–182.3 cm native).
   - `assets/rocketbox/anim/` — 28 Rocketbox animation FBX files (32 files in the folder) loaded as 16 logical clips × 2 genders: `Idle`, `Walk`, `Run`, `StartWalk` / `StopWalk`, `Sit` / `StandUp` / `SitIdle` / `SitIdleTable` / `SitType` (seated at a chair or at a table), `Type` (standing at a table), `Talk`, `Listen`, `Present` / `Interact`, `Turn`. Clips bind by bone name on each character's own hierarchy through one `AnimationMixer` rooted at the model; the root `Bip01.position` keeps the vertical sit/stand drop, while X/Z and facing stay with the capsule, NavMesh and seat anchor.
-  - Seated seats play the Rocketbox seated clips for their kind (desk seats use the seated-at-a-table clips), the pelvis is lifted to the seat surface from the clip's seated height, and a two-bone leg IK keeps the soles on the floor (including the taller armchair). Textures are not imported: the three material slots (body / head / hair) are recoloured per identity and per suit index. Walk/Run cadence follows the character's actual speed against the Rocketbox clip speeds (1.21 / 2.77 m/s).
+  - Seated seats play the Rocketbox seated clips for their kind (desk seats use the seated-at-a-table clips), the pelvis is lifted to the seat surface from the clip's seated height, and a two-bone leg IK keeps the soles on the floor (including the taller armchair). Textures are not imported: the three material slots (body / head / hair) are recoloured per employee or per identity. Walk/Run cadence follows the character's actual speed against the Rocketbox clip speeds (1.21 / 2.77 m/s).
   - `assets/models/avatar.glb` — the Ready Player Me sample from the three.js examples: the **fallback** cast, with its procedural skeletal clips, if the Rocketbox cast cannot be loaded. `assets/models/rig_source.glb` (Soldier) is an optional reference rig, not loaded at runtime.
-  - Activities: working at a desk (seated, with a typing-style sit clip and a look-around pause), walking a route, talking, listening, presenting, sitting down / standing up / walking away.
+  - Activities: working at a desk (seated, with a typing-style sit clip and a look-around pause), walking a route, talking, listening, presenting, sitting down / standing up / walking away, and the employee loop — review at the desk, inspect a station, walk the floor, take a break, consult a colleague and return.
   - Ground movement, collisions with furniture / walls, and keyboard (WASD / arrows, Shift to run) or touch joystick control, plus drag-to-look and pinch/wheel zoom.
 - **Furniture & props** — every object is procedural PBR geometry built from reusable builders: desks, drawer pedestals, monitors, laptops, keyboards, task and conference chairs, lounge chairs, sofas, meeting tables (round and rectangular), coffee/side tables, credenzas, bookshelves with instanced books, plants with instanced leaves, floor lamps, globe and linear pendants, rugs, whiteboards, display walls, interactive vitrines, robot arms, server racks, oscilloscopes, ring lights, camera rigs, photo backdrops, product plinths, safes, decanters, coffee stations and acoustic ceiling clouds. Static meshes are merged per material into <= 41 batches per layout (683 meshes in Startup All) and per-layout geometry, bone textures and prop textures are disposed on every teardown.
 - **Screens** — 15 distinct live CanvasTexture dashboard renderers (strategy matrix, design artboards, code console, neural field, growth charts, CRM, ticket queue, finance, operations, people, wellbeing, meeting, executive overview, brand system and library). A `ScreenManager` redraws up to 3 active screens at 5 Hz, so walls and monitors feel alive.
@@ -73,8 +76,11 @@ src/departments.js    focus layouts and pod layouts for every builder + All over
 src/characters.js     Rocketbox cast load, procedural RPM fallback clips, outfit palettes
 src/character/         AIGAMERIA character engine: physics.js (Rapier), navigation.js (NavMesh/Crowd),
                        locomotion.js (AnimationMixer cadence, one-shot spans), runtime.js (body, seat IK,
-                       role behaviours), rocketbox.js (Business cast, FBX clips, mixer, palettes)
-tests/e2e/             Playwright: 34-layout sweep, collision, navigation, behaviour, animation
+                       role behaviours), rocketbox.js (Business cast, FBX clips, mixer, palettes),
+                       roster.js (ten employees), ai/brain.js (per-NPC utility brain),
+                       tasks/library.js, behaviors/employee.js, interactions/events.js,
+                       assignments.js, appearance.js (face, equipment, proportions)
+tests/e2e/             Playwright: 34-layout sweep, collision, navigation, behaviour, animation, workforce
 tests/pipeline/        Playwright: NavMesh build/store/validate for all layouts
 tools/serve.mjs        local static server for the tests
 assets/                local Rocketbox FBX cast + animations, fallback GLB + HDR assets
@@ -82,6 +88,7 @@ tests/selftest.html    20 pure-logic checks (profiles, detection, materials, tex
 docs/REALISM.md        architecture decisions, evidence, licences, honest limitations
 docs/PERFORMANCE.md    measurements for LOW/MEDIUM/HIGH and all 34 layouts
 docs/CHARACTERS.md     character engine architecture, test plan and final report
+docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipment, limitations
 ```
 
 ### Asset / scene contract (future GLB replacement)
@@ -115,7 +122,12 @@ ONE_ROOM.interactNearest()      // force-inspect the nearest interactive object
 ONE_ROOM.engage()
 ONE_ROOM.cinematic()
 ONE_ROOM.charactersInfo
-ONE_ROOM.timing                  // load marks in ms (materials, architecture, ... ready)
+ONE_ROOM.workforce            // employees, brains, workstation assignments, interaction log
+ONE_ROOM.roster               // the ten authored employee profiles
+ONE_ROOM.inspectEmployee(name) // one employee: brain state, memories, relationships
+ONE_ROOM.aiEvents             // consultation log (from, to, topic, duration, outcome)
+ONE_ROOM.setPlanner(fn)       // optional async high-level planner; never required
+ONE_ROOM.timing               // load marks in ms (materials, architecture, ... ready)
 ```
 
 `?still=1` (on `index.html?...`) skips the gate and the intro, hides the HUD and pins the camera to

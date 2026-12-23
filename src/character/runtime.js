@@ -3,6 +3,13 @@ import { PhysicsWorld, PHYS } from './physics.js';
 import { NavEngine } from './navigation.js';
 import { LocomotionController } from './locomotion.js';
 import { SEAT_POSE } from '../characters.js';
+import { StateMachine, faceYawTo, angleTo } from './state-machine.js';
+import { NpcBrain, plannerInfo } from './ai/brain.js';
+import { InteractionBus } from './interactions/events.js';
+import { assignWorkforce, planWorkplace, describeAssignment } from './assignments.js';
+import { makeEmployeeBehavior, makeStageEmployeeBehavior } from './behaviors/employee.js';
+import { profileForSpec } from './roster.js';
+import { setCarriedVisible } from './appearance.js';
 
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — runtime
@@ -12,6 +19,11 @@ import { SEAT_POSE } from '../characters.js';
    physical collisions). Detour's Crowd/NavMesh is authoritative for paths and
    desired velocity, and every desired step is constrained by the controller.
    Behaviours are role state machines; recoveries and re-plans are recorded.
+
+   Every NPC additionally carries an NpcBrain (src/character/ai/brain.js) with
+   an employee profile from the Petros roster. The brain chooses work; the role
+   behaviour performs it. The interaction bus records consultations between
+   colleagues.
    ========================================================= */
 
 const NPC_RADIUS = 0.29;
@@ -23,35 +35,16 @@ const _ikT = new THREE.Vector3(), _ikK2 = new THREE.Vector3(), _ikDir = new THRE
 const _ikPole = new THREE.Vector3(), _ikV1 = new THREE.Vector3(), _ikV2 = new THREE.Vector3();
 const _ikM = new THREE.Matrix4(), _ikQ = new THREE.Quaternion(), _ikQ1 = new THREE.Quaternion();
 const _ikQ2 = new THREE.Quaternion(), _ikQP = new THREE.Quaternion(), _ikQF = new THREE.Quaternion();
+const _headQ = new THREE.Quaternion(), _headAxis = new THREE.Vector3(), _headYaw = new THREE.Quaternion();
 
-export class StateMachine {
-  constructor(rt, ch, states, initial) {
-    this.rt = rt; this.ch = ch; this.states = states;
-    this.currentName = null; this.current = null; this.time = 0;
-    this.go(initial, true);
-  }
-  go(name, force = false) {
-    if (!force && name === this.currentName) return;
-    const s = this.states[name];
-    if (!s) return;
-    if (this.current && this.current.exit) this.current.exit(this.rt, this.ch);
-    this.currentName = name; this.current = s; this.time = 0;
-    if (s.enter) s.enter(this.rt, this.ch);
-  }
-  update(dt) {
-    const s = this.current;
-    if (!s) return;
-    this.time += dt;
-    if (s.update) s.update(this.rt, this.ch, dt, this.time);
-    if (s.next) {
-      const n = s.next(this.rt, this.ch, this.time);
-      if (n) this.go(n, true);
-    }
-  }
+function hashSeedFor(s) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return h >>> 0;
 }
 
-function faceYawTo(x, z, tx, tz) { return Math.atan2(-(tx - x), -(tz - z)); }
-function angleTo(a, b) { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; }
+export { StateMachine, faceYawTo, angleTo };
+
 
 function makeWorkerBehavior(rt, ch, animName) {
   const home = ch.home;
@@ -409,6 +402,15 @@ export class CharacterRuntime {
     this.castLimit = 0;
     this.settleRuns = 0;
     this._navDirty = false;
+    // Workforce: every NPC has a brain and an employee/support profile, and the
+    // room keeps a local interaction log of who asked whom for what.
+    this.events = new InteractionBus();
+    this.brainAccum = 0;
+    this.aiDecisions = 0;
+    this.identityId = null;
+    this.deptId = null;
+    this.planCalls = 0;
+    this._planSeq = 0;
   }
 
   async init() {
@@ -423,6 +425,8 @@ export class CharacterRuntime {
     this.clearLayout();
     if (!this.ready) return { ok: false, reason: 'not-ready' };
     this.parent = cfg.parent || this.scene;
+    this.identityId = cfg.identityId || 'x';
+    this.deptId = cfg.deptId || 'all';
     this.maxNpc = cfg.maxNpc ?? (this.profile ? this.profile.cast.maxNpc : 22);
     this.castLimit = cfg.castLimit ?? (this.profile ? this.profile.cast.shadowCastLimit : 8);
     const colliders = cfg.colliders || [];
@@ -432,7 +436,9 @@ export class CharacterRuntime {
       this.layoutReady = false;
       return { ok: false, reason: 'navmesh', nav: this.navResult };
     }
-    const specs = (cfg.characters || []).slice(0, this.maxNpc);
+    // Every character gets a profile: employees own their department's primary
+    // workstation; the supporting cast fills the rest of the room.
+    const specs = assignWorkforce((cfg.characters || []), this.identityId).slice(0, this.maxNpc);
     this.crowd = this.nav.createCrowd(Math.max(6, specs.length + 2));
 
     // Seat registry: every registered chair with its anchor, the seat surface
@@ -492,10 +498,19 @@ export class CharacterRuntime {
         if (!this.reserveSeat(ch, ch.spec.x, ch.spec.z, 1.0)) seatless++;
       }
     }
+    // Each person's live workplace points come from the layout itself (the
+    // seat they hold, its approach, a review stance, a break seat, a landmark).
+    for (const ch of this.list) {
+      if (ch.isPlayer || !ch.seat) continue;
+      planWorkplace(this, ch);
+    }
     for (const ch of this.list) {
       if (ch.isPlayer) { ch.sm = null; continue; }
       const spec = ch.spec;
+      const employee = !!(ch.profile && !ch.profile.support);
       if (spec.role === 'sitter' && ch.seat) ch.sm = makeSitterBehavior(this, ch);
+      else if (employee && ch.seat && (spec.role === 'worker' || spec.activity === 'type')) ch.sm = makeEmployeeBehavior(this, ch);
+      else if (employee && !ch.seat && (spec.role === 'presenter' || spec.activity === 'present')) ch.sm = makeStageEmployeeBehavior(this, ch);
       else if (spec.activity === 'type' && spec.role === 'worker' && ch.seat) ch.sm = makeDeskWorkerBehavior(this, ch);
       else if (spec.role === 'walker' || spec.activity === 'walk' || spec.role === 'sitter') ch.sm = makePatrolBehavior(this, ch);
       else if (ch.partner) ch.sm = makeTalkBehavior(this, ch, ch.partner, spec.role === 'talker' ? 'Talk' : 'Listen');
@@ -510,6 +525,7 @@ export class CharacterRuntime {
     return {
       ok: true, statics, nav: this.navResult, characters: this.list.length, npcs: this.list.length - 1,
       crowdAgents: this.list.length - 1, seats: this.seats.length, seatless,
+      employees: this.list.filter(c => c.profile && !c.profile.support).length,
       tileCache: this.navResult.tileCache
     };
   }
@@ -629,6 +645,15 @@ export class CharacterRuntime {
     char.wantYaw = char.yaw;
     char.seat = null;
     char.partner = null;
+    char.profile = isPlayer ? null : (spec.profile || profileForSpec(spec));
+    char.employee = !isPlayer && !!char.profile && !char.profile.support;
+    char.brain = !isPlayer && char.profile ? new NpcBrain(char.profile, char, { seed: hashSeedFor(char.profile.id + ':' + id + ':' + (spec.seed || 0)) }) : null;
+    char.workplace = null;
+    char.consultRequest = null;
+    char.serving = false;
+    char.consultingWith = null;
+    char.intent = null;
+    char.place = null;
     char.home = { x: homeP.x, z: homeP.z, ry: (spec.ry || 0) + Math.PI };
     char.hold = false;
     char.speed = 0; char.vy = 0;
@@ -678,9 +703,12 @@ export class CharacterRuntime {
       if (ch.group && ch.group.parent) ch.group.parent.remove(ch.group);
       if (ch.actor) this.physics.removeCharacter(ch.actor);
       if (ch.agent && this.crowd) { try { this.crowd.removeAgent(ch.agent); } catch (e) { /* noop */ } }
+      ch.brain = null; ch.profile = null; ch.workplace = null; ch.intent = null; ch.consultRequest = null;
     }
     this.list = []; this.byId.clear(); this.player = null;
     this.seats = []; this.seatById.clear();
+    if (this.events) this.events = new InteractionBus();
+    this.brainAccum = 0;
     for (const o of this.obstacles) {
       if (o.mesh && o.mesh.parent) o.mesh.parent.remove(o.mesh);
       if (o.mesh) { try { o.mesh.geometry.dispose(); } catch (e) { /* noop */ } }
@@ -905,8 +933,26 @@ export class CharacterRuntime {
       if (!ch.anim) continue;
       if (ch.lodDiv > 1 && (this.stepIndex % ch.lodDiv) !== (ch.lodTick % ch.lodDiv)) continue;
       ch.anim.update(dt);
+      // Gaze: the clips carry head motion of their own; a small procedural
+      // head offset on top makes an employee glance between the screen, the
+      // room and the colleague they are helping without a face rig.
+      if (!ch.isPlayer) this._applyGaze(ch, dt);
     }
     this._syncVisuals();
+  }
+
+  _applyGaze(ch, dt) {
+    const head = ch.bones && ch.bones.Head;
+    if (!head) return;
+    const t = this.time + (ch.id % 7) * 0.9;
+    const seated = ch.seat && ['atStation', 'observe'].includes(ch.sm ? ch.sm.currentName : '');
+    const amount = ch.responding ? 0.02 : seated ? 0.035 : 0.05;
+    const yaw = Math.sin(t * 0.31) * amount + (ch.responding ? angleTo(ch.yaw, ch.wantYaw) * 0.25 : 0);
+    const pitch = Math.sin(t * 0.23 + 1.3) * amount * 0.5;
+    _headAxis.set(0, 1, 0); _headYaw.setFromAxisAngle(_headAxis, yaw);
+    head.quaternion.multiply(_headYaw);
+    _headAxis.set(1, 0, 0); _headYaw.setFromAxisAngle(_headAxis, pitch);
+    head.quaternion.multiply(_headYaw);
   }
 
   /* How far the clip has folded into the seated pose right now: the
@@ -1004,8 +1050,31 @@ export class CharacterRuntime {
     this.fixedSteps++;
     this._updateDynamicObstacles(h);
     for (const ch of this.list) if (!ch.isPlayer) this._postStep(ch, h);
+    this._tickBrains(h);
     this._updatePerception();
     this._updateInteractions();
+  }
+
+  /* Brains drift their needs and, when a planner is configured, may revise high
+     level goals at a very slow cadence. The decisions themselves happen at the
+     behaviour's decision points (see behaviors/employee.js), never per frame. */
+  _tickBrains(h) {
+    this.brainAccum += h;
+    if (this.brainAccum < 0.25) return;
+    const step = this.brainAccum;
+    this.brainAccum = 0;
+    const planner = plannerInfo().configured;
+    for (const ch of this.list) {
+      if (!ch.brain) continue;
+      ch.brain.tick(step, { time: this.time });
+      if (planner && this.time - (ch.lastPlanTry || 0) > 90) {
+        ch.lastPlanTry = this.time;
+        this.planCalls++;
+        const p = ch.brain.requestPlan({ time: this.time, room: { identity: this.identityId, dept: this.deptId, people: this.list.length } });
+        if (p && typeof p.catch === 'function') p.catch(() => { /* local behaviour is unaffected */ });
+      }
+    }
+    if (this.events) this.events.update(this.list, this.time);
   }
 
   _movePlayer(h) {
@@ -1040,7 +1109,7 @@ export class CharacterRuntime {
     // camera looks (the input yaw); walking, toward the movement itself.
     if (p.speed > 0.12) p.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
     else if (inp.canMove && !p.hold) p.wantYaw = inp.yaw + Math.PI;
-    // A turn in place is bounded (6.5/s exponential approach: under the
+    // A turn in place is bounded (6.5/s exponential approach, under the
     // 0.55 rad per 50 ms the Mission 03 turn test allows, instead of the
     // 0.63 rad a 9.5/s approach gave from a quarter turn away).
     const diff = angleTo(p.yaw, p.wantYaw);
@@ -1211,6 +1280,11 @@ export class CharacterRuntime {
       ch.renderY = y;
       ch.group.position.set(ch.x, y, ch.z);
       ch.group.rotation.y = ch.yaw;
+      // A carried tablet / clipboard is put away while its owner works at a
+      // keyboard, so it does not intersect the desk or the hands.
+      const state = ch.sm ? ch.sm.currentName : '';
+      const seated = !!ch.seat && ['sitDown', 'atStation', 'observe', 'standUp', 'seated'].includes(state);
+      if (ch.accessories) setCarriedVisible(ch.accessories, !seated);
       // Seated feet stay on the floor (a taller chair extends the legs).
       if (ch.seat && factor > 0.001) this._plantFeet(ch, y - lift + 0.105 * (ch.scale || 1));
     }
@@ -1323,11 +1397,12 @@ export class CharacterRuntime {
       if (ch.sm) {
         const cur = ch.sm.currentName || 'patrol';
         const resting = ['atStation', 'seated', 'sitDown', 'standUp', 'turnToSeat', 'avoid', 'stepAside', 'pause', 'idle', 'observe', 'interact', 'wander', 'linger'];
+        const stageStates = ['atStage', 'perform', 'walkTo', 'returnHome'];
         // A sitter starts at its seat, a desk worker at its desk, a walker on
         // its patrol: whatever the behaviour's own entry state is called.
         const seatBack = ch.sm.states.toSeat ? 'toSeat' : 'commute';
         const back = (cur === 'converse' || cur === 'replan') ? (ch.seat ? seatBack : (ch.partner ? 'approach' : 'commute'))
-          : resting.includes(cur) ? (ch.seat ? seatBack : (ch.spec.activity === 'walk' ? 'patrol' : 'commute')) : cur;
+          : (resting.includes(cur) || stageStates.includes(cur)) ? (ch.seat ? seatBack : (ch.sm.states.atStage ? 'commute' : (ch.spec.activity === 'walk' ? 'patrol' : 'commute'))) : cur;
         ch.sm.go(back, true);
       }
     }
@@ -1383,7 +1458,24 @@ export class CharacterRuntime {
         interaction: ch.interaction ? ch.interaction.kind : null,
         work: ch.interaction && ch.interaction.x !== undefined ? { x: +ch.interaction.x.toFixed(2), z: +ch.interaction.z.toFixed(2) } : null,
         seat: ch.seat ? ch.seat.id : null,
-        recoveries: ch.recoverCount || 0, replans: ch.replanCount || 0, seesPlayer: !!ch.seesPlayer
+        recoveries: ch.recoverCount || 0, replans: ch.replanCount || 0, seesPlayer: !!ch.seesPlayer,
+        // workforce: who this person is, what their brain decided, and what
+        // they are visibly doing right now
+        employee: !!(ch.profile && !ch.profile.support),
+        profile: ch.profile ? {
+          id: ch.profile.id, name: ch.profile.name, profession: ch.profile.profession,
+          title: ch.profile.title || ch.profile.profession, support: !!ch.profile.support
+        } : null,
+        persona: ch.persona ? {
+          model: ch.persona.model, height: ch.persona.height, suit: ch.persona.suit,
+          accent: ch.persona.accent, accessories: ch.persona.accessories || [], build: ch.persona.build
+        } : null,
+        task: ch.intent ? {
+          id: ch.intent.taskId, label: ch.intent.label, kind: ch.intent.kind, place: ch.intent.place,
+          host: ch.intent.hostProfileId || null, phase: ch.intent.phase
+        } : null,
+        consulting: ch.consultingWith || null,
+        responding: !!ch.responding
       });
     }
     return {
@@ -1409,7 +1501,38 @@ export class CharacterRuntime {
         hasNavObstacle: !!o.nav
       })),
       colliders: (this.physics.statics || []).map(s => ({ x: +s.x.toFixed(2), z: +s.z.toFixed(2), hw: +s.hw.toFixed(2), hd: +s.hd.toFixed(2), ry: s.ry, tag: s.tag })),
+      workforce: this.workforceReport(),
       chars
+    };
+  }
+
+  /* Everything the workforce report and the acceptance tests need, in one
+     place: who is employed here, what their brain decided, where their
+     workstation is and which conversations have happened. */
+  workforceReport() {
+    const employees = [];
+    let brains = 0, decisions = 0, tasks = 0;
+    for (const ch of this.list) {
+      if (ch.isPlayer || !ch.profile) continue;
+      if (ch.brain) { brains++; decisions += ch.brain.decisions; tasks += ch.brain.performance.tasks; }
+      if (ch.profile.support) continue;
+      const a = describeAssignment(ch);
+      employees.push(Object.assign(a, {
+        charId: ch.id,
+        state: ch.sm ? ch.sm.currentName : null,
+        anim: ch.anim ? ch.anim.current : null,
+        brain: ch.brain ? ch.brain.summary() : null
+      }));
+    }
+    return {
+      identity: this.identityId, dept: this.deptId,
+      employees: employees.sort((a, b) => a.name.localeCompare(b.name)),
+      employeeCount: employees.length,
+      brains, decisions, tasks,
+      interactions: this.events ? this.events.snapshot() : { open: 0, completed: 0, events: [] },
+      offline: !plannerInfo().configured && this.planCalls === 0,
+      planner: plannerInfo(),
+      profiles: this.list.filter(c => !c.isPlayer && c.profile).length
     };
   }
 
@@ -1430,5 +1553,11 @@ export class CharacterRuntime {
     this.nav.dispose();
     this.physics.dispose();
     this.ready = false;
+  }
+
+  /* Debug/API helper: the full roster in this layout, with each employee's
+     identity, workstation, current task and conversation history. */
+  employees() {
+    return this.workforceReport();
   }
 }
