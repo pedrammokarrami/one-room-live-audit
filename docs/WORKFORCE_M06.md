@@ -169,3 +169,27 @@ results.
 - The Worker runs our own fixture code; it is isolated from the page, not a
   security sandbox for untrusted code (no CSP/iframe boundary beyond the Worker
   realm).
+
+## 5. CI record
+
+Workflow `CI` (`.github/workflows/ci.yml`, job `character-engine`), run on
+pushes to `feature/mission-06-autonomous-workforce`:
+
+| Commit | Job | Result |
+| --- | --- | --- |
+| `ceab39b` | 158892723075 | passed (42m 14s) |
+| `2e0729c` | 158896166314 | passed (23m 16s) |
+| `ce47ca5` | 158896933078 | **cancelled by the 45m job timeout during artifact upload**, after every test had passed |
+
+Job 158896933078 on `ce47ca5`: the log shows `38 passed (41.1m)` —
+`e2e/mission06.spec.js` 7/7 (lines 13–19), `e2e/workforce.spec.js` 6/6
+(Mission 05 identity, brains, workstations, behaviour, consultation and
+identity runs, lines 20–25), `e2e/mission03.spec.js` 5/5,
+`e2e/scenarios.spec.js` 8/8, plus the remaining `tests/e2e` and
+`tests/pipeline` cases — and only afterwards
+`.github:1 The job has exceeded the maximum execution time of 45m0s`.
+No test failed; the job's 45-minute cap was too tight for the 41-minute
+suite. The only change made for this was raising `timeout-minutes` from 45 to
+75 in `.github/workflows/ci.yml`; no test, source or architecture file was
+touched.
+
