@@ -92,6 +92,9 @@ docs/PERFORMANCE.md    measurements for LOW/MEDIUM/HIGH and all 34 layouts
 docs/CHARACTERS.md     character engine architecture, test plan and final report
 docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipment, limitations
 docs/WORKFORCE_M06.md  Mission 06: real task execution, NVIDIA AI-native brain, tools, tasks, workflow, tests
+docs/STARTUP_WORLD.md  Mission 07: unified Startup World — six rooms, nine specialists, shared brain, workflow
+src/startup/           Mission 07 StartupOrg (data, roster, rooms, org, ui) — shared company brain + HQ overlay
+startup.css           Startup World HQ overlay styles
 ```
 
 ### Asset / scene contract (future GLB replacement)
@@ -135,6 +138,11 @@ ONE_ROOM.work                 // Mission 06: runWorkflow(), createTask(), run(),
                               //   aiStatus(), aiRuns(), workers(), workerState()
                               //   server proxy: GET /api/ai/health, GET /api/ai/models, POST /api/ai/chat
                               //   (key from NVIDIA_API_KEY; see docs/WORKFORCE_M06.md)
+ONE_ROOM.startup              // Mission 07: six-room Startup World — snapshot(), rooms(), staff(), chat(role,text),
+                              //   assign(role,title,brief), runProductDecision(idea), dialogue(a,b,topic),
+                              //   companyReport(), contextFor(role), memoryOf(role), aiStatus(), speak(role,text),
+                              //   openHQ(), setTab(tab); see docs/STARTUP_WORLD.md
+ONE_ROOM.allIdentities        // all five identities (the public identities list stays the original four)
 ONE_ROOM.setPlanner(fn)       // optional async high-level planner; never required
 ONE_ROOM.timing               // load marks in ms (materials, architecture, ... ready)
 ```

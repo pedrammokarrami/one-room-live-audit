@@ -50,6 +50,16 @@ export class KnowledgeBase {
     return item;
   }
   snapshot() { return { count: this.items.length, items: this.items.slice(-24) }; }
+  /* Persistence: the shared knowledge base round-trips through localStorage so a
+     refreshed page keeps the organisation's cited findings. */
+  exportState() { return { seq: this.seq, items: this.items.map(i => JSON.parse(JSON.stringify(i))) }; }
+  importState(state) {
+    if (!state || !Array.isArray(state.items)) return false;
+    this.items = state.items.filter(i => i && typeof i.title === 'string').map(i => Object.assign({ reusedBy: [], sources: [], tags: [] }, JSON.parse(JSON.stringify(i))));
+    clampList(this.items, MAX_KNOWLEDGE);
+    this.seq = Number.isFinite(state.seq) && state.seq > 0 ? state.seq : this.items.length + 1;
+    return true;
+  }
 }
 
 export class TaskSystem {
@@ -389,6 +399,42 @@ export class TaskSystem {
     if (taskId) log = log.filter(e => e.taskId === taskId);
     if (employee) log = log.filter(e => e.employee === employee);
     return log.slice(-limit).map(e => Object.assign({}, e));
+  }
+
+  /* Export/import the whole task graph (tasks, order, activity, helpers,
+     knowledge). Used by the Startup World organisation so its shared tasks
+     survive a page refresh without a second task store. */
+  exportState() {
+    return {
+      version: 1, time: +(this.time || 0).toFixed(1), seq: this.seq, order: this.order.slice(),
+      tasks: this.order.map(id => this.tasks.get(id)).filter(Boolean).map(t => JSON.parse(JSON.stringify(t))),
+      activity: this.activity.map(e => Object.assign({}, e)), activitySeq: this.activitySeq,
+      helpers: this.helpers.map(h => Object.assign({}, h)), knowledge: this.knowledge.exportState()
+    };
+  }
+  importState(state) {
+    if (!state || !Array.isArray(state.tasks)) return false;
+    this.tasks = new Map(); this.order = []; this.activity = []; this.helpers = []; this.knowledge = new KnowledgeBase();
+    for (const raw of state.tasks) {
+      if (!raw || typeof raw.id !== 'string') continue;
+      const task = Object.assign({
+        acceptance: [], dependencies: [], children: [], steps: [], stepResults: {}, toolCalls: [],
+        deliverables: [], evidence: [], blockers: [], approval: null, review: null, escalation: null,
+        result: null, closedBy: null, attempts: 0, context: null
+      }, JSON.parse(JSON.stringify(raw)));
+      this.tasks.set(task.id, task);
+    }
+    const order = Array.isArray(state.order) ? state.order.filter(id => this.tasks.has(id)) : [];
+    for (const id of this.tasks.keys()) if (!order.includes(id)) order.push(id);
+    this.order = order;
+    if (Number.isFinite(state.seq) && state.seq > 0) this.seq = state.seq;
+    else this.seq = this.order.reduce((n, id) => Math.max(n, parseInt(String(id).replace(/^T-/, ''), 10) || 0), 0) + 1;
+    this.activity = Array.isArray(state.activity) ? state.activity.slice(-MAX_LOG).map(e => Object.assign({}, e)) : [];
+    this.activitySeq = Number.isFinite(state.activitySeq) ? state.activitySeq : this.activity.length + 1;
+    this.helpers = Array.isArray(state.helpers) ? state.helpers.slice(-60).map(h => Object.assign({}, h)) : [];
+    this.knowledge.importState(state.knowledge);
+    if (Number.isFinite(state.time)) this.time = state.time;
+    return true;
   }
 
   snapshot() {

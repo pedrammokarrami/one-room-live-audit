@@ -17,6 +17,8 @@ import { setPlanner } from './character/ai/brain.js';
 import { setTextureAnisotropy, setTextureRenderer, setTextureQualityScale, setTextureRoughnessMaps, textureRegistryBytes } from './textures.js';
 import { probeCapabilities, decideProfile, getProfile, describeProfile, readStoredOverride, storeOverride } from './quality.js';
 import { RealismEngine } from './realism.js';
+import { StartupOrg } from './startup/org.js';
+import { StartupWorldUI } from './startup/ui.js';
 
 const QUERY = (() => { try { return new URLSearchParams(window.location.search); } catch (e) { return null; } })();
 const QUALITY_OVERRIDE = (QUERY && QUERY.get('quality')) || readStoredOverride();
@@ -38,6 +40,7 @@ function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'und
 
 let renderer, scene, camera, realism, caps, profileInfo;
 let mats, K, arch, screenManager, characters, runtime;
+let startupOrg = null, startupUI = null;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
 let loopStarted = false;
@@ -166,6 +169,23 @@ async function init() {
   state.identityId = identity.id; state.deptId = 'all';
   ui.setIdentity(identity, 'all');
   state.ready = true; dbg.ready = true;
+
+  // Mission 07 — Startup World organisation brain and its in-room HQ surface.
+  // It shares the runtime's TaskSystem, InteractionBus, NpcBrain profiles and
+  // WorkSystem activity hooks; it does not replace any existing ONE ROOM HUD.
+  try {
+    if (runtime && runtime.work) {
+      startupOrg = new StartupOrg(runtime);
+      startupUI = new StartupWorldUI(startupOrg, {
+        autoOpen: !STILL_MODE, showPill: !STILL_MODE,
+        getState: () => ({ entered: state.entered, identity: state.identityId, dept: state.deptId, transitioning: state.transitioning, ready: dbg.ready }),
+        onSwitchRoom: (roomId) => { instantSwitch('startupworld', roomId || 'all'); return true; }
+      });
+    }
+  } catch (err) {
+    console.warn('[ONE ROOM] Startup World unavailable.', err);
+    dbg.warnings.push('startup world: ' + String(err && err.message ? err.message : err));
+  }
 
   // camera parked at the outside establishing shot until Enter
   cam.mode = 'boot';
@@ -1237,7 +1257,47 @@ window.ONE_ROOM = {
     };
   },
   setPlanner: (fn) => { setPlanner(fn); return true; },
-  get identities() { return IDENTITIES.map(i => ({ id: i.id, name: i.name, depts: i.depts.map(d => ({ id: d.id, builder: d.builder, name: d.name })) })); },
+  /* Existing four identities stay the public `identities` list (the 34-layout
+     sweeps depend on it); the Startup World rooms are reported separately. */
+  get identities() { return IDENTITIES.filter(i => i.id !== 'startupworld').map(i => ({ id: i.id, name: i.name, depts: i.depts.map(d => ({ id: d.id, builder: d.builder, name: d.name })) })); },
+  get allIdentities() { return IDENTITIES.map(i => ({ id: i.id, name: i.name, depts: i.depts.map(d => ({ id: d.id, builder: d.builder, name: d.name })) })); },
+  /* Mission 07 — the unified Startup World: one shared company brain, six rooms,
+     independent specialists, real tasks/dialogues/reports and per-NPC voice. */
+  get startup() {
+    if (!startupOrg) return null;
+    const org = startupOrg;
+    return {
+      snapshot: () => org.snapshot(),
+      rooms: () => org.roomsSnapshot(),
+      staff: () => org.staffSnapshot(),
+      chat: (role, text) => org.chat(role, text),
+      ask: (role, text) => org.chat(role, text),
+      assign: (role, title, brief, opts) => org.assignTask(role, (title && typeof title === 'object') ? title : { title, brief: brief === undefined ? title : brief }, opts || {}),
+      runProductDecision: (idea, opts) => org.runProductDecision(idea, opts || {}),
+      resumeWorkflow: (opts) => org.resumeWorkflow(opts || {}),
+      transferTask: (taskId, to, by, note) => org.transferTask(taskId, to, by || 'project-manager', note || ''),
+      dialogue: (from, to, topic, opts) => org.dialogue(from, to, topic, opts || {}),
+      companyReport: (opts) => org.companyReport(opts || {}),
+      contextFor: (role) => org.contextFor(role),
+      allowedSections: (role) => org.allowedSections(role),
+      memoryOf: (role) => org.memSummary(role),
+      chatHistory: (role) => org.chatHistory(role),
+      conversationsFor: (role) => org.conversationsFor(role),
+      aiStatus: () => org.aiStatus(),
+      connectAi: (apiKey) => org.connectAI(apiKey),
+      initAI: () => org.initAI(),
+      speak: (role, text) => org.speak(role, text),
+      cancelSpeech: () => org.cancelSpeech(),
+      voice: () => org.voiceCaps(),
+      live: () => org.liveStaff(),
+      reset: () => org.reset(),
+      openHQ: () => { if (startupUI) startupUI.openPanel(); return !!(startupUI && startupUI.panelOpen); },
+      closeHQ: () => { if (startupUI) startupUI.closePanel(); return true; },
+      setTab: (tab) => { if (startupUI) startupUI.setTab(tab); return !!(startupUI && startupUI.tab === tab); },
+      selectRole: (role) => { if (startupUI) startupUI.selectRole(role); return !!(startupUI && startupUI.selectedRole === role); },
+      ui: () => ({ mounted: !!startupUI, open: !!(startupUI && startupUI.panelOpen), tab: startupUI ? startupUI.tab : null, selectedRole: startupUI ? startupUI.selectedRole : null, ttsOn: !!(startupUI && startupUI.ttsOn) })
+    };
+  },
   get runtime() { return runtime; },
   get snapshot() { return runtime ? runtime.snapshot() : null; },
   get navInfo() { return runtime ? runtime.snapshot().nav : null; },

@@ -105,7 +105,13 @@ export const WORK_PLANS = {
     steps: [
       { key: 'research', label: 'Read the interaction notes', tool: 'research.source', args: { path: 'docs/WORKFORCE.md' } }
     ]
-  })
+  }),
+  /* Startup World leads work through the organisation's shared task and
+     evidence gates; their analysis steps are run by StartupOrg (LLM or local)
+     rather than the repository fixture, so the local tool plan is empty. */
+  'marketing-lead': (task, ctx) => ({ deliverable: 'a market and growth analysis', steps: [] }),
+  'finance-lead': (task, ctx) => ({ deliverable: 'a cost and resource plan', steps: [] }),
+  'customer-success-lead': (task, ctx) => ({ deliverable: 'a customer readiness plan', steps: [] })
 };
 
 function professionPlan(profession, task, ctx) {

@@ -73,12 +73,15 @@ function str(v, fallback = '') { return typeof v === 'string' && v.trim() ? v.tr
 const ROLE_ALIASES = {
   developer: 'software-engineer', engineer: 'software-engineer', programmer: 'software-engineer', coder: 'software-engineer',
   tester: 'qa-engineer', qa: 'qa-engineer', 'qa engineer': 'qa-engineer', 'quality engineer': 'qa-engineer',
-  manager: 'project-manager', pm: 'project-manager', 'project manager': 'project-manager',
+  manager: 'project-manager', pm: 'project-manager', 'project manager': 'project-manager', 'product manager': 'project-manager',
   researcher: 'ai-researcher', 'ai researcher': 'ai-researcher', scientist: 'data-scientist', 'data scientist': 'data-scientist',
   security: 'cybersecurity-expert', 'security engineer': 'cybersecurity-expert', 'security expert': 'cybersecurity-expert',
   designer: 'ux-designer', 'ux designer': 'ux-designer', artist: '3d-artist', '3d artist': '3d-artist',
   hardware: 'hardware-engineer', 'hardware engineer': 'hardware-engineer', 'robotics engineer': 'hardware-engineer',
-  ceo: 'ceo'
+  ceo: 'ceo',
+  marketing: 'marketing-lead', 'marketing lead': 'marketing-lead', cmo: 'marketing-lead', growth: 'marketing-lead', 'head of marketing': 'marketing-lead',
+  finance: 'finance-lead', 'finance lead': 'finance-lead', cfo: 'finance-lead', 'head of finance': 'finance-lead',
+  'customer success': 'customer-success-lead', 'customer success lead': 'customer-success-lead', 'success lead': 'customer-success-lead', cs: 'customer-success-lead'
 };
 
 function normaliseRole(value) {
@@ -94,6 +97,9 @@ function normaliseRole(value) {
 
 function inferAssignee(prompt) {
   const p = String(prompt || '').toLowerCase();
+  if (/(customer success|onboarding plan|retention|churn|support playbook|voice of (the )?customer)/.test(p)) return 'customer-success-lead';
+  if (/(market research|market analysis|go-to-market|\bgtm\b|growth|campaign|brand|positioning|acquisition channel|seo)/.test(p)) return 'marketing-lead';
+  if (/(budget|runway|unit economics|\bcfo\b|finance|cost model|financial|resource plan|burn rate)/.test(p)) return 'finance-lead';
   if (/(security|vulnerab|threat|scan|cyber)/.test(p)) return 'cybersecurity-expert';
   if (/(fix|patch|bug|implement|code|pricing|repository|refactor|program)/.test(p)) return 'software-engineer';
   if (/(verify|regression|\bqa\b|test suite|quality)/.test(p)) return 'qa-engineer';

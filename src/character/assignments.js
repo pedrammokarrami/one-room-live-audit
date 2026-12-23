@@ -13,6 +13,7 @@
    from the navigation mesh.
    ========================================================= */
 import { EMPLOYEE_MAP, employeeForDepartment, supportProfile } from './roster.js';
+import { STARTUP_STAFF_MAP } from '../startup/roster.js';
 
 /* Landmarks used for "walk the floor" tasks. Each is a real place in the room;
    the navigation mesh decides whether the person can stand there. */
@@ -36,7 +37,12 @@ export function assignWorkforce(specs, identityId) {
   for (let i = 0; i < specs.length; i++) {
     const spec = specs[i];
     let profile = null;
-    if (spec.employee && EMPLOYEE_MAP[spec.employee]) profile = EMPLOYEE_MAP[spec.employee];
+    // Startup World leads carry an explicit worldRole authored by the room
+    // overlay; their profile is the dedicated Startup World specialist (not the
+    // four-identity employee map) so identity, voice and room stay independent.
+    if (spec.worldRole && STARTUP_STAFF_MAP[spec.worldRole]) profile = STARTUP_STAFF_MAP[spec.worldRole];
+    if (!profile && identityId === 'startupworld' && spec.employee && STARTUP_STAFF_MAP[spec.employee]) profile = STARTUP_STAFF_MAP[spec.employee];
+    if (!profile && spec.employee && EMPLOYEE_MAP[spec.employee]) profile = EMPLOYEE_MAP[spec.employee];
     if (!profile && spec.employeeDept) {
       const emp = employeeForDepartment(identityId, spec.employeeDept, used);
       if (emp) { used.add(emp.id); profile = emp; }

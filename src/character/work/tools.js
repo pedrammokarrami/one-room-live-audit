@@ -29,9 +29,20 @@ export const PROFESSION_PERMISSIONS = {
   'ux-designer': ['research', 'repo.read', 'knowledge']
 };
 
+/* Startup World department leads (Mission 07). Kept separate from
+   PROFESSION_PERMISSIONS so the ten-person Mission 06 worker report
+   (`WorkSystem.workers()`, asserted by existing tests) is unchanged; the
+   permission lookup below resolves them through the same gate. */
+export const WORLD_ROLE_PERMISSIONS = {
+  'marketing-lead': ['research', 'repo.read', 'knowledge'],
+  'finance-lead': ['data.analyse', 'repo.read', 'knowledge'],
+  'customer-success-lead': ['research', 'repo.read', 'knowledge']
+};
+
 export function permissionsFor(profileId) {
   if (!profileId) return [];
   if (PROFESSION_PERMISSIONS[profileId]) return PROFESSION_PERMISSIONS[profileId];
+  if (WORLD_ROLE_PERMISSIONS[profileId]) return WORLD_ROLE_PERMISSIONS[profileId];
   return ['repo.read'];
 }
 

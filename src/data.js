@@ -8,6 +8,7 @@
    filmic exposure the whole room is graded at. The realism engine multiplies
    these by the active quality profile, so one preset drives all three tiers.
    ========================================================= */
+import { STARTUP_WORLD_IDENTITY } from './startup/data.js';
 
 const LIGHT = {
   startup: {
@@ -343,7 +344,11 @@ export const IDENTITIES = [
     accent: '#8aa6ff', accentSoft: '#d5dfff', accentRgb: '138,166,255', arch: 'hq', lighting: LIGHT.hq,
     suitColors: ['#1d222b', '#30353d', '#46413b', '#1c2635', '#2b2c31'], shirtColors: ['#ece8e0', '#e6e0d6', '#f0ece5', '#e3ddd3', '#e9e4dc'],
     depts: HQ_DEPTS
-  }
+  },
+  /* Mission 07 — the unified Startup World: six rooms of the same Petros Labs
+     company in the same ONE ROOM shell. Appended last so the original four
+     identities keep their order, defaults and layouts. */
+  STARTUP_WORLD_IDENTITY
 ];
 
 export const IDENTITY_MAP = Object.fromEntries(IDENTITIES.map(i => [i.id, i]));
@@ -351,4 +356,4 @@ export const IDENTITY_MAP = Object.fromEntries(IDENTITIES.map(i => [i.id, i]));
 export function getIdentity(id) { return IDENTITY_MAP[id] || IDENTITY_MAP.startup; }
 export function getDept(identity, deptId) { return identity.depts.find(d => d.id === deptId) || identity.depts[0]; }
 
-export const ORDER = ['startup', 'techlab', 'psychology', 'hq'];
+export const ORDER = ['startup', 'techlab', 'psychology', 'hq', 'startupworld'];

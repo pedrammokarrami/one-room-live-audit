@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getDept, IDENTITIES } from './data.js';
+import { applyStartupWorldFocusCast, applyStartupWorldPodCast } from './startup/rooms.js';
 
 const PI = Math.PI;
 
@@ -716,6 +717,8 @@ function buildAll({ identity, mats, K, screenManager }) {
     const pg = new THREE.Group(); pg.position.set(a.x, 0, a.z); pg.name = 'Pod_' + dept.id; root.add(pg);
     sub.root = pg;
     BUILDERS[dept.builder].pod(sub, pg);
+    // Startup World: the pod's own desk goes to the room's lead profile.
+    if (identity.id === 'startupworld') applyStartupWorldPodCast(sub, dept);
     sub.colliders.forEach(c => colliders.push({ x: c.x + a.x, z: c.z + a.z, hw: c.hw, hd: c.hd, ry: c.ry }));
     sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry, kind: s.kind, y: s.y }));
     screens.push(...sub.screens); lights.push(...sub.lights);
@@ -747,6 +750,8 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   ctx.root = root;
   const builder = BUILDERS[dept.builder] || BUILDERS.strategy;
   builder.focus(ctx, root);
+  // Startup World: attach the room's dedicated lead profiles to its own desks.
+  if (identity.id === 'startupworld') applyStartupWorldFocusCast(ctx, dept);
   // The founder office is laid out off-centre (desk left, lounge right); a slight
   // orbit offset keeps the desk and the executive wall inside the spawn framing.
   const view = dept.builder === 'ceo' ? { yaw: 0.32, pitch: 0.36, dist: 7.4 } : null;
