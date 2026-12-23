@@ -1106,9 +1106,17 @@ export class CharacterRuntime {
     // Keep the crowd agent on the body that was actually resolved by physics.
     if (Math.hypot(res.x - ap.x, res.z - ap.z) > 0.18) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
     if (ch.anim) {
-      // A slow first step (the crowd agent still accelerating out of a stop)
-      // is a walk, not a stand: only a truly stopped body is idle.
-      const want = ch.speed > 2.2 ? 'Run' : ch.speed > 0.05 ? 'Walk' : 'Idle';
+      // A walking state keeps its Walk clip through a stop-start (the crowd
+      // agent braking at a waypoint or accelerating out of a pause) for a
+      // short grace; only a body that stays stopped is Idle, and Run is for
+      // goals that really ask for a run speed.
+      if (ch.speed < 0.05) ch.slowTime = (ch.slowTime || 0) + h; else ch.slowTime = 0;
+      const cur = ch.anim.current;
+      let want;
+      if (ch.goal && ch.goal.speed > 2.2) want = 'Run';
+      else if (ch.speed > 0.05) want = 'Walk';
+      else if ((cur === 'Walk' || cur === 'Run') && (ch.slowTime || 0) < 0.35) want = cur;
+      else want = 'Idle';
       ch.anim.play(want, 0.2);
       ch.anim.setSpeed(ch.speed);
     }
