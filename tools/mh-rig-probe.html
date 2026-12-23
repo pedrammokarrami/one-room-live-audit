@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MetaHuman rig probe 3</title>
+<style>body{font:12px ui-monospace,Menlo,monospace;background:#111;color:#eee;padding:12px;white-space:pre-wrap}</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<pre id="out">loading…</pre>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const out = document.getElementById('out');
+window.__probe = (async () => {
+  const report = { strategies: {} };
+  try {
+    const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('../assets/metahuman/business-female-02.glb');
+    const fbx = await new FBXLoader().loadAsync('../assets/rocketbox/anim/f_walk_neutral_01.max.fbx');
+    const src = fbx.animations[0];
+    const arm = gltf.scene.getObjectByName('Bip01');
+    report.armature = { type: arm.type, pos: arm.position.toArray().map(v => +v.toFixed(4)), quat: arm.quaternion.toArray().map(v => +v.toFixed(4)), scale: arm.scale.toArray().map(v => +v.toFixed(4)), parent: arm.parent && arm.parent.name, children: arm.children.map(c => c.name + ':' + c.type) };
+    const getRest = () => {
+      const g2 = gltf.scene;
+      return null;
+    };
+    const names = ['Bip01_Pelvis', 'Bip01_Head', 'Bip01_L_Foot', 'Bip01_R_Foot', 'Bip01_R_Hand', 'Bip01_L_Hand'];
+    const probe = (label, root) => {
+      root.updateMatrixWorld(true);
+      const o = {};
+      for (const n of names) { const b = root.getObjectByName(n); o[n] = b ? b.getWorldPosition(new THREE.Vector3()).toArray().map(v => +v.toFixed(3)) : null; }
+      report.strategies[label] = o;
+    };
+    // Strategy A: as-is mixer on gltf.scene, all matching tracks, positions unchanged
+    const bones = new Set(); gltf.scene.traverse(o => { if (o.isBone || o.name === 'Bip01') bones.add(o.name); });
+    const mkClip = (scaleBipPos, keepBipQuat, keepNonRootPos) => {
+      const tracks = [];
+      for (const tr of src.tracks) {
+        const dot = tr.name.lastIndexOf('.');
+        const node = tr.name.slice(0, dot), prop = tr.name.slice(dot + 1);
+        if (!bones.has(node)) continue;
+        if (node === 'Bip01') {
+          if (prop === 'position') {
+            const vals = new Float32Array(tr.values);
+            for (let i = 0; i < vals.length; i += 3) { vals[i] = 0; vals[i + 2] = 0; if (scaleBipPos) vals[i + 1] *= scaleBipPos; }
+            tracks.push(new THREE.VectorKeyframeTrack(tr.name, tr.times, vals));
+          } else if (prop === 'quaternion' && keepBipQuat) tracks.push(tr.clone());
+          continue;
+        }
+        if (prop === 'position' && !keepNonRootPos) continue;
+        if (prop === 'quaternion' || prop === 'scale') tracks.push(tr.clone());
+      }
+      return new THREE.AnimationClip('Walk', src.duration, tracks);
+    };
+    const run = (label, scaleBipPos, keepBipQuat, keepNonRootPos) => {
+      const root = gltf.scene; // reset by re-applying
+      const mixer = new THREE.AnimationMixer(root);
+      const act = mixer.clipAction(mkClip(scaleBipPos, keepBipQuat, keepNonRootPos)); act.play();
+      mixer.setTime(0.45);
+      probe(label, root);
+      mixer.stopAllAction(); mixer.uncacheRoot(root);
+      // reset armature
+      const a = root.getObjectByName('Bip01'); a.position.copy(arm.position); a.quaternion.copy(arm.quaternion); a.scale.copy(arm.scale);
+    };
+    // Need pristine transforms: save all bone transforms before
+    const pristine = new Map(); gltf.scene.traverse(o => { if (o.isBone || o.name === 'Bip01') pristine.set(o, { p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() }); });
+    const resetAll = () => { for (const [o, t] of pristine) { o.position.copy(t.p); o.quaternion.copy(t.q); o.scale.copy(t.s); } gltf.scene.updateMatrixWorld(true); };
+    probe('rest', gltf.scene);
+    resetAll(); run('A_as_is_keep_all_pos', 1, true, true);
+    resetAll(); run('B_bipPos_m01_noRootQuat', 0.01, false, true);
+    resetAll(); run('C_bipPos_m01_keepRootQuat', 0.01, true, true);
+    resetAll(); run('D_bipPos_1_keepRootQuat', 1, true, true);
+    resetAll(); run('E_bipPos_m01_noRootQuat_noChildPos', 0.01, false, false);
+    resetAll(); run('F_onlyRootPos_noRootQuat_keepChildPos', 0.01, false, true);
+  } catch (e) { report.error = String(e && e.stack ? e.stack : e); }
+  window.__probeReport = report;
+  out.textContent = JSON.stringify(report, null, 1);
+  return report;
+})();
+</script>
+</body>
+</html>

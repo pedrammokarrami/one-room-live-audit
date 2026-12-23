@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#07090d">
+  <title>MetaHuman NPC — Dr. Noor Haddad</title>
+  <meta name="description" content="A production-grade digital human NPC vertical slice: textured Rocketbox hero with PBR, 175 face blendshapes, official motion clips, lip sync, an autonomous local mind, LOD ladder and a real test studio.">
+  <link rel="stylesheet" href="metahuman.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="mh-app" class="mh-app">
+  <canvas id="mh-canvas" aria-label="Interactive 3D digital human studio"></canvas>
+  <div class="mh-vignette" aria-hidden="true"></div>
+
+  <!-- Boot / loading -->
+  <section id="mh-loader" class="mh-loader" aria-live="polite">
+    <div class="mh-loader-card">
+      <div class="mh-loader-mark">NOOR<span>·</span>NPC</div>
+      <div class="mh-loader-kicker">DIGITAL HUMAN LABORATORY</div>
+      <h1>Production MetaHuman NPC</h1>
+      <p id="mh-load-label">Preparing the studio</p>
+      <div class="mh-load-track"><i id="mh-load-bar"></i></div>
+      <div class="mh-load-meta"><span id="mh-load-pct">0%</span><span id="mh-load-note">browser vertical slice</span></div>
+      <div id="mh-fatal" class="mh-fatal" hidden></div>
+    </div>
+  </section>
+
+  <!-- Top bar -->
+  <header class="mh-topbar" id="mh-topbar">
+    <div class="mh-brand">
+      <div class="mh-brand-mark">NOOR</div>
+      <div class="mh-brand-text">
+        <strong>MetaHuman NPC</strong>
+        <span>Dr. Noor Haddad · Principal AI Researcher</span>
+      </div>
+    </div>
+    <div class="mh-top-actions">
+      <button class="mh-chip" id="qualityChip" type="button" title="Rendering quality profile">LOW</button>
+      <button class="mh-btn ghost" id="btn-feasibility" type="button">Feasibility</button>
+      <button class="mh-btn ghost" id="btn-report" type="button">Report</button>
+      <button class="mh-btn ghost mh-only-mobile" id="btn-mind" type="button">Mind</button>
+      <button class="mh-btn ghost mh-only-mobile" id="btn-perf" type="button">Perf</button>
+    </div>
+  </header>
+
+  <!-- Camera views -->
+  <nav class="mh-view-rail" id="viewRail" aria-label="Camera views">
+    <button type="button" data-view="portrait" class="active">Portrait</button>
+    <button type="button" data-view="full">Full body</button>
+    <button type="button" data-view="face">Face</button>
+    <button type="button" data-view="stage">Studio</button>
+  </nav>
+
+  <!-- Left action rail (desktop) / bottom strip (phone) -->
+  <nav class="mh-action-rail" id="actionRail" aria-label="NPC actions">
+    <div class="mh-rail-label">MOTION</div>
+    <button type="button" data-action="idle">Idle</button>
+    <button type="button" data-action="talk">Talk</button>
+    <button type="button" data-action="listen">Listen</button>
+    <button type="button" data-action="gesture">Gesture</button>
+    <button type="button" data-action="walk">Walk</button>
+    <button type="button" data-action="sit">Sit at desk</button>
+    <button type="button" data-action="stand">Stand up</button>
+    <div class="mh-rail-label">EXPRESSION</div>
+    <button type="button" data-action="happy">Happy</button>
+    <button type="button" data-action="curious">Curious</button>
+    <button type="button" data-action="thinking">Thinking</button>
+    <button type="button" data-action="concerned">Concerned</button>
+    <button type="button" data-action="serious">Serious</button>
+    <button type="button" data-action="neutral">Neutral</button>
+  </nav>
+
+  <!-- Right side panels -->
+  <aside class="mh-panel mh-mind-panel" id="mind-panel" aria-label="NPC mind">
+    <div class="mh-panel-head">
+      <div>
+        <div class="mh-overline">AUTONOMOUS MIND</div>
+        <h2>Noor's inner state</h2>
+      </div>
+      <button class="mh-icon-btn mh-only-mobile" data-close-panel="mind" type="button" aria-label="Close mind panel">×</button>
+    </div>
+    <div class="mh-mind-top">
+      <div class="mh-mood" id="moodBadge">calm and focused</div>
+      <div class="mh-sub" id="mindPhase">Morning experiments · offline local brain</div>
+    </div>
+    <div class="mh-meters">
+      <div class="mh-meter"><label>Valence <b id="valValence">0.30</b></label><div class="mh-bar"><i id="barValence"></i></div></div>
+      <div class="mh-meter"><label>Arousal <b id="valArousal">0.40</b></label><div class="mh-bar cool"><i id="barArousal"></i></div></div>
+      <div class="mh-meter"><label>Trust <b id="valTrust">0.50</b></label><div class="mh-bar gold"><i id="barTrust"></i></div></div>
+      <div class="mh-meter"><label>Focus <b id="valFocus">0.80</b></label><div class="mh-bar"><i id="barFocus"></i></div></div>
+      <div class="mh-meter"><label>Energy <b id="valEnergy">0.85</b></label><div class="mh-bar gold"><i id="barEnergy"></i></div></div>
+      <div class="mh-meter"><label>Social <b id="valSocial">0.30</b></label><div class="mh-bar cool"><i id="barSocial"></i></div></div>
+    </div>
+    <div class="mh-kv"><span>Active goal</span><p id="mindGoal">—</p></div>
+    <div class="mh-kv"><span>Autonomy</span><p id="mindAutonomy">Watching the room</p></div>
+    <div class="mh-kv"><span>Memory</span><ul id="mindMemory" class="mh-memory"><li>Nothing stored yet.</li></ul></div>
+    <div class="mh-kv"><span>Recent decisions</span><ol id="mindDecisions" class="mh-decisions"><li>No decisions yet.</li></ol></div>
+    <div class="mh-panel-foot">
+      <span id="mindCounts">0 decisions · 0 tasks done</span>
+      <button class="mh-link" id="btn-reset-memory" type="button">Forget memory</button>
+    </div>
+  </aside>
+
+  <aside class="mh-panel mh-perf-panel" id="perf-panel" aria-label="Performance">
+    <div class="mh-panel-head">
+      <div>
+        <div class="mh-overline">PERFORMANCE &amp; LOD</div>
+        <h2>Live instrumentation</h2>
+      </div>
+      <button class="mh-icon-btn mh-only-mobile" data-close-panel="perf" type="button" aria-label="Close performance panel">×</button>
+    </div>
+    <div class="mh-stat-grid">
+      <div><b id="statFps">—</b><span>FPS avg</span></div>
+      <div><b id="statP95">—</b><span>p95 frame ms</span></div>
+      <div><b id="statLod">—</b><span>Active LOD</span></div>
+      <div><b id="statTris">—</b><span>Triangles</span></div>
+      <div><b id="statCalls">—</b><span>Draw calls</span></div>
+      <div><b id="statDist">—</b><span>Camera distance</span></div>
+    </div>
+    <div class="mh-field-row">
+      <label for="qualitySelect">Quality profile</label>
+      <select id="qualitySelect">
+        <option value="low">LOW · phone / battery</option>
+        <option value="medium">MEDIUM · balanced</option>
+        <option value="high">HIGH · desktop GPU</option>
+      </select>
+    </div>
+    <div class="mh-field-row">
+      <label for="lodSelect">LOD selection</label>
+      <select id="lodSelect">
+        <option value="auto">Auto by distance</option>
+        <option value="0">Force LOD0 · Hero</option>
+        <option value="1">Force LOD1 · Mid</option>
+        <option value="2">Force LOD2 · Far</option>
+        <option value="3">Force LOD3 · Crowd</option>
+      </select>
+    </div>
+    <div class="mh-toggles">
+      <label><input type="checkbox" id="toggleTts" checked> Voice output (TTS)</label>
+      <label><input type="checkbox" id="toggleAuto" checked> Autonomous work loop</label>
+    </div>
+    <div class="mh-perf-actions">
+      <button class="mh-btn primary" id="btn-benchmark" type="button">Benchmark 8 s</button>
+      <button class="mh-btn" id="btn-record" type="button">Record test demo</button>
+      <button class="mh-btn danger" id="btn-stop-demo" type="button" hidden>Stop</button>
+    </div>
+    <div class="mh-bench" id="benchResult">No benchmark in this session yet.</div>
+    <div class="mh-gpu" id="gpuLine">GPU probe pending</div>
+  </aside>
+
+  <!-- Backdrop for mobile panels -->
+  <div class="mh-sheet-backdrop" id="sheetBackdrop" hidden></div>
+
+  <!-- Chat dock -->
+  <section class="mh-chat" id="chatDock" aria-label="Conversation">
+    <div class="mh-transcript" id="transcript" aria-live="polite"></div>
+    <div class="mh-suggestions" id="suggestions"></div>
+    <form class="mh-chatbar" id="chatForm" autocomplete="off">
+      <button class="mh-mic" id="btn-mic" type="button" aria-label="Speak with the microphone" title="Push to talk">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
+      </button>
+      <input id="chatInput" type="text" enterkeyhint="send" maxlength="600" placeholder="Say something to Noor…" aria-label="Message to Noor">
+      <button class="mh-send" id="btn-send" type="submit">Send</button>
+    </form>
+    <div class="mh-chat-status"><span class="mh-dot" id="statusDot"></span><span id="chatStatus">Local brain · offline · text-driven lip sync</span></div>
+  </section>
+
+  <!-- Modal -->
+  <div class="mh-modal" id="mh-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="mh-modal-card">
+      <button class="mh-icon-btn mh-modal-close" id="modalClose" type="button" aria-label="Close dialog">×</button>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+</div>
+<script type="module" src="src/metahuman/app.js"></script>
+</body>
+</html>

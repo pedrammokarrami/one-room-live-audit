@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MetaHuman GLB probe</title>
+<style>body{font:12px ui-monospace,Menlo,monospace;background:#111;color:#eee;padding:12px;white-space:pre-wrap}</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<pre id="out">loading…</pre>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const out = document.getElementById('out');
+window.__probe = (async () => {
+  const q = new URLSearchParams(location.search);
+  const url = q.get('glb') || '../assets/metahuman/business-female-02.glb';
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  try {
+    const gltf = await loader.loadAsync(url);
+    const root = gltf.scene;
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    const report = { url, size: [+(box.max.x - box.min.x).toFixed(3), +(box.max.y - box.min.y).toFixed(3), +(box.max.z - box.min.z).toFixed(3)], minY: +box.min.y.toFixed(3), maxY: +box.max.y.toFixed(3), animations: gltf.animations.map(a => a.name), meshes: [], bones: 0, firstBones: [], morphTargets: null, skins: 0, extensions: gltf.parser.json.extensionsUsed || [], materials: [], textures: 0 };
+    let skinned = null;
+    root.traverse(o => {
+      if (o.isSkinnedMesh) {
+        report.skins++;
+        report.meshes.push({ name: o.name, tris: (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3, bones: o.skeleton ? o.skeleton.bones.length : 0, morphs: o.morphTargetDictionary ? Object.keys(o.morphTargetDictionary) : [], verts: o.geometry.attributes.position.count });
+        if (!skinned) skinned = o;
+        const ms = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of ms) report.materials.push({ name: m.name, type: m.type, map: !!m.map, normal: !!m.normalMap, alphaTest: m.alphaTest, transparent: m.transparent, side: m.side });
+      } else if (o.isMesh) {
+        report.meshes.push({ name: o.name, mesh: true, mat: o.material && o.material.name });
+      }
+      if (o.isBone) { report.bones++; if (report.firstBones.length < 24) report.firstBones.push(o.name); }
+    });
+    if (skinned && skinned.morphTargetDictionary) report.morphTargets = Object.keys(skinned.morphTargetDictionary);
+    if (skinned) report.hierarchyRoot = skinned.parent ? skinned.parent.name : null;
+    report.rootScale = root.scale.toArray();
+    report.rootRot = [root.rotation.x, root.rotation.y, root.rotation.z];
+    window.__probeReport = report;
+    out.textContent = JSON.stringify(report, null, 1);
+    return report;
+  } catch (e) {
+    const err = { error: String(e && e.stack ? e.stack : e) };
+    window.__probeReport = err;
+    out.textContent = JSON.stringify(err);
+    return err;
+  }
+})();
+</script>
+</body>
+</html>
