@@ -717,27 +717,31 @@ function buildAll({ identity, mats, K, screenManager }) {
     const pg = new THREE.Group(); pg.position.set(a.x, 0, a.z); pg.name = 'Pod_' + dept.id; root.add(pg);
     sub.root = pg;
     BUILDERS[dept.builder].pod(sub, pg);
-    // Startup World: the pod's own desk goes to the room's lead profile.
+    // Startup World: the pod's own desk goes to the room's lead profile and
+    // its remaining employees stand beside it; no generic supporting cast.
     if (identity.id === 'startupworld') applyStartupWorldPodCast(sub, dept);
     sub.colliders.forEach(c => colliders.push({ x: c.x + a.x, z: c.z + a.z, hw: c.hw, hd: c.hd, ry: c.ry }));
     sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry, kind: s.kind, y: s.y }));
     screens.push(...sub.screens); lights.push(...sub.lights);
-    sub.characterSpecs.forEach(cs => podChars.push(Object.assign({}, cs, { x: cs.x + a.x, z: cs.z + a.z, seed: i * 10 + cs.seed })));
+    const cast = identity.id === 'startupworld' ? sub.characterSpecs.filter(cs => cs.worldRole) : sub.characterSpecs;
+    cast.forEach(cs => podChars.push(Object.assign({}, cs, { x: cs.x + a.x, z: cs.z + a.z, seed: i * 10 + cs.seed })));
   });
   const n = depts.length;
   const aisleZ = 4.05;
   const plazaZ = 3.95;
   const talkX = 4.25;
   const characters = [];
-  characters.push({ role: 'walker', x: -11.9, z: 7.5, ry: 0, activity: 'walk', path: [{ x: -11.9, z: 7.5 }, { x: -11.9, z: -7.8 }], speed: 1.12, suit: 1 + (ORDER.indexOf(depts[0].builder) % 3), height: 1.8, seed: 201 });
-  characters.push({ role: 'talker', x: talkX, z: plazaZ, ry: face(talkX, plazaZ, talkX + 1.15, plazaZ), activity: 'talk', suit: 2, height: 1.77, seed: 202 });
-  characters.push({ role: 'listener', x: talkX + 1.15, z: plazaZ, ry: face(talkX + 1.15, plazaZ, talkX, plazaZ), activity: 'listen', suit: 3, height: 1.83, seed: 203 });
-  // Two people sit in the overview: the runtime reserves one free seat each
-  // (anchor, facing and approach come from the registered chair, never a
-  // random position) and they walk to it, sit, wait, stand and come back.
-  if (seats.some(s => s.kind !== 'deskTask')) {
-    for (let i = 0; i < 2; i++) {
-      characters.push({ role: 'sitter', x: 0, z: aisleZ, ry: 0, activity: 'sit', suit: 3 + i, height: i ? 1.74 : 1.81, seed: 301 + i });
+  if (identity.id !== 'startupworld') {
+    characters.push({ role: 'walker', x: -11.9, z: 7.5, ry: 0, activity: 'walk', path: [{ x: -11.9, z: 7.5 }, { x: -11.9, z: -7.8 }], speed: 1.12, suit: 1 + (ORDER.indexOf(depts[0].builder) % 3), height: 1.8, seed: 201 });
+    characters.push({ role: 'talker', x: talkX, z: plazaZ, ry: face(talkX, plazaZ, talkX + 1.15, plazaZ), activity: 'talk', suit: 2, height: 1.77, seed: 202 });
+    characters.push({ role: 'listener', x: talkX + 1.15, z: plazaZ, ry: face(talkX + 1.15, plazaZ, talkX, plazaZ), activity: 'listen', suit: 3, height: 1.83, seed: 203 });
+    // Two people sit in the overview: the runtime reserves one free seat each
+    // (anchor, facing and approach come from the registered chair, never a
+    // random position) and they walk to it, sit, wait, stand and come back.
+    if (seats.some(s => s.kind !== 'deskTask')) {
+      for (let i = 0; i < 2; i++) {
+        characters.push({ role: 'sitter', x: 0, z: aisleZ, ry: 0, activity: 'sit', suit: 3 + i, height: i ? 1.74 : 1.81, seed: 301 + i });
+      }
     }
   }
   characters.push(...podChars);
@@ -750,11 +754,16 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   ctx.root = root;
   const builder = BUILDERS[dept.builder] || BUILDERS.strategy;
   builder.focus(ctx, root);
-  // Startup World: attach the room's dedicated lead profiles to its own desks.
+  // Startup World: attach the room's dedicated lead profiles to its own desks;
+  // the room holds exactly those employees and no generic supporting cast.
   if (identity.id === 'startupworld') applyStartupWorldFocusCast(ctx, dept);
   // The founder office is laid out off-centre (desk left, lounge right); a slight
   // orbit offset keeps the desk and the executive wall inside the spawn framing.
   const view = dept.builder === 'ceo' ? { yaw: 0.32, pitch: 0.36, dist: 7.4 } : null;
+  if (identity.id === 'startupworld') {
+    const characters = ctx.characterSpecs.filter(s => s.worldRole);
+    return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters, seats: ctx.seats, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
+  }
   const characters = ctx.characterSpecs.slice();
   // One person sits in a focused room when it has a chair to sit on (a desk
   // task chair belongs to its own worker); the runtime reserves that seat from

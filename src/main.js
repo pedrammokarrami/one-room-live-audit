@@ -19,6 +19,9 @@ import { probeCapabilities, decideProfile, getProfile, describeProfile, readStor
 import { RealismEngine } from './realism.js';
 import { StartupOrg } from './startup/org.js';
 import { StartupWorldUI } from './startup/ui.js';
+import { STARTUP_STAFF_MAP } from './startup/roster.js';
+import { STARTUP_WORLD_ROOMS } from './startup/data.js';
+import { NpcDialoguePanel } from './dialogue.js';
 
 const QUERY = (() => { try { return new URLSearchParams(window.location.search); } catch (e) { return null; } })();
 const QUALITY_OVERRIDE = (QUERY && QUERY.get('quality')) || readStoredOverride();
@@ -40,7 +43,7 @@ function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'und
 
 let renderer, scene, camera, realism, caps, profileInfo;
 let mats, K, arch, screenManager, characters, runtime;
-let startupOrg = null, startupUI = null;
+let startupOrg = null, startupUI = null, dialogueUI = null;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
 let loopStarted = false;
@@ -56,6 +59,17 @@ const cam = { mode: 'boot', intro: null, transition: null, tourTime: 0, tourDura
 const player = { x: 0, z: 2.75, yaw: 0, vx: 0, vz: 0, radius: 0.34, group: null };
 const keys = new Set();
 let drag = null;
+
+/* In-room game dialogue state: camera close-up in front of the NPC, NPC turns
+   to face the visitor, two-way chat through StartupOrg (any employee) with
+   typewriter dialogue surface, quick choices and voice. */
+const dialogue = {
+  active: false, ch: null, profile: null, role: null, name: null, title: null, room: null,
+  dir: new THREE.Vector3(0, 0, 1), camPos: new THREE.Vector3(), camLook: new THREE.Vector3(),
+  voiceOn: true, busy: false, wasTalking: false, genericUtt: null
+};
+const _dlgTop = new THREE.Vector3(), _dlgBot = new THREE.Vector3(), _dlgPos = new THREE.Vector3(), _dlgLook = new THREE.Vector3();
+const _dlgPerp = new THREE.Vector3(), _dlgProj = new THREE.Vector3(), _dlgFwd = new THREE.Vector3();
 
 const ui = new UI({
   onEnter: onEnterRoom,
@@ -77,6 +91,11 @@ const ui = new UI({
 });
 ui.setupIdentityNav(IDENTITIES);
 ui.setIdentity(getIdentity('startup'), 'all');
+dialogueUI = new NpcDialoguePanel({
+  onClose: closeNpcDialogue,
+  onSend: (text) => sendDialogueMessage(text),
+  onToggleVoice: (on) => setDialogueVoice(on)
+});
 ui.setLoading(0.02, 'Preparing the room');
 
 /* =========================================================
@@ -502,6 +521,7 @@ function onDepartmentClick(deptId) {
 
 function beginTransition(kind, identity, deptId, instant = false) {
   if (state.transitioning) return;
+  if (dialogue.active) closeNpcDialogue();
   state.transitioning = true;
   transitionSerial++;
   state.inspecting = false;
@@ -600,6 +620,7 @@ function forceEndTransition() {
    ========================================================= */
 function onCinematicClick() {
   if (!state.entered || state.transitioning || state.introActive) return;
+  if (dialogue.active) closeNpcDialogue();
   if (cam.mode === 'tour') { exitTour(); return; }
   if (cam.mode !== 'orbit') return;
   if (ui.isInspectorOpen()) ui.closeInspector(true);
@@ -638,7 +659,7 @@ function bindInput(canvas) {
     if (!state.entered) return;
     if (cam.mode === 'tour') exitTour();
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, moved: 0, type: ev.pointerType };
+    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, t: performance.now(), moved: 0, type: ev.pointerType };
     try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* noop */ }
     canvas.style.cursor = 'grabbing';
   });
@@ -654,8 +675,14 @@ function bindInput(canvas) {
   });
   const endDrag = (ev) => {
     if (drag && ev.pointerId === drag.id) {
+      const was = drag;
       drag = null; try { canvas.releasePointerCapture(ev.pointerId); } catch (e) { /* noop */ }
       canvas.style.cursor = 'grab';
+      // A short tap/click (not an orbit drag) selects the person under it and
+      // opens the game-style conversation.
+      if (ev.type === 'pointerup' && was.moved < 9 && (performance.now() - was.t) < 750) {
+        handleCanvasTap(ev.clientX, ev.clientY);
+      }
     }
   };
   canvas.addEventListener('pointerup', endDrag);
@@ -670,11 +697,13 @@ function bindInput(canvas) {
   window.addEventListener('keydown', (ev) => {
     const code = ev.code;
     if (code === 'Escape') {
+      if (dialogue.active) { closeNpcDialogue(); return; }
       if (ui.isHelpOpen()) { ui.closeHelp(); return; }
       if (ui.isInspectorOpen()) { ui.closeInspector(true); return; }
       if (cam.mode === 'tour') { exitTour(true); return; }
       return;
     }
+    if (dialogue.active) return;
     if (ui.isHelpOpen()) return;
     if (!state.entered) {
       if ((code === 'Enter' || code === 'Space') && dbg.ready) { ev.preventDefault(); onEnterRoom(); }
@@ -786,6 +815,7 @@ function api() {
 }
 function openInspection(entry) {
   if (!entry) return;
+  if (dialogue.active) closeNpcDialogue();
   state.inspecting = true;
   keys.clear();
   hidePrompt();
@@ -804,6 +834,234 @@ function engageInteraction(spec) {
 function onInteractButton() {
   if (!promptTarget || cam.mode !== 'orbit' || state.transitioning) return;
   openInspection(promptTarget);
+}
+
+/* =========================================================
+   IN-ROOM NPC DIALOGUE — click a person, camera moves in front,
+   the NPC turns to the visitor and a game-style two-way conversation opens
+   ========================================================= */
+function dialogueRoomName(profile) {
+  if (profile && profile.startupRoom) {
+    const r = STARTUP_WORLD_ROOMS.find((x) => x.id === profile.startupRoom);
+    if (r) return r.name;
+  }
+  if (profile && profile.dept && profile.dept[state.identityId]) {
+    const d = getDept(getIdentity(state.identityId), profile.dept[state.identityId]);
+    if (d && d.name) return d.name;
+  }
+  if (activeLayout && activeLayout.dept) return activeLayout.dept.name;
+  return (activeLayout && activeLayout.identity && (activeLayout.identity.allTitle || activeLayout.identity.name)) || 'ONE ROOM';
+}
+
+function dialogueStatusText(source) {
+  const configured = !!(startupOrg && startupOrg.aiStatus && startupOrg.aiStatus().configured);
+  if (source === 'nvidia') return 'NVIDIA · private memory';
+  if (source === 'local') return configured ? 'Local fallback · private memory' : 'Local specialist · private memory';
+  return configured ? 'NVIDIA ready · private memory' : 'Local specialist · private memory';
+}
+
+function npcScreenBox(ch, rect) {
+  if (!runtime || !ch || !ch.group || !camera) return null;
+  ch.group.updateMatrixWorld(true);
+  const head = ch.bones && ch.bones.Head;
+  if (head) head.getWorldPosition(_dlgTop); else _dlgTop.set(ch.x, (ch.renderY || 0) + (ch.height || 1.75) * 0.93, ch.z);
+  _dlgBot.set(ch.x, (ch.renderY || 0) + 0.02, ch.z);
+  _dlgFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  _dlgProj.copy(_dlgTop).sub(camera.position);
+  if (_dlgProj.dot(_dlgFwd) <= 0.15) return null;
+  _dlgProj.copy(_dlgTop).project(camera);
+  if (_dlgProj.z > 1.05) return null;
+  const topX = (_dlgProj.x * 0.5 + 0.5) * rect.width;
+  const topY = (-_dlgProj.y * 0.5 + 0.5) * rect.height;
+  _dlgProj.copy(_dlgBot).project(camera);
+  const botX = (_dlgProj.x * 0.5 + 0.5) * rect.width;
+  const botY = (-_dlgProj.y * 0.5 + 0.5) * rect.height;
+  const hpx = Math.max(26, Math.abs(botY - topY));
+  const cx = (topX + botX) / 2;
+  const half = Math.max(17, hpx * 0.25);
+  return {
+    x0: rect.left + cx - half, x1: rect.left + cx + half,
+    y0: rect.top + Math.min(topY, botY) - hpx * 0.05, y1: rect.top + Math.max(topY, botY) + hpx * 0.02
+  };
+}
+
+function pickNpcAt(clientX, clientY) {
+  if (!runtime || !camera || !renderer) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
+  let best = null, bestD = Infinity;
+  for (const ch of runtime.list) {
+    if (ch.isPlayer) continue;
+    const box = npcScreenBox(ch, rect);
+    if (!box) continue;
+    const pad = 8;
+    if (clientX < box.x0 - pad || clientX > box.x1 + pad || clientY < box.y0 - pad || clientY > box.y1 + pad) continue;
+    const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+    const d = Math.hypot((clientX - cx) / Math.max(1, box.x1 - box.x0), (clientY - cy) / Math.max(1, box.y1 - box.y0));
+    if (d < bestD) { bestD = d; best = ch; }
+  }
+  return best;
+}
+
+function findNpcByKey(nameOrId) {
+  if (!runtime || !nameOrId) return null;
+  const q = String(nameOrId).toLowerCase();
+  return runtime.list.find((c) => !c.isPlayer && c.profile && (c.profile.id === nameOrId || String(c.profile.name || '').toLowerCase() === q || c.profile.id === q)) || null;
+}
+
+function handleCanvasTap(clientX, clientY) {
+  if (!state.entered || dialogue.active || cam.mode !== 'orbit' || state.transitioning || state.introActive) return false;
+  if (state.inspecting || ui.isInspectorOpen() || ui.isHelpOpen()) return false;
+  if (startupUI && startupUI.panelOpen) return false;
+  const ch = pickNpcAt(clientX, clientY);
+  if (!ch) return false;
+  return openNpcDialogue(ch);
+}
+
+function dialogueSpeak(role, profile, text) {
+  if (!dialogue.voiceOn || !text || !dialogue.ch) return;
+  const ch = dialogue.ch;
+  if (role && startupOrg) {
+    try { startupOrg.speak(role, text).catch(() => null); } catch (e) { /* noop */ }
+    return;
+  }
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    const synth = window.speechSynthesis; synth.cancel();
+    const utt = new SpeechSynthesisUtterance(text);
+    const female = /she|her|female/i.test((profile && profile.pronouns) || '');
+    utt.lang = 'en-US'; utt.pitch = female ? 1.08 : 0.94; utt.rate = 1.0;
+    ch.talking = true; dialogue.genericUtt = utt;
+    const done = () => { if (dialogue.genericUtt === utt) dialogue.genericUtt = null; if (dialogue.ch === ch) ch.talking = false; };
+    utt.onend = done; utt.onerror = done;
+    synth.speak(utt);
+  } catch (e) { ch.talking = false; }
+}
+
+function openNpcDialogue(ch) {
+  if (!ch || ch.isPlayer || dialogue.active || !state.entered || state.transitioning) return false;
+  if (cam.mode === 'tour') exitTour(true);
+  if (cam.mode !== 'orbit') return false;
+  const profile = ch.profile || null;
+  if (!profile) return false;
+  if (ui.isInspectorOpen()) ui.closeInspector(true);
+  if (ui.isHelpOpen()) ui.closeHelp();
+  if (startupUI && startupUI.panelOpen) startupUI.closePanel();
+  keys.clear(); hidePrompt();
+  const role = STARTUP_STAFF_MAP[profile.id] ? profile.id : null;
+  const name = profile.name || 'Colleague';
+  const title = profile.startupTitle || profile.title || profile.profession || 'Specialist';
+  const room = dialogueRoomName(profile);
+  if (startupOrg) { try { startupOrg.cancelSpeech(); } catch (e) { /* noop */ } }
+  if (typeof window !== 'undefined' && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
+  runtime.beginDialogue(ch, camera.position.x, camera.position.z);
+  const dir = _dlgPerp.set(camera.position.x - ch.x, 0, camera.position.z - ch.z);
+  if (dir.lengthSq() < 0.001) dir.set(player.x - ch.x, 0, player.z - ch.z);
+  if (dir.lengthSq() < 0.001) dir.set(0, 0, 1);
+  dir.normalize();
+  dialogue.active = true; dialogue.ch = ch; dialogue.profile = profile; dialogue.role = role;
+  dialogue.name = name; dialogue.title = title; dialogue.room = room;
+  dialogue.dir.copy(dir); dialogue.camPos.copy(camera.position); dialogue.camLook.copy(camLook);
+  dialogue.busy = false; dialogue.wasTalking = false; dialogue.genericUtt = null;
+  dialogue.voiceOn = startupUI ? startupUI.ttsOn !== false : true;
+  cam.mode = 'dialogue';
+  const quick = startupOrg ? startupOrg.dialogueQuick(profile) : ['Who are you?', 'What are you working on?'];
+  dialogueUI.open({ name, title, room, quick, voiceOn: dialogue.voiceOn, status: dialogueStatusText(null) });
+  const greeting = startupOrg ? startupOrg.greetingForProfile(profile) : `Hello — I'm ${name}.`;
+  dialogueUI.addLine('npc', greeting, { speaker: name, source: 'local' });
+  if (dialogue.voiceOn) dialogueSpeak(role, profile, greeting);
+  return true;
+}
+
+function closeNpcDialogue() {
+  if (!dialogue.active) return false;
+  const ch = dialogue.ch;
+  if (startupOrg) { try { startupOrg.cancelSpeech(); } catch (e) { /* noop */ } }
+  if (typeof window !== 'undefined' && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
+  dialogue.genericUtt = null;
+  if (ch) {
+    ch.talking = false;
+    if (runtime) { try { runtime.endDialogue(ch); } catch (e) { /* noop */ } }
+  }
+  dialogue.active = false; dialogue.ch = null; dialogue.profile = null; dialogue.role = null;
+  dialogue.name = null; dialogue.title = null; dialogue.room = null; dialogue.busy = false; dialogue.wasTalking = false;
+  if (dialogueUI) dialogueUI.close();
+  if (cam.mode === 'dialogue') {
+    cam.mode = 'orbit';
+    const fov = baseFov(); if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  }
+  document.body.classList.remove('is-dialogue');
+  return true;
+}
+
+function setDialogueVoice(on) {
+  dialogue.voiceOn = !!on;
+  if (!dialogue.voiceOn) {
+    if (startupOrg) { try { startupOrg.cancelSpeech(); } catch (e) { /* noop */ } }
+    if (typeof window !== 'undefined' && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
+    dialogue.genericUtt = null;
+    if (dialogue.ch) dialogue.ch.talking = false;
+  }
+}
+
+async function sendDialogueMessage(raw) {
+  const text = String(raw || '').trim();
+  if (!text || !dialogue.active || dialogue.busy) return false;
+  const ch = dialogue.ch, profile = dialogue.profile, role = dialogue.role;
+  dialogue.busy = true;
+  if (startupOrg) { try { startupOrg.cancelSpeech(); } catch (e) { /* noop */ } }
+  if (typeof window !== 'undefined' && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
+  if (ch) { ch.talking = false; runtime.updateDialogue(ch, camera.position.x, camera.position.z); }
+  dialogueUI.addLine('user', text);
+  dialogueUI.setBusy(true); dialogueUI.setThinking(true);
+  let res = null;
+  try {
+    if (role && startupOrg) res = await startupOrg.chat(role, text, { silent: false });
+    else if (profile && startupOrg) {
+      const ctxBits = [];
+      if (ch && ch.profile) ctxBits.push(ch.profile.profession || ch.profile.title || '');
+      if (ch && ch.sm) ctxBits.push('state: ' + ch.sm.currentName);
+      if (ch && ch.workLabel) ctxBits.push('working on: ' + ch.workLabel);
+      res = await startupOrg.chatProfile(profile, text, { context: ctxBits.join(' · ') });
+    } else res = { ok: true, text: `I'm ${dialogue.name}. I don't have more context here right now.`, source: 'local' };
+  } catch (e) { res = { ok: false, error: String(e && e.message ? e.message : e) }; }
+  if (!dialogue.active || dialogue.ch !== ch) return false;
+  dialogueUI.setThinking(false); dialogueUI.setBusy(false);
+  if (res && res.ok) {
+    dialogueUI.addLine('npc', res.text, { speaker: dialogue.name, source: res.source || 'local', model: res.model || null });
+    dialogueUI.setStatus(dialogueStatusText(res.source || 'local'));
+    if (dialogue.voiceOn) dialogueSpeak(role, profile, res.text);
+  } else {
+    dialogueUI.addLine('npc', res && res.error ? `Sorry — ${res.error}` : 'Something went wrong.', { speaker: dialogue.name, source: 'error' });
+  }
+  dialogue.busy = false;
+  return true;
+}
+
+function updateDialogueCamera(dt) {
+  const ch = dialogue.ch;
+  if (!ch) { closeNpcDialogue(); return; }
+  ch.group.updateMatrixWorld(true);
+  const head = ch.bones && ch.bones.Head;
+  if (head) head.getWorldPosition(_dlgTop); else _dlgTop.set(ch.x, (ch.renderY || 0) + (ch.height || 1.75) * 0.9, ch.z);
+  const seated = !!ch.seat;
+  const dist = seated ? 1.6 : 1.95; const side = 0.42;
+  const dir = dialogue.dir;
+  _dlgPerp.set(-dir.z, 0, dir.x);
+  _dlgPos.set(
+    ch.x + dir.x * dist + _dlgPerp.x * side,
+    Math.max(0.78, _dlgTop.y + 0.03),
+    ch.z + dir.z * dist + _dlgPerp.z * side
+  );
+  _dlgPos.x = clamp(_dlgPos.x, -13.0, 13.0); _dlgPos.z = clamp(_dlgPos.z, -7.9, 8.2); _dlgPos.y = clamp(_dlgPos.y, 0.65, 2.3);
+  _dlgLook.set(ch.x, _dlgTop.y - 0.08, ch.z);
+  const step = Math.min(0.1, Math.max(0.001, dt || 0.016));
+  dialogue.camPos.lerp(_dlgPos, 1 - Math.exp(-6.5 * step));
+  dialogue.camLook.lerp(_dlgLook, 1 - Math.exp(-9 * step));
+  camera.position.copy(dialogue.camPos); camLook.copy(dialogue.camLook); camera.lookAt(camLook);
+  if (camera.fov !== 36) { camera.fov = 36; camera.updateProjectionMatrix(); }
+  // The employee turns to face the visitor and reacts with the talking pose.
+  runtime.updateDialogue(ch, camera.position.x, camera.position.z);
 }
 
 /* =========================================================
@@ -843,6 +1101,7 @@ function tickInner(ts) {
   else if (cam.mode === 'transition') updateTransition(rawDt);
   else if (cam.mode === 'tour') updateTour(rawDt);
   else if (cam.mode === 'orbit') updateOrbitCamera(rawDt);
+  else if (cam.mode === 'dialogue') updateDialogueCamera(rawDt);
 
   if (cam.mode !== 'transition' && state.transitioning) updateTransition(rawDt);
 
@@ -1144,6 +1403,7 @@ function updateDrawerDebugInfo() {
    ========================================================= */
 function instantSwitch(identityId, deptId = 'all') {
   if (!dbg.ready) return false;
+  if (dialogue.active) closeNpcDialogue();
   const identity = getIdentity(identityId); const target = deptId || 'all';
   if (state.entered && cam.mode === 'intro') { state.introActive = false; cam.intro = null; ui.el.hud.classList.remove('is-intro'); camera.fov = 42; camera.updateProjectionMatrix(); }
   if (cam.mode === 'tour') exitTour(false);
@@ -1193,6 +1453,27 @@ window.ONE_ROOM = {
   engage: () => { if (ui.inspectorSpec) engageInteraction(ui.inspectorSpec); },
   closeInspector: () => ui.closeInspector(true),
   cinematic: () => onCinematicClick(),
+  get dialogue() {
+    return {
+      active: dialogue.active, name: dialogue.name, role: dialogue.role, title: dialogue.title, room: dialogue.room,
+      busy: dialogue.busy, voiceOn: dialogue.voiceOn, camMode: cam.mode,
+      charId: dialogue.ch ? dialogue.ch.id : null, profileId: dialogue.profile ? dialogue.profile.id : null,
+      camera: { x: +camera.position.x.toFixed(2), y: +camera.position.y.toFixed(2), z: +camera.position.z.toFixed(2) },
+      npc: dialogue.ch ? { x: +dialogue.ch.x.toFixed(2), z: +dialogue.ch.z.toFixed(2), yaw: +dialogue.ch.yaw.toFixed(2), facing: +(dialogue.ch.wantYaw).toFixed(2), anim: dialogue.ch.anim ? dialogue.ch.anim.current : null } : null
+    };
+  },
+  talkTo: (nameOrId) => {
+    const ch = findNpcByKey(nameOrId);
+    return ch ? openNpcDialogue(ch) : false;
+  },
+  endDialogue: () => closeNpcDialogue(),
+  npcScreenBounds: (nameOrId) => {
+    const ch = findNpcByKey(nameOrId);
+    if (!ch || !renderer) return null;
+    const box = npcScreenBox(ch, renderer.domElement.getBoundingClientRect());
+    if (!box) return null;
+    return { x: Math.round((box.x0 + box.x1) / 2), y: Math.round((box.y0 + box.y1) / 2), box: { x0: Math.round(box.x0), y0: Math.round(box.y0), x1: Math.round(box.x1), y1: Math.round(box.y1) } };
+  },
   get interactions() { return activeInteractions.map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
   get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], animationMode: characters ? characters.animationMode : null, cast: characters ? characters.castInfo : null, engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
   get workforce() { return runtime ? runtime.workforceReport() : null; },

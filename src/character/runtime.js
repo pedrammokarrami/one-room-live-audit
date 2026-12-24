@@ -778,6 +778,48 @@ export class CharacterRuntime {
   /* ---------------- behaviour helpers ---------------- */
   setAnim(ch, name, fade = 0.22) { if (ch.anim) ch.anim.play(name, fade); }
   hold(ch) { if (!ch.hold) { ch.hold = true; if (ch.agent) ch.agent.resetMoveTarget(); } }
+  /* In-room game dialogue: freeze the employee's autonomous state machine,
+     hold the body, turn to face the visitor and play the listening/speaking
+     pose. endDialogue re-enters the employee's own behaviour state. */
+  beginDialogue(ch, faceX, faceZ) {
+    if (!ch) return null;
+    ch.dialogueActive = true; ch.dialogueTalking = false; ch.talking = false;
+    this.hold(ch);
+    this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, false);
+    // Keep the seated clip the person was already in: SitType and SitIdle have
+    // different authored root orientations on the GLB rig, so switching a desk
+    // worker to SitIdle would turn them ~90° away from the visitor.
+    const prev = ch.anim ? ch.anim.current : null;
+    ch.dialoguePrevAnim = prev;
+    if (ch.seat) {
+      if (!prev || !/^Sit/.test(prev)) this.setAnim(ch, 'SitType', 0.25);
+    } else if (!prev || !['Idle', 'Talk', 'Listen', 'Present', 'Interact'].includes(prev)) {
+      this.setAnim(ch, 'Idle', 0.25);
+    }
+    ch.interaction = { kind: 'dialogue', x: ch.x, z: ch.z };
+    return ch;
+  }
+  updateDialogue(ch, faceX, faceZ) {
+    if (!ch || !ch.dialogueActive) return;
+    this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, false);
+    const talking = !!ch.talking;
+    if (talking !== !!ch.dialogueTalking) {
+      ch.dialogueTalking = talking;
+      if (!ch.seat) this.setAnim(ch, talking ? 'Talk' : 'Listen', 0.22);
+      // Seated: keep the authored seated clip (orientation preserved); the
+      // face rig animates the mouth from ch.talking.
+    }
+  }
+  endDialogue(ch) {
+    if (!ch) return;
+    ch.dialogueActive = false; ch.dialogueTalking = false; ch.talking = false;
+    ch.interaction = null;
+    if (ch.seat) this.faceYaw(ch, ch.seat.ry, false);
+    if (ch.sm) {
+      ch.hold = false;
+      try { ch.sm.go(ch.sm.currentName, true); } catch (e) { ch.hold = false; }
+    } else ch.hold = false;
+  }
   faceYaw(ch, yaw, instant = false) {
     if (instant) { ch.wantYaw = yaw; ch.yaw = yaw; if (ch.group) ch.group.rotation.y = yaw; }
     else ch.wantYaw = yaw;
@@ -1067,7 +1109,7 @@ export class CharacterRuntime {
     if (this.work) this.work.setTime(this.time);
     const p = this.player;
     for (const ch of this.list) {
-      if (ch.isPlayer || !ch.sm) continue;
+      if (ch.isPlayer || !ch.sm || ch.dialogueActive) continue;
       // LOD for distant NPCs: their AI runs less often when far from the player.
       if (ch.lodDiv > 1 && (this.stepIndex % ch.lodDiv) !== (ch.lodTick % ch.lodDiv)) continue;
       ch.sm.update(h);

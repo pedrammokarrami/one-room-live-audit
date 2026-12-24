@@ -1271,6 +1271,97 @@ export class StartupOrg {
     };
   }
 
+  /* ---------------- in-room game-style dialogue: any employee ---------------- */
+  greetingForProfile(profile) {
+    if (!profile) return 'Hello — how can I help?';
+    const role = STARTUP_STAFF_MAP[profile.id] ? profile.id : null;
+    if (role) {
+      const p = startupStaff(role); const room = STARTUP_WORLD_ROOMS.find((r) => r.id === p.startupRoom);
+      const parts = p.name.split(/\s+/); const first = (parts.length > 1 && /^(dr|prof|mr|ms|mrs)\.?$/i.test(parts[0])) ? parts[0] + ' ' + parts[1] : parts[0];
+      return `Hello — I'm ${first}, ${p.startupTitle} in the ${room ? room.name : 'Startup World'}. ${this._roleLine(role)} Ask me anything about my room or our current work.`;
+    }
+    const parts = String(profile.name || 'there').split(/\s+/);
+    const first = (parts.length > 1 && /^(dr|prof|mr|ms|mrs)\.?$/i.test(parts[0])) ? parts[0] + ' ' + parts[1] : parts[0];
+    const exp = Array.isArray(profile.expertise) && profile.expertise.length ? ` I focus on ${profile.expertise.slice(0, 3).join(', ')}.` : '';
+    return `Hello — I'm ${first}, ${profile.title || profile.profession || 'part of the team'}.${exp} Ask me about my work or this room.`;
+  }
+
+  dialogueQuick(profile) {
+    const role = profile && STARTUP_STAFF_MAP[profile.id] ? profile.id : null;
+    if (role === 'ceo') return ['Give me the company status report', 'What is our top priority?', 'What do you remember about me?'];
+    if (role) return ['What are you working on?', 'What do you remember about me?', 'What is your role here?', 'What should I know about this room?'];
+    return ['Who are you?', 'What are you working on?', 'What are your goals?', 'What do you remember about me?'];
+  }
+
+  _localProfileReply(profile, text, mem, opts = {}) {
+    const low = String(text || '').toLowerCase();
+    const first = String(profile.name || 'there').split(' ')[0];
+    const title = profile.startupTitle || profile.title || profile.profession || 'specialist';
+    if (/\b(what do you remember|remember about me|my memory)\b/i.test(low)) {
+      if (!mem.facts.length) return `I keep my own memory, so this is the first thing you have told me. Share a name or a preference and only I will remember it.`;
+      return 'From our conversations I remember: ' + mem.facts.slice(-5).map((f) => f.text.replace(/^Visitor /, '')).join('; ') + '.';
+    }
+    if (/\b(remember (?:that )?.+|my name is|i prefer|i like|i love|i enjoy)\b/i.test(low) && !/\?\s*$/.test(low.trim())) {
+      const last = mem.facts[mem.facts.length - 1];
+      return `Noted — I'll keep that in my private memory${last ? ': ' + last.text.replace(/^Visitor /, '') : ''}. It stays with me.`;
+    }
+    if (/^(hi|hello|hey|good morning|good afternoon|good evening)\b/i.test(low)) {
+      return `Hello — I'm ${first}, ${title}.${Array.isArray(profile.expertise) && profile.expertise.length ? ` I work on ${profile.expertise.slice(0, 2).join(' and ')}.` : ''} What would you like to know?`;
+    }
+    if (/\b(who are you|what do you do|your role|introduce yourself|about you)\b/i.test(low)) {
+      return `I'm ${profile.name}, ${title}.${Array.isArray(profile.expertise) && profile.expertise.length ? ` My focus is ${profile.expertise.slice(0, 3).join(', ')}.` : ''}${Array.isArray(profile.goals) && profile.goals.length ? ` Right now I'm working toward: ${profile.goals[0]}.` : ''}`;
+    }
+    if (/\b(working on|current task|doing|busy|task|status)\b/i.test(low)) {
+      return `${first} — ${title}${opts.context ? ` (${opts.context})` : ''}.${Array.isArray(profile.goals) && profile.goals.length ? ` Current goal: ${profile.goals[0]}.` : ''}${Array.isArray(profile.knowledge) && profile.knowledge.length ? ` Latest note: ${profile.knowledge[0]}.` : ''}`;
+    }
+    if (/\b(goal|priority|focus|plan)\b/i.test(low)) {
+      if (Array.isArray(profile.goals) && profile.goals.length) return `My current goals: ${profile.goals.slice(0, 3).join('; ')}.`;
+      return `I'm focused on ${profile.expertise && profile.expertise[0] ? profile.expertise[0] : 'my work in this room'}.`;
+    }
+    if (/\b(room|team|know|section|department)\b/i.test(low)) {
+      const note = Array.isArray(profile.knowledge) && profile.knowledge.length ? ` One thing I keep in mind: ${profile.knowledge[0]}.` : '';
+      return `I work in this room as ${title}.${note} Ask me about ${profile.expertise && profile.expertise.length ? profile.expertise.slice(0, 2).join(' or ') : 'my work'}.`;
+    }
+    return `I'm ${first}, ${title}.${Array.isArray(profile.expertise) && profile.expertise.length ? ` I focus on ${profile.expertise.slice(0, 3).join(', ')}.` : ''} Ask me about my work, my goals or what this room is doing.`;
+  }
+
+  async chatProfile(profile, rawText, opts = {}) {
+    if (!profile) return { ok: false, error: 'No employee profile' };
+    const role = STARTUP_STAFF_MAP[profile.id] ? profile.id : null;
+    if (role) return this.chat(role, rawText, opts);
+    const text = cap(String(rawText || '').trim(), 1000);
+    if (!text) return { ok: false, error: 'A message is required' };
+    const mem = this.memoryOf(profile.id);
+    if (!opts.silent) this._push(mem.turns, { who: 'user', text: cap(text, 900), at: iso(), source: 'visitor' }, MAX_TURNS);
+    const facts = this.extractFacts(profile.id, text);
+    const title = profile.startupTitle || profile.title || profile.profession || 'specialist';
+    const room = STARTUP_WORLD_ROOMS.find((r) => r.id === profile.startupRoom);
+    const local = this._localProfileReply(profile, text, mem, opts);
+    const system = [
+      `You are ${profile.name}, ${title} at Petros Labs${room ? ' in the ' + room.name : ''}.`,
+      Array.isArray(profile.expertise) && profile.expertise.length ? 'Expertise: ' + profile.expertise.slice(0, 5).join(', ') + '.' : '',
+      Array.isArray(profile.goals) && profile.goals.length ? 'Goals: ' + profile.goals.slice(0, 3).join('; ') + '.' : '',
+      Array.isArray(profile.knowledge) && profile.knowledge.length ? 'Private working notes: ' + profile.knowledge.slice(0, 3).join('; ') + '.' : '',
+      'Stay in character. Reply in the visitor’s language when practical, at most 3 sentences, plain text. Never invent metrics, customers or decisions. Use only the shared company context and your private memory. Do not show your reasoning.'
+    ].filter(Boolean).join('\n');
+    const prompt = [
+      'Shared company context (role-scoped):', this.contextTextFor(profile.id),
+      '\nYour private memory (not shared with colleagues):', this.personalMemoryText(profile.id) || '(empty)',
+      opts.context ? '\nYour current live state in the room: ' + opts.context : '',
+      '\nVisitor message: ' + text,
+      'Reply in character as ' + profile.name + '.'
+    ].filter(Boolean).join('\n');
+    const res = await this.llmText({ role: profile.id, system, prompt, temperature: 0.4, maxTokens: 650 });
+    const reply = res.ok && res.text ? cap(res.text.trim(), 1200) : local;
+    const source = res.ok ? 'nvidia' : 'local';
+    this._push(mem.turns, { who: 'npc', text: reply, at: iso(), source }, MAX_TURNS);
+    if (facts.length) this._push(mem.notes, 'Learned from visitor: ' + facts.map((f) => f.text).join('; '), 20);
+    this.logEvent('npc.chat', { role: profile.id, name: profile.name, intent: 'dialogue', source, model: res.model || null, facts: facts.length });
+    this._emote(profile.id, 'collaborating', 'Talking with visitor', 4200);
+    this.save(); this.emit();
+    return { ok: true, role: profile.id, name: profile.name, title, text: reply, source, model: res.model || null, memoryFacts: mem.facts.length };
+  }
+
   /* ---------------- chat (per-NPC voice, prompt, memory, scoped context) ---------------- */
   resolveRoleFromText(text) {
     const t = String(text || '').toLowerCase();
@@ -1387,7 +1478,7 @@ export class StartupOrg {
       const liveCh = this.liveChar(role); if (liveCh) liveCh.talking = true;
       this._speaking = { role, utterance: utt, until: Date.now() + est };
       this.logEvent('npc.speaking', { role, name: p.name, voice: voice ? voice.name : 'default', chars: msg.length });
-      const finish = (result) => { if (settled) return; settled = true; clearTimeout(watch); if (liveCh) liveCh.talking = false; if (this._speaking && this._speaking.utterance === utt) this._speaking = null; resolve(result); };
+      const finish = (result) => { if (settled) return; settled = true; clearTimeout(watch); if (liveCh && (!this._speaking || this._speaking.utterance === utt)) liveCh.talking = false; if (this._speaking && this._speaking.utterance === utt) this._speaking = null; resolve(result); };
       utt.onstart = () => { started = true; if (opts.onStart) opts.onStart(); };
       utt.onend = () => { if (opts.onEnd) opts.onEnd(); finish({ spoken: true, started: true, voice: voice ? voice.name : 'default', reason: 'ended' }); };
       utt.onerror = (ev) => { if (opts.onEnd) opts.onEnd(); finish({ spoken: started, started, voice: voice ? voice.name : 'default', reason: (ev && ev.error) || 'error' }); };
@@ -1398,6 +1489,7 @@ export class StartupOrg {
 
   cancelSpeech() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
+    if (this._speaking && this._speaking.role) { const ch = this.liveChar(this._speaking.role); if (ch) ch.talking = false; }
     this._speaking = null;
   }
 

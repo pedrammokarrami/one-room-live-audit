@@ -30,7 +30,7 @@ function assignLead(spec, role, index) {
 
 /* Focus room: every lead of this room gets a real desk (all six rooms have at
    least as many desks as leads: ceo 1, rnd 2, product 3, marketing 2,
-   finance 2, support 3+). */
+   finance 2, support 3+). Rooms show ONLY their own dedicated employees. */
 export function applyStartupWorldFocusCast(ctx, dept) {
   if (!ctx || !dept) return { assigned: [], missing: [] };
   const leads = STARTUP_ROOM_ROLES[dept.id] || [];
@@ -38,13 +38,29 @@ export function applyStartupWorldFocusCast(ctx, dept) {
   const assigned = [], missing = [];
   leads.forEach((role, i) => {
     if (assignLead(desks[i], role, i)) assigned.push(role);
-    else missing.push(role);
+    else {
+      // A room whose builder has fewer desks than leads still gets the person
+      // standing beside the workstation rather than dropping them.
+      const p = STAND_SPOTS[i % STAND_SPOTS.length];
+      ctx.characterSpecs.push({ role: 'presenter', x: p.x, z: p.z, ry: p.ry, activity: 'present', suit: 0, seed: 400 + i, worldRole: role });
+      assigned.push(role);
+    }
   });
   return { assigned, missing };
 }
 
-/* Overview pod: the pod's desk belongs to the room's first lead, so the
-   six-room overview always has each room's lead at its own workstation. */
+/* Spot offsets (relative to a room pod) for a room's additional employees
+   beyond the one at the workstation desk. Kept off the pod furniture and
+   facing the room so everyone in the section is visible and clickable. */
+const STAND_SPOTS = [
+  { x: 0.12, z: 0.60, ry: Math.PI * 0.94 },
+  { x: 0.86, z: 0.84, ry: Math.PI * 1.08 },
+  { x: -0.34, z: 0.78, ry: Math.PI * 0.88 }
+];
+
+/* Overview pod: the pod's desk belongs to the room's first lead and every
+   other employee of that room stands beside the workstation, so the overview
+   has exactly one NPC per Startup World employee and no generic filler cast. */
 export function applyStartupWorldPodCast(ctx, dept) {
   if (!ctx || !dept) return null;
   const leads = STARTUP_ROOM_ROLES[dept.id] || [];
@@ -52,6 +68,10 @@ export function applyStartupWorldPodCast(ctx, dept) {
   const desks = deskWorkers(ctx);
   const target = desks[0] || ((ctx.characterSpecs || [])[0] || null);
   assignLead(target, leads[0], 0);
+  for (let i = 1; i < leads.length; i++) {
+    const p = STAND_SPOTS[(i - 1) % STAND_SPOTS.length];
+    ctx.characterSpecs.push({ role: 'presenter', x: p.x, z: p.z, ry: p.ry, activity: 'present', suit: i, seed: 400 + i, worldRole: leads[i] });
+  }
   return leads[0];
 }
 

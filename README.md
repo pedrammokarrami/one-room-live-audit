@@ -96,7 +96,9 @@ docs/WORKFORCE_M06.md  Mission 06: real task execution, NVIDIA AI-native brain, 
 docs/STARTUP_WORLD.md  Mission 07: unified Startup World — six rooms, nine specialists, shared brain, workflow
 docs/METAHUMAN_CAST.md MetaHuman-style PBR GLB cast for the main room, per-person face/behaviour, NVIDIA key mode
 docs/LIVE_SCENARIO.md  Live PetCare Hub website scenario: idea intake → 11 live stages → CEO launch decision
+docs/NPC_DIALOGUE.md   Dedicated section NPC cast + in-room click/tap game dialogue with camera close-up
 src/startup/           Mission 07 StartupOrg (data, roster, rooms, scenarios, org, ui) — shared company brain + HQ overlay
+dialogue.css           Game-style in-room NPC dialogue overlay styles
 startup.css           Startup World HQ overlay styles
 ```
 

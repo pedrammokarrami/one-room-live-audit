@@ -44,7 +44,7 @@ The original four identities (`startup`, `techlab`, `psychology`, `hq`) remain t
 | `support` | Customer Success Center | `support` | Leila Nouri — Head of Customer Success (`Business_Female_04`) | Pilot readiness, onboarding, customer communication, risks |
 
 - Every specialist has a unique name, Rocketbox model, voice profile (`gender`, `hints`, `lang`, `pitch`, `rate`, `style`), personality, expertise, goals, schedule/behaviour hooks, professional relationships and dedicated `systemPrompt`.
-- The six room interiors are the existing purpose-built ONE ROOM rooms (founder desk, research benches, dual-monitor product desks, studio softboxes, finance bench, support desks); no duplicate room geometry was created. Overview (`all`) shows the six room leads (plus supporting cast, 11 characters in the live snapshot); focus rooms show all dedicated specialists for that room.
+- The six room interiors are the existing purpose-built ONE ROOM rooms (founder desk, research benches, dual-monitor product desks, studio softboxes, finance bench, support desks); no duplicate room geometry was created. Startup World rooms now hold **exactly** their own dedicated employees (no generic supporting cast): CEO 1, R&D 2, Product 3, Marketing 1, Finance 1, Support 1; Overview (`all`) shows all nine specialists at their room pods. Every NPC is clickable/tappable for the in-room game dialogue (camera close-up in front, NPC faces the visitor, two-way Q&A); see `docs/NPC_DIALOGUE.md`.
 
 ## 3. Shared company brain vs private NPC memory
 
@@ -96,7 +96,7 @@ Environment: FreeMilk iOS app (WKWebView), iPhone iOS 18.6, 393×852 @ DPR 2, 4 
 | --- | --- | --- |
 | Five identities load; original 4 unchanged | **PASS** | `ONE_ROOM.identities` = 4 (34 layouts); `allIdentities` = 5; startupworld identity renders six rooms |
 | Six rooms build as part of the same world | **PASS** | `startupworld` layouts `all, ceo, rnd, product, marketing, finance, support`: NavMesh `result.success = true`, 0 runtime errors (0/7) |
-| Active independent NPC per room | **PASS** | Live in-room cast: CEO 1, R&D 2, Product 3, Marketing 1, Finance 1, Support 1; overview shows 6 leads (11 characters total including supporting cast) |
+| Active independent NPC per room | **PASS** | Live in-room cast strictly equals the dedicated employees: CEO 1, R&D 2, Product 3, Marketing 1, Finance 1, Support 1; overview shows all 9 specialists with zero generic filler |
 | Unique identity per NPC | **PASS** | 9 staff; 9 unique names, 9 unique Rocketbox models, 9 unique voice profiles, each with own system prompt, personality, expertise, goals and relationships |
 | No existing ONE ROOM capability broken | **PASS** | All 34 original layouts (`startup` 11, `techlab` 7, `psychology` 5, `hq` 11) switched in the live page: NavMesh success, 0 runtime errors |
 | Private memory not confused between NPCs | **PASS** | Noor stored “name: Saman” + “likes compact dashboards”; Marketing lead had 0 facts and replied that it had not been told anything; Noor recalled both facts. A memory-question false-fact bug (`about me`) was found live and fixed, then re-verified |
@@ -109,7 +109,7 @@ Environment: FreeMilk iOS app (WKWebView), iPhone iOS 18.6, 393×852 @ DPR 2, 4 
 | Shared state + private memory persist after Refresh | **PASS** | Real page reload: tasks 7 completed / 0 open, workflow `WF-1 completed`, reports present, 7 conversations, 3 decisions, 5 documents, 1 knowledge item, Noor facts and Finance private fact persisted, Marketing facts empty, 0 errors |
 | HQ UI end to end (DOM) | **PASS** | Panel visible; 6 room chips; 4 tabs; 9 team cards; chat form sent a real message and displayed the reply; Work form assigned and executed a real task (`T-1 COMPLETED`, Omid Karimi); status pills computed `position: static` (no overlap with floating pill) |
 | Room switching via HQ chips | **PASS** | Clicking `R&D Lab` switched the physical layout; all six rooms reachable via the existing dept nav |
-| Performance on iPhone | **PASS (limited)** | Live startupworld overview, LOW profile, 11 characters, 14 interactions: 60 FPS idle snapshot; 38 FPS snapshot while the workflow run and HQ panel render were still settling; sustained multi-minute benchmark not repeated here |
+| Performance on iPhone | **PASS (limited)** | Live startupworld overview, LOW profile, 9–11 characters in the room, 14 interactions: 60 FPS idle snapshot; 38 FPS snapshot while the workflow run and HQ panel render were still settling; sustained multi-minute benchmark not repeated here |
 | Provider fallback / AI status reporting | **PASS** | Status shows local deterministic mode with NVIDIA key not configured; every generated artefact records `source: "local"` |
 | NVIDIA provider live path | **PASS (runtime-injected key)** | Real chat 4.0 s `source:nvidia`; full workflow 108 s, 15 LLM calls, 0 failures, report `source:nvidia`; CEO report 5.0 s `source:nvidia`. Persisting the key for reloads needs the user to enter it in the FreeMilk API key card / server env |
 | MetaHuman-style PBR cast in the main room | **PASS** | All NPCs and player now use 10 unique KTX2 PBR GLB avatars (81 bones, 175 morphs, 32 clips) with per-personality face rigs and behaviour profiles; see `docs/METAHUMAN_CAST.md` |
