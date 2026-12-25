@@ -42,11 +42,12 @@ export function evaluateSituation(role, input = {}) {
   const kind = input.kind || 'complete';
   const hasEvidence = input.evidence !== undefined ? !!input.evidence : /\b(file|event|version|csv|source|sample|شاهد|فایل|رویداد)\b/.test(text);
   const topic = spec.topics.find((t) => text.includes(t)) || null;
-  const wantsSpend = /\b(spend|pay|purchase|budget|cost|هزینه|خرید)\b/.test(text);
+  const wantsSpend = /\b(spend|pay|purchase|budget|هزینه|خرید)\b/.test(text);
   const wantsPublish = /\b(publish|release|launch|deploy|منتشر)\b/.test(text);
   const wantsDecision = /\b(decide|decision|approve|تصمیم|تایید)\b/.test(text);
-  const needsOwner = (wantsSpend || wantsPublish) && !spec.authority.includes('spend') && !spec.authority.includes('publish');
-  const outOfAuthority = kind === 'out_of_authority' || needsOwner || (wantsDecision && !spec.authority.includes('decision'));
+  const needsOwner = (wantsSpend && !spec.authority.includes('spend')) || (wantsPublish && !spec.authority.includes('publish'));
+  const fullAuthority = spec.authority.includes('spend') && spec.authority.includes('publish') && spec.authority.includes('decision');
+  const outOfAuthority = (kind === 'out_of_authority' && !fullAuthority) || needsOwner || (wantsDecision && !spec.authority.includes('decision'));
   if (outOfAuthority) {
     return {
       role, ok: true, kind: 'out_of_authority', action: 'refer', referTo: spec.owner,

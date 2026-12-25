@@ -1479,7 +1479,7 @@ export class CharacterRuntime {
       const action = ch.anim && ch.anim.current ? ch.anim.clip(ch.anim.current) : null;
       const brain = ch.brain;
       return {
-        id: ch.id, x: +ch.x.toFixed(3), z: +ch.z.toFixed(3), y: +body.y.toFixed(3), yaw: +ch.yaw.toFixed(3), wantYaw: ch.wantYaw,
+        id: ch.id, x: ch.x, z: ch.z, y: body.y, yaw: ch.yaw, wantYaw: ch.wantYaw,
         speed: ch.speed || 0, vx: ch.vx || 0, vz: ch.vz || 0,
         recovered: !!ch.recovered, recoverCount: ch.recoverCount || 0, stuckTime: ch.stuckTime || 0, warpStep: !!ch.warpStep,
         aiAccum: ch.aiAccum || 0, animationAccum: ch.animationAccum || 0, slowTime: ch.slowTime || 0,
@@ -1489,6 +1489,8 @@ export class CharacterRuntime {
         animTimeScale: action && action.getEffectiveTimeScale ? action.getEffectiveTimeScale() : 1,
         oneShotTime: ch.anim ? ch.anim.oneShotTime || 0 : 0, gait: ch.gait || null, gaitTarget: ch.gaitTarget || null,
         goal: ch.goal ? Object.assign({}, ch.goal) : null, held: !!ch.hold,
+        detour: ch.detour ? Object.assign({}, ch.detour, ch.detour.resume ? { resume: Object.assign({}, ch.detour.resume) } : {}) : null,
+        yieldInfo: ch.yieldInfo ? Object.assign({}, ch.yieldInfo) : null,
         seat: ch.seat ? ch.seat.id : null, responding: !!ch.responding, consultingWith: ch.consultingWith || null,
         dialogueActive: !!ch.dialogueActive, seatGlide: ch.seatGlide ? Object.assign({}, ch.seatGlide) : null,
         pendingIntent: ch.pendingIntent ? Object.assign({}, ch.pendingIntent) : null,
@@ -1729,6 +1731,11 @@ export class CharacterRuntime {
     for (const saved of initial) {
       const ch = this.byId.get(saved.id);
       ch.x = saved.x; ch.z = saved.z;
+      ch.previousPosition = { x: saved.x, z: saved.z };
+      ch.previousYaw = saved.yaw;
+      ch.renderX = saved.x; ch.renderZ = saved.z; ch.renderYaw = saved.yaw; ch.renderY = 0;
+      ch.pelvisOffset = { x: 0, y: 0, z: 0 };
+      ch.rootCorrection = null;
       if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
       ch.yaw = saved.yaw; ch.wantYaw = Number.isFinite(saved.wantYaw) ? saved.wantYaw : saved.yaw; ch.hold = saved.held;
       ch.vx = saved.vx || 0; ch.vz = saved.vz || 0; ch.speed = saved.speed || 0;
@@ -1739,6 +1746,9 @@ export class CharacterRuntime {
       ch.lastX = saved.x; ch.lastZ = saved.z;
       if (ch.group) ch.group.rotation.y = ch.yaw;
       ch.goal = saved.goal ? Object.assign({}, saved.goal) : null;
+      ch.detour = saved.detour ? Object.assign({}, saved.detour, saved.detour.resume ? { resume: Object.assign({}, saved.detour.resume) } : {}) : null;
+      ch.yieldInfo = saved.yieldInfo ? Object.assign({}, saved.yieldInfo) : null;
+      ch.navReenter = null;
       ch.intent = saved.intent ? Object.assign({}, saved.intent) : null;
       ch.pendingIntent = saved.pendingIntent ? Object.assign({}, saved.pendingIntent) : null;
       ch.workAnim = saved.workAnim; ch.workLabel = saved.workLabel;
@@ -1754,7 +1764,6 @@ export class CharacterRuntime {
       ch.gazeEye = { yaw: 0, pitch: 0 }; ch.gazeHead = { yaw: 0, pitch: 0 }; ch.gazeShoulder = 0;
       ch.attention = { targetKey: null, kind: 'idle', lastSeen: -1, confidence: 0 };
       ch.footContacts = { L: null, R: null };
-      ch.detour = null;
       ch.rootCorrection = null;
       ch.interaction = saved.interaction ? Object.assign({}, saved.interaction) : null;
       ch.place = saved.place ? Object.assign({}, saved.place, {
@@ -1842,6 +1851,9 @@ export class CharacterRuntime {
       return { ok: true, frames: source.frames.length, snapshot: this.snapshot() };
     }
     if (!Array.isArray(source.commands) || !source.commands.length) return { ok: false, reason: 'capture-has-no-replay-commands' };
+    if (!this._restoreMotionInitial(source.initial, source.simulationTime, source.seats, source.interactions, source)) {
+      return { ok: false, reason: 'capture-layout-mismatch' };
+    }
     const liveInput = Object.assign({}, this.input);
     this.input = Object.assign({}, source.initialInput || { f: 0, s: 0, sprint: false, canMove: false, yaw: 0 });
     this.motionCaptureReplay = true;

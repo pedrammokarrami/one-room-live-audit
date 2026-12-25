@@ -109,7 +109,7 @@ export class LocomotionController {
     const act = this.current ? this.clip(this.current) : null;
     if (!act) return;
     if (this.current === 'Walk') {
-      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.walkClipSpeed || WALK_CLIP_SPEED), 0.35, 1.6));
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.walkClipSpeed || WALK_CLIP_SPEED), 0.5, 1.6));
     } else if (this.current === 'Run') {
       act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.runClipSpeed || RUN_CLIP_SPEED), 0.4, 1.45));
     }

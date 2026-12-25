@@ -35,7 +35,7 @@ test('MetaHuman PBR cast: ten unique GLB models with full skeletons and face ble
   expect(r.cast.chars).toBe(10);
   expect(r.cast.bones).toBe(81);
   expect(r.cast.morphTargets).toBe(175);
-  expect(r.clips).toBe(32);
+  expect(r.clips).toBe(34); // 17 logical clip rows x 2 genders, both 90-degree turn directions included
   expect(r.protos.length).toBe(10);
   expect(new Set(r.protos.map(p => p.name)).size).toBe(10);
   expect(new Set(r.protos.map(p => p.file)).size).toBe(10);
