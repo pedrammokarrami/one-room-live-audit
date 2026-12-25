@@ -237,9 +237,15 @@ test('06 seat geometry and reserve/occupied separation are exposed', async ({ pa
       const rel = (s.approach.x - s.x) * fx + (s.approach.z - s.z) * fz;
       return rel < -0.1;
     }).length;
-    R.simulate(8);
-    const phases = [...new Set(R.snapshot.seats.map(s => s.phase))];
-    return { seats: s0.seats.length, missingGeometry, backApproach, phases, errors: R.errors };
+    // Sample across the walk-in window instead of only at its end: every seat
+    // must pass through reserved before it settles into seated.
+    const phases = new Set();
+    for (const s of s0.seats) phases.add(s.phase);
+    for (let i = 0; i < 16; i++) {
+      const out = R.simulate(0.5);
+      for (const s of out.seats) phases.add(s.phase);
+    }
+    return { seats: s0.seats.length, missingGeometry, backApproach, phases: [...phases], errors: R.errors };
   });
   expect(r.errors).toEqual([]);
   expect(r.seats).toBeGreaterThan(0);

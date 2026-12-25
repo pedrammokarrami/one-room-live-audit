@@ -2701,10 +2701,12 @@ export class CharacterRuntime {
     if (Math.abs(p.vz) < 0.01) p.vz = 0;
     const prevX = p.x, prevZ = p.z;
     const res = this.physics.moveCharacter(p.actor, p.vx * h, -0.06, p.vz * h);
-    const idle = !inp.canMove && p.vx === 0 && p.vz === 0;
+    // A standing player stays planted: no movement input (even when controls are
+    // enabled, e.g. turning in place) must not let a passing NPC's capsule drag
+    // the idle body across the floor.
+    const noMove = !inp.canMove || (Math.abs(inp.f || 0) < 1e-4 && Math.abs(inp.s || 0) < 1e-4);
+    const idle = noMove && p.vx === 0 && p.vz === 0;
     if (idle) {
-      // A standing player stays planted: the character controller must not let
-      // a passing NPC's capsule drag the idle body across the floor.
       p.x = prevX; p.z = prevZ; p.grounded = res.grounded; p.collisions = res.collisions;
       if (p.actor) this.physics.teleportCharacter(p.actor, prevX, res.y, prevZ);
       p.speed = 0; p.pvx = 0; p.pvz = 0;

@@ -183,7 +183,9 @@ test('Game dialogue: tapping an NPC moves the camera in front, turns the NPC to 
   // End conversation: camera returns to orbit, HUD returns, behaviour resumes.
   await page.locator('#dlgClose').click();
   await expect(page.locator('#npcDialogue')).toBeHidden();
-  await page.waitForTimeout(700);
+  // The HUD fades back over a 1 s transition; on a software-rendered CI frame
+  // that transition can still be at its first sample when the click resolves.
+  await expect.poll(async () => Number(await page.evaluate(() => getComputedStyle(document.querySelector('.hud')).opacity)), { timeout: 15000 }).toBeGreaterThan(0.5);
   const closed = await page.evaluate(() => {
     const R = window.ONE_ROOM;
     return {
