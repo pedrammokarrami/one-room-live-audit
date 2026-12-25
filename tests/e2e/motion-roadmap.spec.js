@@ -464,8 +464,11 @@ test('09/10 dialogue restores interrupted walking/seated state and face/gaze sta
     if (!worker) return { missing: true };
     const before = { state: worker.sm.currentName, time: worker.sm.time, intent: worker.intent && worker.intent.serial, goal: worker.goal && [worker.goal.x, worker.goal.z], hold: worker.hold };
     rt.beginDialogue(worker, worker.x + 0.9, worker.z + 0.9);
+    const dialogueSeated = !!worker.dialogueSeated;
+    const yaw0 = +worker.yaw.toFixed(4);
     rt.updateDialogue(worker, worker.x + 0.9, worker.z + 0.9);
     rt.updateDialogue(worker, worker.x + 0.9, worker.z + 0.9);
+    const mid = { yaw: +worker.yaw.toFixed(4), x: +worker.x.toFixed(3), z: +worker.z.toFixed(3) };
     rt.endDialogue(worker);
     const after = { state: worker.sm.currentName, time: worker.sm.time, intent: worker.intent && worker.intent.serial, goal: worker.goal && [worker.goal.x, worker.goal.z], hold: worker.hold };
     // Gaze selection and silence: lips only move on an explicit speech turn.
@@ -478,11 +481,14 @@ test('09/10 dialogue restores interrupted walking/seated state and face/gaze sta
       rt._updateCharacterPresentation(c, 0.1);
       return c.idlePosture ? c.idlePosture.weight : 0;
     });
-    return { missing: false, before, after, mouth, gaze, idle, errors: R.errors };
+    return { missing: false, before, after, dialogueSeated, yaw0, mid, mouth, gaze, idle, errors: R.errors };
   });
   expect(r.errors).toEqual([]);
   if (r.missing) return;
   expect(r.after).toEqual(r.before);
+  if (r.dialogueSeated) {
+    expect(r.mid.yaw, 'a seated pelvis must not turn on the cushion during dialogue').toBe(r.yaw0);
+  }
   expect(r.mouth).toEqual([]);
   if (r.gaze) {
     expect(Math.abs(r.gaze.headYaw)).toBeLessThanOrEqual(0.721);

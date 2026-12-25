@@ -1104,7 +1104,12 @@ export class CharacterRuntime {
     ch.dialogueActive = true; ch.dialogueTalking = false; ch.talking = false;
     ch.dialogueLook = { x: faceX, z: faceZ };
     this.hold(ch);
-    this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, true);
+    // A seated person keeps the pelvis locked to the chair: the dialogue camera
+    // frames them from the front of the chair and the head/eyes follow the
+    // visitor, instead of swivelling the body and feet on the cushion.
+    const seated = !!(ch.seat && ch.anim && /^Sit/.test(ch.anim.current));
+    ch.dialogueSeated = seated;
+    if (!seated) this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, true);
     // Keep the seated clip the person was already in: SitType and SitIdle have
     // different authored root orientations on the GLB rig, so switching a desk
     // worker to SitIdle would turn them ~90° away from the visitor.
@@ -1121,7 +1126,7 @@ export class CharacterRuntime {
   updateDialogue(ch, faceX, faceZ) {
     if (!ch || !ch.dialogueActive) return;
     ch.dialogueLook = { x: faceX, z: faceZ };
-    this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, false);
+    if (!ch.dialogueSeated) this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, false);
     const talking = !!ch.talking;
     if (talking !== !!ch.dialogueTalking) {
       ch.dialogueTalking = talking;
@@ -1135,6 +1140,7 @@ export class CharacterRuntime {
     if (ch.pendingDialogue && !ch.dialogueActive) { ch.pendingDialogue = null; return; }
     ch.dialogueActive = false; ch.dialogueTalking = false; ch.talking = false;
     ch.dialogueLook = null;
+    ch.dialogueSeated = false;
     const resume = ch.dialogueResume || {};
     ch.interaction = resume.interaction || null;
     if (resume.desiredYaw !== undefined) this.faceYaw(ch, resume.desiredYaw, false);

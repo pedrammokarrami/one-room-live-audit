@@ -1913,6 +1913,12 @@ function openNpcDialogue(ch) {
   const dir = _dlgPerp.set(camera.position.x - ch.x, 0, camera.position.z - ch.z);
   if (dir.lengthSq() < 0.001) dir.set(player.x - ch.x, 0, player.z - ch.z);
   if (dir.lengthSq() < 0.001) dir.set(0, 0, 1);
+  // Seated: frame the conversation from the front of the chair so the pelvis
+  // and feet stay planted on the seat while the head/eyes follow the visitor.
+  if (ch.seat && ch.anim && /^Sit/.test(ch.anim.current)) {
+    const faceYaw = ch.seat && Number.isFinite(ch.seat.ry) ? ch.seat.ry : ch.yaw;
+    dir.set(Math.sin(faceYaw), 0, Math.cos(faceYaw));
+  }
   dir.normalize();
   dialogue.active = true; dialogue.ch = ch; dialogue.profile = profile; dialogue.role = role;
   dialogue.name = name; dialogue.title = title; dialogue.room = room;
