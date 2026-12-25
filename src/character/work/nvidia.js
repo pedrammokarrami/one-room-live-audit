@@ -16,12 +16,12 @@
    message never contains a credential.
    ========================================================= */
 
-const KEY_PATTERN = /nvapi-[A-Za-z0-9_\-]+/g;
+const KEY_PATTERN = /(?:nvapi-|pk_(?:live|test)_|sk-)[A-Za-z0-9_\-]+/g;
 
 export function sanitizeAiError(message, key = '') {
   let s = String(message === undefined || message === null ? '' : message);
   if (key) s = s.split(String(key)).join('[redacted]');
-  s = s.replace(KEY_PATTERN, 'nvapi-[redacted]');
+  s = s.replace(KEY_PATTERN, '[redacted]');
   return s.replace(/Bearer\s+[A-Za-z0-9._\-]{12,}/g, 'Bearer [redacted]');
 }
 
@@ -71,7 +71,7 @@ export class NvidiaClient {
     this.fetchImpl = opts.fetch || ((...args) => fetch(...args));
     this.onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
     this.info = {
-      provider: 'nvidia',
+      provider: 'aigameria',
       configured: false,
       keySource: 'none',
       available: false,
@@ -94,7 +94,7 @@ export class NvidiaClient {
 
   _headers(extra = {}) {
     const h = Object.assign({ accept: 'application/json' }, extra);
-    if (this.apiKey) h['x-nvidia-key'] = this.apiKey;
+    if (this.apiKey) { h['x-aigameria-key'] = this.apiKey; h['x-nvidia-key'] = this.apiKey; }
     return h;
   }
 
@@ -155,6 +155,7 @@ export class NvidiaClient {
     try {
       const r = await this._request('/api/ai/health', { timeoutMs: Math.min(this.timeoutMs, 8000) });
       const h = r.json;
+      this.info.provider = h.provider || this.info.provider || 'aigameria';
       this.info.configured = !!h.configured;
       this.info.keySource = h.keySource || 'none';
       this.info.model = h.model || null;
@@ -201,6 +202,7 @@ export class NvidiaClient {
       try {
         const r = await this._request('/api/ai/models');
         const b = r.json;
+        if (b.provider) this.info.provider = b.provider;
         this.info.configured = true;
         this.info.available = true;
         this.info.keySource = b.keySource || (this.apiKey ? 'request' : 'env');
@@ -234,13 +236,14 @@ export class NvidiaClient {
       try {
         const r = await this._request('/api/ai/chat', { method: 'POST', body, signal: opts.signal || null, timeoutMs: opts.timeoutMs || this.timeoutMs });
         const b = r.json;
+        if (b.provider) this.info.provider = b.provider;
         this.info.configured = true;
         this.info.available = true;
         this.info.usedModel = b.model || null;
         this.info.model = b.model || this.info.model;
         this.info.lastLatencyMs = b.latencyMs ?? null;
         this.info.lastAttempts = b.attempts ?? null;
-        this.info.lastError = b.discoveryError ? sanitizeAiError(b.discoveryError, this.apiKey) : null;
+        this.info.lastError = null;
         if (b.usage && Number.isFinite(Number(b.usage.total_tokens))) this.info.tokens += Number(b.usage.total_tokens);
         if (Array.isArray(b.degraded) && b.degraded.length) this.info.degradedCalls++;
         this._emit();

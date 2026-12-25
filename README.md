@@ -1,6 +1,6 @@
 # ONE ROOM — Infinite Business Worlds
 
-A photorealistic, interactive 3D workspace that lives in **one persistent architectural room** and transforms into four enterprises and ten startup departments — without ever swapping scenes.
+A photorealistic, interactive 3D workspace that lives in **one persistent architectural room** and transforms into five identities — four enterprises with their departments and the unified **Startup World** of six rooms, one shared company brain and nine specialists — without ever swapping scenes.
 
 Built with **HTML5, CSS3, vanilla JavaScript and Three.js r164** (ES modules via import map). No build step, no bundler, no server required: open `index.html` from any static host.
 
@@ -97,6 +97,14 @@ docs/STARTUP_WORLD.md  Mission 07: unified Startup World — six rooms, nine spe
 docs/METAHUMAN_CAST.md MetaHuman-style PBR GLB cast for the main room, per-person face/behaviour, NVIDIA key mode
 docs/LIVE_SCENARIO.md  Live PetCare Hub website scenario: idea intake → 11 live stages → CEO launch decision
 docs/NPC_DIALOGUE.md   Dedicated section NPC cast + in-room click/tap game dialogue with camera close-up
+docs/QA_REPORT_36_TASKS.md  Petros free-plan 36-task QA report (honest PASS / PARTIAL / BLOCKED per task)
+docs/ASSET_MANIFEST.md Licence manifest and verified Poly Haven metadata (source of truth: src/qa/asset-manifest.js)
+src/pbr.js             Poly Haven CC0 PBR loader from the official files API, with procedural fallback
+src/audio.js           Procedural WebAudio room tone, event sounds, dialogue duck, persisted mute/volume
+src/sync.js            Local-first sync client (offline queue, conflict surfacing) for /api/sync/*
+tools/sync-service.mjs Optional authorized server sync endpoints (stable Node host; SYNC_TOKEN/SYNC_STORE_PATH)
+tools/blender/         Blender conversion and indirect-bake scripts (run outside the agent environment)
+petcare.html/.js/.css  Isolated interactive PetCare Hub prototype (sample data, no payment/external send)
 src/startup/           Mission 07 StartupOrg (data, roster, rooms, scenarios, org, ui) — shared company brain + HQ overlay
 dialogue.css           Game-style in-room NPC dialogue overlay styles
 startup.css           Startup World HQ overlay styles
@@ -196,3 +204,13 @@ verified in the FreeMilk in-app browser on an iPhone (WebKit):
 - **Remaining limits (non-blocking):** no dedicated typing clip exists in Rocketbox (a seated-at-table idle is used), the seated clips recline the torso ~18° as authored, the cast's textures are recoloured rather than imported, the ten-stage evidence is the CI videos plus the live probes rather than one dedicated recording, and the branch has since gained two workforce commits from another chat (`838b731`, `5c3800f`) outside this pass.
 
 Known deliberate limits (see `docs/REALISM.md` §9): no ray-traced GI or screen-space reflections, no KTX2 compression, refraction only on HIGH for vitrines, the Rocketbox cast has no typing or finger animation (seated workers use a seated-at-table idle; the ~18° authored recline is kept), the cast's textures are recoloured, and the room's textures are procedural rather than scanned. This is Unreal Engine 5-*inspired* architectural rendering, not engine parity.
+
+**Pass 4 — Petros free-plan QA (36 tasks)** — details and honest statuses are in [docs/QA_REPORT_36_TASKS.md](docs/QA_REPORT_36_TASKS.md):
+
+- Added a licence manifest + validator for every shipped asset (`src/qa/asset-manifest.js`, `tools/check-assets.mjs`); Poly Haven CC0 PBR sets (herringbone parquet 3.4 m, walnut veneer 1.0 m, concrete 2.0 m) load at runtime from the official files API and leave the procedural materials in place on failure (`src/pbr.js`).
+- Render passes are now counted across the whole frame (`renderPasses` / `passNames` in `ONE_ROOM.performance`), room probes can be captured from real space (`captureRoomProbe`), day/night is an independent control (`ONE_ROOM.setTimeOfDay`), and a benchmark recorder is exposed (`ONE_ROOM.qa.startBenchmark`).
+- Startup World room selection is camera-only (`ONE_ROOM.focusStartupRoom`) preserving the same object set; the continuous building table is validated in `src/startup/building.js`; room screens and the HQ panel bind to one output table with the «هنوز ثبت نشده» placeholder and role-scoped access (`src/startup/outputs.js`).
+- Each of the nine specialists has the table's signature prop/gesture; seated typing is a real additive hand layer rather than the breathing clip; speech visemes follow a timed timeline and clear on stop/cancel (`face-rig.js`).
+- One role registry keeps the ten Mission 06 workers and admits the three Startup World leads; backups are versioned with pre-migration/pre-import copies and a privacy audit; versioned deliverables block completion on missing file, content tamper or self-approval; consultation events are once-only with receipts; a PetCare prototype (`petcare.html`) runs search → slot → confirm → duplicate prevention → cancel with sample data and no payment.
+- Audio is procedural WebAudio (no bundled recordings); UI keeps browser zoom, 44 px controls and a matte panel fallback; dialogue framing avoids obstacles, honours reduced motion and restores the previous view.
+- **Honest gaps:** Blender scripts are authored but not executed; Playwright and real-device benchmarks require a shell/device; licensed recorded ambience is not bundled (recorded-sound item BLOCKED); independent reviewers and the owner signature are pending. No Git commit/push or public deploy was made for this pass.

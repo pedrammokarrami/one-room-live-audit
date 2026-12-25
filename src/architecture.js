@@ -328,11 +328,16 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
   entryFill.position.set(0, 4.2, 6.5); scene.add(entryFill);
 
   // Indirect bounce: warm light coming back off the floor into the ceiling.
+  // These face straight up so they light the ceiling and upper walls without
+  // burning a hard white hotspot into the floor 0.5 m below the light source.
   const bounce = [];
   const bouncePos = [[-6.5, 0.5, 0.4], [6.5, 0.5, 0.4]];
   bouncePos.forEach(([x, y, z]) => {
-    const pl = new THREE.PointLight(0xffd9b0, 18, 15, 2);
-    pl.position.set(x, y, z); scene.add(pl); bounce.push(pl);
+    const pl = new THREE.SpotLight(0xffd9b0, 18, 15, 1.15, 0.9, 2);
+    pl.position.set(x, y, z);
+    pl.target.position.set(x, 6.4, z);
+    pl.castShadow = false;
+    scene.add(pl); scene.add(pl.target); bounce.push(pl);
   });
 
   /* Profile-driven light budget. Nothing is decided per frame. */
@@ -402,13 +407,15 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
   const sky = new THREE.Mesh(new THREE.SphereGeometry(320, 48, 24), skyMat);
   sky.frustumCulled = false; sky.renderOrder = -100; scene.add(sky);
 
-  // Distant city skyline outside the glass
+  // Distant city skyline outside the glass — simplified to matte graphic
+  // silhouettes so the cluttered window-grid texture never competes with the
+  // editorial palette.
   const cityGroup = new THREE.Group(); cityGroup.name = 'CitySkyline'; scene.add(cityGroup);
-  const cityTextures = [T.cityWindowTexture(301, 'warm'), T.cityWindowTexture(307, 'cool'), T.cityWindowTexture(311, 'warm'), T.cityWindowTexture(317, 'cool')];
-  const cityMats = cityTextures.map((tex, i) => new THREE.MeshStandardMaterial({
-    map: tex.map, emissiveMap: tex.emissive, emissive: 0xffe0b8, emissiveIntensity: 1.0,
-    color: i % 2 ? 0x9fb3c8 : 0xbfb7ae, roughness: 0.34, metalness: 0.62, envMapIntensity: 0.65
-  }));
+  const cityTextures = [];
+  const cityMats = [new THREE.MeshStandardMaterial({
+    color: 0x8e8a84, emissive: 0xe8d2b8, emissiveIntensity: 0.12,
+    roughness: 0.95, metalness: 0.02, envMapIntensity: 0.15
+  })];
   const cityDefs = [
     [-30, -44, 15, 14, 54], [-10, -57, 12, 12, 35], [11, -59, 12, 13, 32], [30, -47, 17, 15, 66], [-52, -52, 18, 16, 62],
     [54, -58, 19, 16, 76], [-43, -84, 20, 18, 82], [-7, -92, 16, 15, 70], [40, -94, 22, 18, 90], [78, -76, 20, 17, 68],
@@ -419,20 +426,12 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
   const cityGeo = new THREE.BoxGeometry(1, 1, 1);
   cityDefs.forEach(([x, z, w, d, h], i) => {
     if (Math.abs(x) < 16 && z > -24) return;
-    const m = new THREE.Mesh(cityGeo, cityMats[i % cityMats.length]);
+    const m = new THREE.Mesh(cityGeo, cityMats[0]);
     m.scale.set(w, h, d); m.position.set(x, -30 + h / 2, z);
     m.rotation.y = (i % 4 === 0) ? 0.12 : 0; m.castShadow = false; m.receiveShadow = false;
     cityGroup.add(m);
-    if (i % 3 === 0) {
-      const crown = new THREE.Mesh(cityGeo, mats.graphite);
-      crown.scale.set(w * 0.55, 3.5, d * 0.55); crown.position.set(x, -30 + h + 1.75, z); cityGroup.add(crown);
-      const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.3, 8 + (i % 4) * 3, 6), mats.steel);
-      spire.position.set(x, -30 + h + 4 + (4 + (i % 4) * 1.5), z); cityGroup.add(spire);
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff5f4a, toneMapped: false }));
-      beacon.position.set(x, -30 + h + 8.5 + (4 + (i % 4) * 1.5), z); cityGroup.add(beacon);
-    }
   });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ color: 0x1a2029, roughness: 0.92, metalness: 0.0 }));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ color: 0x4c4a48, roughness: 0.98, metalness: 0.0 }));
   ground.rotation.x = -Math.PI / 2; ground.position.y = -30.2; cityGroup.add(ground);
 
   // thin exterior visibility rail (glass balustrade line)
@@ -446,12 +445,12 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
   const shaftTex = makeShaftTexture();
   const shaftMats = [];
   const beamSpecs = [
-    [[-9.5, 5.1, -8.6], [-12.2, 0.2, -1.0], 2.6, 0.085],
-    [[-3.4, 5.2, -8.6], [-6.1, 0.2, -1.2], 3.2, 0.10],
-    [[2.6, 5.2, -8.6], [-0.2, 0.2, -1.2], 3.2, 0.085],
-    [[8.8, 5.0, -8.6], [5.9, 0.2, -1.3], 2.8, 0.08],
-    [[13.3, 4.9, -4.6], [5.8, 0.2, -5.3], 2.6, 0.065],
-    [[13.3, 4.9, 1.8], [6.0, 0.2, 0.8], 2.4, 0.055]
+    [[-9.5, 5.1, -8.6], [-12.2, 0.85, -1.0], 2.6, 0.085],
+    [[-3.4, 5.2, -8.6], [-6.1, 0.85, -1.2], 3.2, 0.10],
+    [[2.6, 5.2, -8.6], [-0.2, 0.85, -1.2], 3.2, 0.085],
+    [[8.8, 5.0, -8.6], [5.9, 0.85, -1.3], 2.8, 0.08],
+    [[13.3, 4.9, -4.6], [5.8, 0.85, -5.3], 2.6, 0.065],
+    [[13.3, 4.9, 1.8], [6.0, 0.85, 0.8], 2.4, 0.055]
   ];
   beamSpecs.forEach(([start, end, width, segs]) => {
     const s = new THREE.Vector3(...start), e = new THREE.Vector3(...end);
@@ -467,7 +466,9 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
     geo.setAttribute('position', new THREE.BufferAttribute(p, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 1, 1, 1, 0, 0, 1, 0]), 2));
     geo.setIndex([0, 1, 2, 2, 1, 3]);
-    const mat = new THREE.MeshBasicMaterial({ map: shaftTex, color: 0xffd4a4, transparent: true, opacity: 0.11, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, fog: false });
+    // Normal blending instead of additive: the shafts wash the room in warm
+    // light without ever pushing an already bright floor past white.
+    const mat = new THREE.MeshBasicMaterial({ map: shaftTex, color: 0xffd4a4, transparent: true, opacity: 0.075, blending: THREE.NormalBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: true, fog: false });
     shaftMats.push(mat);
     const mesh = new THREE.Mesh(geo, mat); mesh.renderOrder = 20; overlayScene.add(mesh);
   });
@@ -496,8 +497,112 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
     }
   }
 
+  /* 06C / roadmap: continuous time of day. applyTimeOfDay accepts an hour
+     (0..24) or the legacy 'day' / 'night' strings. At hour 12 every term is
+     exactly the authored daylight configuration; morning, golden hour and
+     night interpolate sun elevation/colour, sky, fog, city lights, interior
+     fill, shafts, dust and exposure without touching layout or characters. */
+  let lastLightingCfg = null;
+  let timeOfDay = 'day';
+  let timeHour = 12;
+  const _cA = new THREE.Color(), _cB = new THREE.Color();
+  const smooth01 = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  function timeProfile(hour) {
+    const h = ((Number(hour) % 24) + 24) % 24;
+    const day = smooth01(5.2, 7.1, h) * (1 - smooth01(17.0, 19.2, h));
+    const night = 1 - day;
+    const golden = Math.min(1,
+      Math.max(0, 1 - Math.abs(h - 7.2) / 2.2) +
+      Math.max(0, 1 - Math.abs(h - 17.2) / 2.4));
+    const sunH = Math.max(0, Math.sin(Math.max(0, Math.min(1, (h - 6) / 12)) * Math.PI));
+    return { h, day, night, golden, sunH };
+  }
+  function applyTimeOfDay(mode = 12) {
+    const cfg = lastLightingCfg;
+    if (typeof mode === 'string') {
+      const m = mode.toLowerCase();
+      timeHour = m === 'night' ? 0 : m === 'golden' ? 17.3 : m === 'morning' ? 8 : 12;
+    } else {
+      timeHour = ((Number(mode) % 24) + 24) % 24;
+      if (!Number.isFinite(timeHour)) timeHour = 12;
+    }
+    const tp = timeProfile(timeHour);
+    timeOfDay = tp.day >= 0.5 ? 'day' : 'night';
+    if (!cfg) return timeOfDay;
+    const fill = profile && profile.lights.interiorFill ? profile.lights.interiorFill : 1;
+    const areaScale = profile ? profile.lights.areaIntensity : 1;
+    const shaftScale = profile ? profile.shafts.opacityScale : 1;
+
+    // Sun: elevation follows the day arc, intensity dies at night, colour warms at golden hour.
+    const sunI = cfg.sunIntensity * (0.07 + 0.93 * tp.day) * (0.82 + 0.18 * tp.sunH);
+    sun.intensity = sunI;
+    _cA.set(cfg.sunColor);
+    if (tp.golden > 0) _cA.lerp(_cB.set('#ffc58c'), tp.golden * 0.55);
+    _cA.lerp(_cB.set('#9fb4d8'), tp.night * 0.85);
+    sun.color.copy(_cA);
+    if (cfg.sunPos) {
+      const base = new THREE.Vector3(cfg.sunPos[0], cfg.sunPos[1], cfg.sunPos[2]).normalize();
+      base.y = Math.max(0.12, base.y * (0.35 + 0.65 * tp.sunH));
+      base.normalize().multiplyScalar(58);
+      sun.position.set(base.x, base.y, base.z);
+      skyUniforms.uSunDir.value.copy(base).normalize();
+    }
+    sun.target.position.set(0, 0.8, 2); sun.target.updateMatrixWorld();
+    sun.shadow.needsUpdate = true;
+
+    hemi.intensity = cfg.hemiIntensity * fill * (tp.day + tp.night * 0.38);
+    hemi.color.set(cfg.hemiSky).lerp(_cB.set('#26344c'), tp.night * 0.75);
+    hemi.groundColor.set(cfg.hemiGround).lerp(_cB.set('#15161a'), tp.night * 0.6);
+    ambient.intensity = (cfg.ambient ?? 0.03) * fill * (1 + tp.night * 1.3);
+
+    rectN.intensity = (cfg.rectN ?? 11) * areaScale * (0.12 + 0.88 * tp.day);
+    rectE.intensity = (cfg.rectE ?? 7.5) * areaScale * (0.12 + 0.88 * tp.day);
+    const practical = 1 + tp.night * 0.42;
+    cove.forEach(l => { l.color.set(cfg.coveColor); l.intensity = cfg.coveIntensity * practical; });
+    entryFill.color.set(cfg.coveColor); entryFill.intensity = (cfg.coveIntensity || 55) * 0.5 * practical;
+    bounce.forEach(l => { l.color.set(cfg.bounceColor || cfg.coveColor || '#ffd9b0'); l.intensity = (cfg.bounceIntensity ?? 18) * practical; });
+
+    if (cfg.skyTop) {
+      skyUniforms.uTop.value.set(cfg.skyTop).lerp(_cB.set('#081426'), tp.night * 0.92);
+      skyUniforms.uHorizon.value.set(cfg.skyHorizon).lerp(_cB.set('#22344e'), tp.night * 0.92)
+        .lerp(_cB.set('#ffb07a'), tp.golden * 0.4 * (1 - tp.night));
+      skyUniforms.uBottom.value.set(cfg.skyBottom).lerp(_cB.set('#0a0f16'), tp.night * 0.92);
+      skyUniforms.uSunColor.value.set(cfg.skySun || cfg.sunColor)
+        .lerp(_cB.set('#ffcf9e'), tp.golden * 0.5)
+        .lerp(_cB.set('#9fb4d8'), tp.night * 0.85);
+    }
+    skyUniforms.uCloud.value.set(cfg.skyCloud || '#f4d3bd').lerp(_cB.set('#243348'), tp.night * 0.85);
+    skyUniforms.uCloudAmt.value = (cfg.cloudAmt ?? 0.5) * (1 - tp.night * 0.45);
+
+    cityMats.forEach((m) => {
+      m.emissiveIntensity = (cfg.cityLight ?? 1.0) * (1 + tp.night * 1.6 + tp.golden * 0.25);
+      m.color.set(cfg.cityTint || 0xbfb7ae).lerp(_cB.set('#1f2630'), tp.night * 0.8);
+      m.emissive.set(cfg.cityGlow || 0xffe0b8);
+    });
+    if (scene.fog) {
+      scene.fog.color.set(cfg.fogColor).lerp(_cB.set('#101923'), tp.night * 0.88);
+      scene.fog.density = cfg.fogDensity;
+    }
+    shaftMats.forEach(m => {
+      const base = (cfg.shaftOpacity ?? 0.11) * shaftScale * (0.06 + 0.94 * tp.day);
+      m.color.set(cfg.shaftColor || '#ffd4a4').lerp(_cB.set('#ffc58c'), tp.golden * 0.5);
+      m.opacity = base; m.userData.baseOpacity = base;
+    });
+    dustMat.color.set(cfg.dustColor || '#ffe1bd').lerp(_cB.set('#9fb0cc'), tp.night * 0.7);
+    dustMat.opacity = (cfg.dustOpacity ?? 0.46) * (0.4 + 0.6 * tp.day);
+    dust.visible = !profile || profile.shafts.dust;
+
+    scene.environmentIntensity = (cfg.envIntensity ?? 1.0) * (profile ? profile.environment.intensity : 1) * (0.55 + 0.45 * tp.day);
+    const exp = (cfg.exposure ?? 1.0) * (0.88 + 0.12 * tp.day);
+    if (realism) realism.setExposure(exp);
+    else renderer.toneMappingExposure = exp;
+    return timeOfDay;
+  }
+
   function applyLighting(cfg) {
     if (!cfg) return;
+    lastLightingCfg = cfg;
+    timeOfDay = 'day';
     const areaScale = profile ? profile.lights.areaIntensity : 1;
     // LOW runs no area lights, so the cheap hemisphere/ambient terms carry the
     // interior. That lift is a published part of the profile, not a hidden hack.
@@ -531,6 +636,9 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
     scene.environmentIntensity = (cfg.envIntensity ?? 1.0) * (profile ? profile.environment.intensity : 1);
     if (realism) realism.setExposure(cfg.exposure ?? 1.0);
     else renderer.toneMappingExposure = cfg.exposure ?? 1.0;
+    // Re-apply the current time so an identity/profile change keeps the slider
+    // setting instead of snapping back to noon.
+    if (timeHour !== 12) applyTimeOfDay(timeHour);
   }
 
   function update(time, dt) {
@@ -552,6 +660,8 @@ export function buildArchitecture(scene, mats, renderer, opts = {}) {
   return {
     group, roles, overlayScene, cityGroup, sky, cityMats, cityTextures, shaftMats, dust, dustMat,
     lights: { sun, hemi, ambient, rectN, rectE, cove, entryFill, bounce },
-    skyUniforms, skyMat, applyArchPreset, applyLighting, applyLightBudget, update, renderOverlay
+    skyUniforms, skyMat, applyArchPreset, applyLighting, applyLightBudget, applyTimeOfDay,
+    get timeOfDay() { return timeOfDay; }, get timeHour() { return timeHour; }, timeProfile,
+    update, renderOverlay
   };
 }

@@ -23,29 +23,54 @@ import { getProfile, PROFILE_IDS, applyPixelRatioBudget } from './quality.js';
    Everything here is profile driven; see src/quality.js.
    ========================================================= */
 
+/* Display-referred editorial grade. Runs AFTER OutputPass, so it receives the
+   tone-mapped sRGB frame instead of raw HDR: no clamp before ACES, no crushed
+   highlights. Shadows are cooled and highlights warmed slightly (split toning),
+   contrast/saturation/vignette/grain are driven by the quality profile. */
 const GradeShader = {
   uniforms: {
     tDiffuse: { value: null },
+    time: { value: 0 },
     contrast: { value: 1.04 },
     saturation: { value: 1.03 },
-    lift: { value: 0.004 }
+    lift: { value: 0.004 },
+    gamma: { value: 1.0 },
+    vignette: { value: 0.0 },
+    grain: { value: 0.0 },
+    shadowTint: { value: new THREE.Vector3(1, 1, 1) },
+    highlightTint: { value: new THREE.Vector3(1, 1, 1) }
   },
   vertexShader: /* glsl */`
     varying vec2 vUv;
     void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */`
     uniform sampler2D tDiffuse;
+    uniform float time;
     uniform float contrast;
     uniform float saturation;
     uniform float lift;
+    uniform float gamma;
+    uniform float vignette;
+    uniform float grain;
+    uniform vec3 shadowTint;
+    uniform vec3 highlightTint;
     varying vec2 vUv;
     void main() {
       vec4 src = texture2D(tDiffuse, vUv);
       vec3 c = src.rgb;
+      float l0 = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      // Split tone: cool shade, warm light, a deliberate diorama palette.
+      c *= mix(shadowTint, highlightTint, smoothstep(0.12, 0.82, l0));
       c = (c - 0.5) * contrast + 0.5;
+      c += lift * (1.0 - clamp(l0, 0.0, 1.0));
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       c = mix(vec3(l), c, saturation);
-      c += lift * (1.0 - clamp(l, 0.0, 1.0));
+      c = pow(max(c, 0.0), vec3(gamma));
+      vec2 q = (vUv - 0.5) * vec2(1.0, 1.15);
+      float r = length(q);
+      c *= mix(1.0, 1.0 - smoothstep(0.18, 0.78, r), vignette);
+      float n = fract(sin(dot(vUv * vec2(1291.7, 977.3) + time * 0.7, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      c += n * grain * (0.4 + 0.6 * (1.0 - clamp(l, 0.0, 1.0)));
       gl_FragColor = vec4(clamp(c, 0.0, 1.0), src.a);
     }`
 };
@@ -96,6 +121,8 @@ export class RealismEngine {
     this.degradeReason = null;
     this.notes = [];
     this._size = { w: 1, h: 1 };
+    this.lastFrame = { passes: 0, passNames: [], drawCalls: 0, triangles: 0, at: 0 };
+    this.roomProbes = new Map();
   }
 
   /* ---------------- renderer state ---------------- */
@@ -107,7 +134,10 @@ export class RealismEngine {
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE[this.profile.shadows.type] || THREE.PCFSoftShadowMap;
     r.shadowMap.autoUpdate = true;
-    r.info.autoReset = true;
+    // Pass counting (QA 01C): keep renderer.info across every pass of one frame
+    // and reset it explicitly at the start of each frame, so draw calls and
+    // triangles are the real sum of all passes, not only the last one.
+    r.info.autoReset = false;
     this.pixelRatio = applyPixelRatioBudget(this.profile, window.devicePixelRatio || 1, this.caps.mobileGpu);
     r.setPixelRatio(this.pixelRatio);
     r.setSize(window.innerWidth, window.innerHeight);
@@ -218,6 +248,60 @@ export class RealismEngine {
     return this.envTexture;
   }
 
+  /* ---------------- per-room real-space probes (QA 06B) ----------------
+     Captures the actual room from a point inside it into a cube render target
+     and prefilters it to a PMREM environment. Mirrors / vitrine glass and
+     moving people are hidden for the capture so the probe holds only static
+     architecture and furniture. The palette probe above remains the fallback
+     when a capture is not requested or the GPU refuses the cube render. */
+  captureRoomProbe(id, position = { x: 0, y: 1.6, z: 0 }, opts = {}) {
+    const key = 'room:' + id;
+    if (this.roomProbes.has(key)) {
+      const entry = this.roomProbes.get(key);
+      this.envTexture = entry.texture;
+      this.envKey = key;
+      this.scene.environment = entry.texture;
+      return entry.texture;
+    }
+    if (!this.renderer || !this.scene) return null;
+    const size = Math.min(256, Math.max(64, (this.profile.environment && this.profile.environment.size) || 128));
+    const hidden = [];
+    const hide = (o) => { if (o && o.visible) { o.visible = false; hidden.push(o); } };
+    this.scene.traverse((o) => {
+      if (!o.isMesh && !o.isPoints) return;
+      if (o.isSkinnedMesh) { hide(o); return; }             // moving people
+      if (o.userData && o.userData.probeExclude) { hide(o); return; }
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      const transparent = mats.some((m) => m && (m.transparent || (m.transmission !== undefined && m.transmission > 0)));
+      if (transparent) hide(o);                             // glass / mirrors
+    });
+    let rt = null;
+    try {
+      rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+      const cam = new THREE.CubeCamera(0.1, 80, rt);
+      cam.position.set(position.x || 0, position.y || 1.6, position.z || 0);
+      this.scene.add(cam);
+      cam.update(this.renderer, this.scene);
+      this.scene.remove(cam);
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      pmrem.compileCubemapShader();
+      const out = pmrem.fromCubemap(rt.texture);
+      pmrem.dispose();
+      rt.dispose();
+      hidden.forEach((o) => { o.visible = true; });
+      this.roomProbes.set(key, { texture: out.texture, rt: out });
+      this.envTexture = out.texture;
+      this.envKey = key;
+      this.scene.environment = out.texture;
+      this.notes.push('room probe ' + id + ' ' + size + 'px');
+      return out.texture;
+    } catch (e) {
+      hidden.forEach((o) => { o.visible = true; });
+      if (rt && rt.dispose) { try { rt.dispose(); } catch (err) { /* noop */ } }
+      return null;
+    }
+  }
+
   _useEnv(key) {
     const entry = this.envCache.get(key);
     if (!entry) return;
@@ -258,6 +342,7 @@ export class RealismEngine {
   calibrateExposure(opts = {}) {
     const targetHigh = opts.targetHigh ?? 0.86;   // 99th-percentile luminance goal
     const maxStops = opts.maxStops ?? 1.1;        // never more than ~1.1 stops of correction
+    const maxGain = opts.maxGain ?? 1.12;         // 1 = highlight guard: stop down only
     const base = this.exposureBase || 1;
     const w = 64, h = Math.max(32, Math.round(64 * (this._size.h / Math.max(1, this._size.w))));
     if (!this.meterTarget) {
@@ -291,7 +376,7 @@ export class RealismEngine {
     if (!(p99 > 0.001)) return null;
     // Stop down freely, open up only a little: opening up is what a lighting
     // mistake looks like, while stopping down is what a clipped frame needs.
-    const gain = Math.min(1.12, Math.max(0.4, targetHigh / Math.max(0.02, p99)));
+    const gain = Math.min(maxGain, Math.max(0.4, targetHigh / Math.max(0.02, p99)));
     const applied = base * gain;
     this.renderer.toneMappingExposure = applied;
     this.calibrated = { base: +base.toFixed(3), p99: +p99.toFixed(3), p50: +p50.toFixed(3), gain: +gain.toFixed(3), applied: +applied.toFixed(3) };
@@ -336,15 +421,24 @@ export class RealismEngine {
       composer.addPass(bloom);
       this.passes.bloom = bloom;
     }
+    // OutputPass performs ACES tone mapping and the linear→sRGB conversion.
+    // Grade and SMAA run after it in display space, matching the reference
+    // chain RenderPass → AO → Bloom → OutputPass → Grade → SMAA.
+    composer.addPass(new OutputPass());
     if (p.grade.enabled) {
       const grade = new ShaderPass(GradeShader);
-      grade.uniforms.contrast.value = p.grade.contrast;
-      grade.uniforms.saturation.value = p.grade.saturation;
-      grade.uniforms.lift.value = p.grade.lift;
+      const g = p.grade;
+      grade.uniforms.contrast.value = g.contrast ?? 1.04;
+      grade.uniforms.saturation.value = g.saturation ?? 1.03;
+      grade.uniforms.lift.value = g.lift ?? 0.004;
+      grade.uniforms.gamma.value = g.gamma ?? 1.0;
+      grade.uniforms.vignette.value = g.vignette ?? 0.0;
+      grade.uniforms.grain.value = g.grain ?? 0.0;
+      if (Array.isArray(g.shadowTint)) grade.uniforms.shadowTint.value.fromArray(g.shadowTint);
+      if (Array.isArray(g.highlightTint)) grade.uniforms.highlightTint.value.fromArray(g.highlightTint);
       composer.addPass(grade);
       this.passes.grade = grade;
     }
-    composer.addPass(new OutputPass());
     if (p.smaa) {
       const smaa = new SMAAPass(w * this.pixelRatio, h * this.pixelRatio);
       composer.addPass(smaa);
@@ -380,8 +474,51 @@ export class RealismEngine {
   }
 
   render() {
-    if (this.composer) this.composer.render(); else this.renderer.render(this.scene, this.camera);
+    const info = this.renderer.info;
+    info.reset();
+    let passes = 0;
+    const names = [];
+    if (this.passes.grade) {
+      // Grain steps at 24 fps so it reads as film grain rather than flicker.
+      const t = (typeof performance !== 'undefined' ? performance.now() : 0) * 0.001;
+      this.passes.grade.uniforms.time.value = Math.floor(t * 24) / 24;
+    }
+    if (this.composer) {
+      for (const pass of this.composer.passes) {
+        if (!pass || pass.enabled === false) continue;
+        passes++;
+        names.push(pass.constructor && pass.constructor.name ? pass.constructor.name : 'Pass');
+      }
+      this.composer.render();
+    } else {
+      passes = 1;
+      names.push('RenderPass');
+      this.renderer.render(this.scene, this.camera);
+    }
     this.renderer.setRenderTarget(null);
+    // Overlay pass (sun shafts + dust) is drawn by main.js after this call and
+    // adds its own draw calls; stats() reports this measured base plus overlay.
+    this.lastFrame = {
+      passes,
+      passNames: names,
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      at: (typeof performance !== 'undefined' ? performance.now() : 0)
+    };
+  }
+
+  /* Number of render passes (including the post chain) for the current profile. */
+  framePassInfo() {
+    return {
+      passes: this.composer
+        ? this.composer.passes.filter((p) => p && p.enabled !== false).length
+        : 1,
+      names: this.composer
+        ? this.composer.passes.filter((p) => p && p.enabled !== false)
+          .map((p) => (p.constructor && p.constructor.name) || 'Pass')
+        : ['RenderPass'],
+      measured: Object.assign({}, this.lastFrame)
+    };
   }
 
   /* ---------------- contact occlusion decals ---------------- */
@@ -584,6 +721,7 @@ export class RealismEngine {
     const ft = this.frameStats();
     const tex = extra.skipTextureScan ? null : this.textureMemoryMB();
     const heap = (typeof performance !== 'undefined' && performance.memory) ? +(performance.memory.usedJSHeapSize / (1024 * 1024)).toFixed(1) : null;
+    const passInfo = this.framePassInfo();
     return {
       profile: this.profile.id,
       profileLabel: this.profile.label,
@@ -592,6 +730,9 @@ export class RealismEngine {
       frameTimeMs: ft,
       drawCalls: info.render.calls,
       triangles: info.render.triangles,
+      renderPasses: passInfo.passes,
+      passNames: passInfo.names,
+      lastFramePasses: this.lastFrame.passes,
       programs: info.programs ? info.programs.length : null,
       textures: tex ? tex.count : null,
       textureMB: tex ? tex.mb : null,
@@ -600,6 +741,24 @@ export class RealismEngine {
       degradeReason: this.degradeReason,
       notes: this.notes.slice(-6)
     };
+  }
+
+  /* Adaptive fallback step 1: low-impact far effects are reduced before the
+     whole profile drops. Dust, far shaft opacity, distant decor detail and
+     extra shadow casters go first; character contact, facial/eye detail and
+     near shadows stay. */
+  reduceFarEffects() {
+    if (this.farReduced) return false;
+    this.farReduced = true;
+    const p = this.profile;
+    this.profile = Object.assign({}, p, {
+      shafts: Object.assign({}, p.shafts, { opacityScale: (p.shafts.opacityScale || 1) * 0.5, dust: false }),
+      decor: Object.assign({}, p.decor, { detailCull: Math.min(p.decor.detailCull || 8, 7) }),
+      cast: Object.assign({}, p.cast, { shadowCastLimit: Math.max(4, (p.cast.shadowCastLimit || 8) - 2) }),
+      farReduced: true
+    });
+    this.notes.push('far effects reduced before profile step-down');
+    return true;
   }
 
   /* Adaptive fallback: step one profile down and say so. It never silently

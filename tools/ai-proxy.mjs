@@ -4,7 +4,7 @@
    The browser page never holds an NVIDIA credential. This tiny Node module
    proxies the OpenAI-compatible NVIDIA API (`https://integrate.api.nvidia.com/v1`)
    so the page can ask for a model list or a chat completion through the same
-   origin, while the key stays in `process.env.NVIDIA_API_KEY` on the server.
+   origin, while the key stays in `process.env.AIGAMERIA_API_KEY` (or a legacy NVIDIA key) on the server.
 
    It implements real request handling: model discovery and a controlled
    fallback order, a per-minute rate limit, a total request budget, request
@@ -18,6 +18,8 @@
    request and never stored or logged.
    ========================================================= */
 
+export const DEFAULT_AIGAMERIA_BASE_URL = 'https://aigameria.com/v1';
+/* Kept exported for existing diagnostics/tests; the server now defaults to AIGAMERIA. */
 export const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 
 /* Best first: a reasoning model with reliable structured output and tool
@@ -63,6 +65,8 @@ export function redact(value, key = '') {
   let s = String(value === undefined || value === null ? '' : value);
   if (key) s = s.split(String(key)).join('[redacted]');
   s = s.replace(/nvapi-[A-Za-z0-9_\-]+/g, 'nvapi-[redacted]');
+  s = s.replace(/\bpk_(?:live|test)_[A-Za-z0-9_\-]+/g, 'pk_live_[redacted]');
+  s = s.replace(/\bsk-[A-Za-z0-9_\-]{12,}/g, 'sk-[redacted]');
   s = s.replace(/Bearer\s+[A-Za-z0-9._\-]{12,}/g, 'Bearer [redacted]');
   return s;
 }
@@ -71,10 +75,10 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
 /* Pick the model to use: an explicitly requested model when available,
    otherwise the first available model in the preference order. */
-export function chooseModel(models, requested = null) {
+export function chooseModel(models, requested = null, preferences = MODEL_PREFERENCES) {
   const list = Array.isArray(models) ? models : [];
   if (requested && list.includes(requested)) return requested;
-  for (const id of MODEL_PREFERENCES) if (list.includes(id)) return id;
+  for (const id of (Array.isArray(preferences) && preferences.length ? preferences : MODEL_PREFERENCES)) if (list.includes(id)) return id;
   return list.length ? list[0] : null;
 }
 
@@ -98,10 +102,19 @@ function readBody(req, limit = MAX_BODY) {
 
 export function createAiProxy(options = {}) {
   const env = options.env || process.env;
-  const baseUrl = String(options.baseUrl || env.NVIDIA_API_BASE_URL || DEFAULT_NVIDIA_BASE_URL).replace(/\/+$/, '');
+  const provider = String(options.provider || env.AI_PROVIDER || 'aigameria').toLowerCase();
+  const providerLabel = provider === 'nvidia' ? 'NVIDIA' : (provider === 'aigameria' ? 'AIGAMERIA' : provider);
+  const keyEnvName = provider === 'nvidia' ? 'NVIDIA_API_KEY' : 'AIGAMERIA_API_KEY';
+  const defaultBase = provider === 'nvidia' ? (env.NVIDIA_API_BASE_URL || DEFAULT_NVIDIA_BASE_URL) : (env.AIGAMERIA_BASE_URL || DEFAULT_AIGAMERIA_BASE_URL);
+  const baseUrl = String(options.baseUrl || defaultBase).replace(/\/+$/, '');
+  const configuredModel = String(options.model || env.AIGAMERIA_MODEL || env.AI_MODEL || '').trim() || null;
+  // AIGAMERIA exposes its upstream NVIDIA models plus its own auto-router
+  // (`petros-auto`). Keep the deterministic model order first and use the
+  // auto-router only when none of the preferred models is listed.
+  const preferences = provider === 'aigameria' ? MODEL_PREFERENCES.concat(['petros-auto']) : MODEL_PREFERENCES;
   const fetchImpl = options.fetch || ((...args) => fetch(...args));
-  const timeoutMs = num(options.timeoutMs, env.AI_TIMEOUT_MS, 60000);
-  const maxAttempts = Math.max(1, num(options.retries, env.AI_RETRIES, 2) + 1);
+  const timeoutMs = num(options.timeoutMs, env.AI_TIMEOUT_MS, 120000);
+  const maxAttempts = Math.max(1, num(options.retries, env.AI_RETRIES, 3) + 1);
   const rateLimitPerMin = Math.max(1, num(options.rateLimitPerMin, env.AI_RATE_LIMIT_PER_MIN, 30));
   const maxCalls = Math.max(1, num(options.maxCalls, env.AI_BUDGET_CALLS, 200));
   const allowClientKey = options.allowClientKey !== undefined ? !!options.allowClientKey : true;
@@ -117,7 +130,8 @@ export function createAiProxy(options = {}) {
 
   function envKey() {
     if (options.apiKey !== undefined) return String(options.apiKey || '');
-    return String(env.NVIDIA_API_KEY || '');
+    if (provider === 'nvidia') return String(env.NVIDIA_API_KEY || env.AIGAMERIA_API_KEY || '');
+    return String(env.AIGAMERIA_API_KEY || env.NVIDIA_API_KEY || '');
   }
   function keyFor(headerKey) {
     const k = envKey();
@@ -137,10 +151,10 @@ export function createAiProxy(options = {}) {
     state.rate = state.rate.filter(x => x > t - 60000);
     if (state.rate.length >= rateLimitPerMin) {
       const wait = Math.max(1000, state.rate[0] + 60000 - t);
-      return { status: 429, body: { ok: false, provider: 'nvidia', code: 'rate-limit', error: 'Local rate limit reached (' + rateLimitPerMin + ' requests/min)', retryAfterMs: wait } };
+      return { status: 429, body: { ok: false, provider, code: 'rate-limit', error: 'Local rate limit reached (' + rateLimitPerMin + ' requests/min)', retryAfterMs: wait } };
     }
     if (state.budgetUsed >= maxCalls) {
-      return { status: 429, body: { ok: false, provider: 'nvidia', code: 'budget', error: 'Request budget reached (' + maxCalls + ' requests)', budget: maxCalls } };
+      return { status: 429, body: { ok: false, provider, code: 'budget', error: 'Request budget reached (' + maxCalls + ' requests)', budget: maxCalls } };
     }
     return null;
   }
@@ -170,7 +184,7 @@ export function createAiProxy(options = {}) {
         const res = await upstream('/models', { headers: { authorization: 'Bearer ' + key, accept: 'application/json' } });
         if (!res.ok) {
           const text = await safeText(res);
-          lastErr = Object.assign(new Error('NVIDIA models request failed with HTTP ' + res.status + (text ? ': ' + text.slice(0, 200) : '')), { status: res.status });
+          lastErr = Object.assign(new Error(providerLabel + ' models request failed with HTTP ' + res.status + (text ? ': ' + text.slice(0, 200) : '')), { status: res.status });
           if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts - 1) { await sleep(retryAfterMs(res, attempt)); continue; }
           throw lastErr;
         }
@@ -184,11 +198,12 @@ export function createAiProxy(options = {}) {
           created: m.created || null
         }));
         state.modelsCache = { at: now(), models, details };
-        if (!state.model) state.model = chooseModel(models);
+        if (!state.model) state.model = chooseModel(models, null, preferences);
+        state.lastError = null;
         logEvent({ event: 'models', ok: true, count: models.length, latencyMs: now() - started, attempts: attempt + 1 });
         return state.modelsCache;
       } catch (e) {
-        if (e && e.name === 'AbortError') lastErr = Object.assign(new Error('NVIDIA models request timed out after ' + timeoutMs + 'ms'), { code: 'timeout' });
+        if (e && e.name === 'AbortError') lastErr = Object.assign(new Error(providerLabel + ' models request timed out after ' + timeoutMs + 'ms'), { code: 'timeout' });
         else lastErr = e;
         if (attempt < maxAttempts - 1 && (!e.status || e.status === 429 || e.status >= 500)) { await sleep(Math.min(maxRetryAfterMs, retryBaseMs * Math.pow(2, attempt))); continue; }
         break;
@@ -197,7 +212,7 @@ export function createAiProxy(options = {}) {
     state.failures++;
     state.lastError = redact(lastErr && lastErr.message ? lastErr.message : lastErr, key);
     logEvent({ event: 'models', ok: false, error: state.lastError });
-    throw lastErr || new Error('NVIDIA models request failed');
+    throw lastErr || new Error(providerLabel + ' models request failed');
   }
 
   async function safeText(res) {
@@ -209,7 +224,7 @@ export function createAiProxy(options = {}) {
     return {
       status: 200,
       body: {
-        ok: true, provider: 'nvidia', configured: !!key, keySource: source, baseUrl,
+        ok: true, provider, configured: !!key, keySource: source, baseUrl,
         model: state.model, preferred: MODEL_PREFERENCES,
         models: state.modelsCache ? state.modelsCache.models : [],
         limits: {
@@ -226,21 +241,21 @@ export function createAiProxy(options = {}) {
 
   async function models(headerKey) {
     const { key, source } = keyFor(headerKey);
-    if (!key) return { status: 503, body: { ok: false, provider: 'nvidia', configured: false, code: 'no-key', error: 'NVIDIA_API_KEY is not configured on the server.' } };
+    if (!key) return { status: 503, body: { ok: false, provider, configured: false, code: 'no-key', error: keyEnvName + ' is not configured on the server.' } };
     const started = now();
     try {
       const cache = state.modelsCache && now() - state.modelsCache.at < MODEL_CACHE_MS ? state.modelsCache : await listModels(key);
       return {
         status: 200,
         body: {
-          ok: true, provider: 'nvidia', configured: true, keySource: source,
-          model: chooseModel(cache.models), selected: chooseModel(cache.models),
+          ok: true, provider, configured: true, keySource: source,
+          model: chooseModel(cache.models, null, preferences), selected: chooseModel(cache.models, null, preferences),
           models: cache.models, details: cache.details, preferred: MODEL_PREFERENCES,
           source: 'nvidia/v1/models', count: cache.models.length, latencyMs: now() - started
         }
       };
     } catch (e) {
-      return { status: 502, body: { ok: false, provider: 'nvidia', code: (e && e.code) || 'upstream', error: redact(e && e.message ? e.message : e, key) } };
+      return { status: 502, body: { ok: false, provider, code: (e && e.code) || 'upstream', error: redact(e && e.message ? e.message : e, key) } };
     }
   }
 
@@ -250,7 +265,7 @@ export function createAiProxy(options = {}) {
       if (!m || typeof m !== 'object') throw Object.assign(new Error('message ' + i + ' must be an object'), { status: 400, code: 'bad-request' });
       const role = ['system', 'user', 'assistant', 'tool'].includes(m.role) ? m.role : 'user';
       const content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content === undefined ? '' : m.content);
-      if (content.length > 20000) throw Object.assign(new Error('message ' + i + ' is too long'), { status: 400, code: 'bad-request' });
+      if (content.length > 60000) throw Object.assign(new Error('message ' + i + ' is too long'), { status: 400, code: 'bad-request' });
       return { role, content };
     });
   }
@@ -275,27 +290,25 @@ export function createAiProxy(options = {}) {
   }
 
   async function chat(body, headerKey) {
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 400, body: { ok: false, provider: 'nvidia', code: 'bad-request', error: 'A JSON object body is required.' } };
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 400, body: { ok: false, provider, code: 'bad-request', error: 'A JSON object body is required.' } };
     let messages;
-    try { messages = cleanMessages(body.messages); } catch (e) { return { status: e.status || 400, body: { ok: false, provider: 'nvidia', code: e.code || 'bad-request', error: e.message } }; }
+    try { messages = cleanMessages(body.messages); } catch (e) { return { status: e.status || 400, body: { ok: false, provider, code: e.code || 'bad-request', error: e.message } }; }
     const { key, source } = keyFor(headerKey);
-    if (!key) return { status: 503, body: { ok: false, provider: 'nvidia', configured: false, code: 'no-key', error: 'NVIDIA_API_KEY is not configured on the server.' } };
+    if (!key) return { status: 503, body: { ok: false, provider, configured: false, code: 'no-key', error: keyEnvName + ' is not configured on the server.' } };
     const limited = limitsError();
     if (limited) { logEvent({ event: 'chat', ok: false, code: limited.body.code }); return limited; }
 
     const wanted = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
     const tools = cleanTools(body.tools);
     const payload = {
-      model: wanted || state.model || MODEL_PREFERENCES[0],
       messages,
       temperature: clamp(num(body.temperature, 0.2, 0.2), 0, 1.5),
-      max_tokens: Math.round(clamp(num(body.max_tokens, 1200, 1200), 16, 4096)),
+      max_tokens: Math.round(clamp(num(body.max_tokens, 1200, 1200), 16, 8192)),
       stream: false
     };
     if (body.top_p !== undefined) payload.top_p = clamp(num(body.top_p, 0.9, 0.9), 0, 1);
     if (body.response_format && typeof body.response_format === 'object') payload.response_format = body.response_format;
-    // Optional reasoning controls for NVIDIA reasoning models (passed through
-    // only when the caller provides them).
+    // Optional reasoning controls (passed through only when the caller provides them).
     for (const k of ['chat_template_kwargs', 'reasoning_effort', 'thinking', 'enable_thinking']) {
       if (body[k] !== undefined && body[k] !== null) payload[k] = body[k];
     }
@@ -310,24 +323,49 @@ export function createAiProxy(options = {}) {
     let lastErr = null;
     let discovery = null;
 
-    if (!wanted && !state.model) {
+    if (!wanted && !state.model && !configuredModel) {
       // First use: discover the account's model list so the best available
       // model is chosen, never a blind guess.
       try {
         await listModels(key);
-        payload.model = state.model || MODEL_PREFERENCES[0];
       } catch (e) {
         discovery = redact(e && e.message ? e.message : e, key);
-        payload.model = MODEL_PREFERENCES[0];
       }
-    } else if (wanted) {
-      payload.model = wanted;
-    } else {
-      payload.model = state.model;
     }
+    const chosenModel = wanted || state.model || configuredModel || preferences[0] || null;
+    if (chosenModel) payload.model = chosenModel; else delete payload.model;
 
     let modelSwitches = 0;
-    const triedModels = new Set([payload.model]);
+    const triedModels = new Set(payload.model ? [payload.model] : []);
+    const switchModel = () => {
+      if (modelSwitches >= 2) return false;
+      const available = state.modelsCache ? state.modelsCache.models : [];
+      if (!available.length) {
+        // No model list from the gateway: prefer omitting the model field over
+        // guessing a name the gateway may not know.
+        if (payload.model) {
+          delete payload.model; modelSwitches++;
+          degraded.push('model-omitted');
+          return true;
+        }
+        return false;
+      }
+      const next = preferences.concat(available).find(id => !triedModels.has(id) && available.includes(id));
+      if (next) {
+        triedModels.add(next); modelSwitches++;
+        payload.model = next;
+        state.model = next;
+        degraded.push('model:' + next);
+        return true;
+      }
+      if (payload.model) {
+        // A gateway that ignores/omits model names: retry once without it.
+        delete payload.model; modelSwitches++;
+        degraded.push('model-omitted');
+        return true;
+      }
+      return false;
+    };
     while (attempts < maxAttempts) {
       attempts++;
       try {
@@ -352,12 +390,8 @@ export function createAiProxy(options = {}) {
           // A reasoning model that spent its whole budget thinking and returned
           // no answer and no tool call is a model problem: try the next model.
           if (!content && !toolCalls.length && modelSwitches < 2) {
-            const available = state.modelsCache ? state.modelsCache.models : [];
-            const next = MODEL_PREFERENCES.concat(available).find(id => !triedModels.has(id) && (!available.length || available.includes(id)));
-            if (next) {
-              triedModels.add(next); modelSwitches++;
-              state.model = next; payload.model = next;
-              degraded.push('empty-content:' + next);
+            if (switchModel()) {
+              degraded.push('empty-content:' + (payload.model || 'omitted'));
               continue;
             }
           }
@@ -370,14 +404,15 @@ export function createAiProxy(options = {}) {
           if (!content && !toolCalls.length) {
             state.failures++;
             state.lastError = 'The model returned an empty reply';
-            logEvent({ event: 'chat', ok: false, model: payload.model, attempts, latencyMs, error: state.lastError });
-            return { status: 502, body: { ok: false, provider: 'nvidia', code: 'empty-reply', error: state.lastError, attempts, model: payload.model, upstreamStatus: 200 } };
+            logEvent({ event: 'chat', ok: false, model: payload.model || null, attempts, latencyMs, error: state.lastError });
+            return { status: 502, body: { ok: false, provider, code: 'empty-reply', error: state.lastError, attempts, model: payload.model || null, upstreamStatus: 200 } };
           }
-          logEvent({ event: 'chat', ok: true, model: payload.model, attempts, latencyMs, tokens: usage && usage.total_tokens, degraded: degraded.slice() });
+          logEvent({ event: 'chat', ok: true, model: payload.model || null, attempts, latencyMs, tokens: usage && usage.total_tokens, degraded: degraded.slice() });
+          state.lastError = null;
           return {
             status: 200,
             body: {
-              ok: true, provider: 'nvidia', model: payload.model, requestedModel: wanted,
+              ok: true, provider, model: payload.model || null, requestedModel: wanted,
               keySource: source, content, toolCalls, contentFromReasoning,
               finishReason: choice ? choice.finish_reason || null : null,
               usage, latencyMs, attempts, degraded: degraded.slice(),
@@ -391,15 +426,8 @@ export function createAiProxy(options = {}) {
         const lower = text.toLowerCase();
         // A model the account cannot use: switch down the preference order.
         const modelProblem = status === 404 || (status === 400 && /(model|engine).*(not found|not available|unavailable|does not exist|not supported|unknown)/.test(lower)) || /model .*not found|unknown model|invalid model/.test(lower);
-        if (modelProblem && modelSwitches < 2) {
-          const available = state.modelsCache ? state.modelsCache.models : [];
-          const next = MODEL_PREFERENCES.concat(available).find(id => !triedModels.has(id) && (!available.length || available.includes(id)));
-          if (next) {
-            triedModels.add(next); modelSwitches++;
-            payload.model = next; state.model = next;
-            degraded.push('model:' + payload.model);
-            continue;
-          }
+        if (modelProblem && modelSwitches < 2 && switchModel()) {
+          continue;
         }
         // A model without tool support or without JSON mode: remove just the
         // unsupported parameter and retry, keeping the other one.
@@ -415,23 +443,29 @@ export function createAiProxy(options = {}) {
         if (status === 429 || status >= 500 || status === 408) {
           if (attempts < maxAttempts) { await sleep(retryAfterMs(res, attempts - 1)); continue; }
         }
+        // A transient gateway failure (502/503/504) that outlasted the retry
+        // budget: if another listed model is available, give it one chance.
+        if ((status === 502 || status === 503 || status === 504) && modelSwitches < 1 && switchModel()) {
+          if (attempts >= maxAttempts) attempts = maxAttempts - 1;
+          continue;
+        }
         break;
       } catch (e) {
         const timedOut = e && e.name === 'AbortError';
-        lastErr = { status: 0, text: timedOut ? 'NVIDIA request timed out after ' + timeoutMs + 'ms' : redact(e && e.message ? e.message : e, key) };
+        lastErr = { status: 0, text: timedOut ? providerLabel + ' request timed out after ' + timeoutMs + 'ms' : redact(e && e.message ? e.message : e, key) };
         if (attempts < maxAttempts) { await sleep(Math.min(maxRetryAfterMs, retryBaseMs * Math.pow(2, attempts - 1))); continue; }
         break;
       }
     }
 
     state.failures++;
-    state.lastError = redact(lastErr ? (lastErr.text || 'HTTP ' + lastErr.status) : 'NVIDIA request failed', key);
-    logEvent({ event: 'chat', ok: false, model: payload.model, attempts, error: state.lastError });
+    state.lastError = redact(lastErr ? (lastErr.text || 'HTTP ' + lastErr.status) : providerLabel + ' request failed', key);
+    logEvent({ event: 'chat', ok: false, model: payload.model || null, attempts, error: state.lastError });
     const rawStatus = lastErr && lastErr.status ? lastErr.status : 0;
     const code = rawStatus === 401 || rawStatus === 403 ? 'auth' : rawStatus === 404 ? 'model' : rawStatus === 429 ? 'rate-limit' : rawStatus === 408 || rawStatus === 0 ? 'timeout' : 'upstream';
     return {
       status: rawStatus === 400 ? 400 : 502,
-      body: { ok: false, provider: 'nvidia', code, error: state.lastError, attempts, model: payload.model, upstreamStatus: rawStatus }
+      body: { ok: false, provider, code, error: state.lastError, attempts, model: payload.model || null, upstreamStatus: rawStatus }
     };
   }
 
@@ -442,7 +476,7 @@ export function createAiProxy(options = {}) {
       res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(r.body));
     };
-    const headerKey = req.headers && req.headers['x-nvidia-key'] ? String(req.headers['x-nvidia-key']) : '';
+    const headerKey = req.headers && (req.headers['x-aigameria-key'] || req.headers['x-nvidia-key']) ? String(req.headers['x-aigameria-key'] || req.headers['x-nvidia-key']) : '';
     let job;
     if (req.method === 'GET' && url.pathname === '/api/ai/health') job = Promise.resolve(health(headerKey));
     else if (req.method === 'GET' && url.pathname === '/api/ai/models') job = models(headerKey);
@@ -450,13 +484,13 @@ export function createAiProxy(options = {}) {
     else if (req.method === 'POST' && url.pathname === '/api/ai/chat') {
       job = readBody(req).then((text) => {
         let body;
-        try { body = JSON.parse(text || '{}'); } catch (e) { return { status: 400, body: { ok: false, provider: 'nvidia', code: 'bad-request', error: 'Invalid JSON body.' } }; }
+        try { body = JSON.parse(text || '{}'); } catch (e) { return { status: 400, body: { ok: false, provider, code: 'bad-request', error: 'Invalid JSON body.' } }; }
         return chat(body, headerKey);
       });
     } else job = Promise.resolve({ status: 404, body: { ok: false, code: 'not-found', error: 'Unknown AI endpoint.' } });
     return Promise.resolve(job)
       .then(send)
-      .catch((e) => send({ status: (e && e.status) || 500, body: { ok: false, provider: 'nvidia', code: (e && e.code) || 'server', error: redact(e && e.message ? e.message : e, envKey()) } }));
+      .catch((e) => send({ status: (e && e.status) || 500, body: { ok: false, provider, code: (e && e.code) || 'server', error: redact(e && e.message ? e.message : e, envKey()) } }));
   }
 
   return {

@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- 11A: keep browser zoom available for text (no maximum-scale / user-scalable=no). -->
   <meta name="theme-color" content="#0b0c10">
   <title>ONE ROOM — Infinite Business Worlds</title>
   <meta name="description" content="ONE ROOM — a photorealistic, interactive 3D workspace that transforms into four enterprises and ten startup departments inside one persistent architectural room.">
@@ -12,6 +13,8 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="startup.css">
   <link rel="stylesheet" href="dialogue.css">
+  <link rel="stylesheet" href="people.css">
+  <link rel="stylesheet" href="board.css">
   <script type="importmap">
     {
       "imports": {
@@ -40,6 +43,14 @@
         </div>
         <nav class="identity-nav" id="identityNav" aria-label="Business identity"></nav>
         <div class="top-actions">
+          <button class="icon-btn scene-chip" id="sceneBtn" type="button" aria-label="Scene controls: time, sound and presets" title="Time, sound &amp; presets" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>
+            <b class="scene-clock" id="sceneClock">12:00</b>
+          </button>
+          <button class="icon-btn" id="peopleBtn" type="button" aria-label="People in this room" aria-expanded="false" title="People in this room">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/><circle cx="17" cy="9.5" r="2.3"/><path d="M15.6 14.7c2.4-.4 4.4.7 4.9 3.3"/></svg>
+            <span>People</span>
+          </button>
           <button class="icon-btn" id="debugBtn" type="button" aria-label="Toggle collision and navigation debug" title="Collision & navigation debug">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 4v16M16 4v16"/><circle cx="12" cy="12" r="2.2"/></svg>
             <span>Debug</span>
@@ -86,6 +97,53 @@
       </div>
 
       <div class="toast" id="toast" role="status"></div>
+
+      <aside id="studioPanel" class="studio-panel is-hidden" role="dialog" aria-label="Scene controls">
+        <button class="studio-close" id="studioClose" type="button" aria-label="Close scene controls">×</button>
+        <div class="studio-kicker">SCENE CONTROLS</div>
+        <h2 class="studio-title">Time, sound &amp; presets</h2>
+
+        <section class="studio-section">
+          <div class="studio-row"><span>Time of day</span><b id="timeClock">12:00</b></div>
+          <input id="timeRange" type="range" min="0" max="24" step="0.25" value="12" aria-label="Time of day">
+          <div class="studio-quick" id="timeQuick">
+            <button type="button" data-hour="8">Morning</button>
+            <button type="button" data-hour="12">Noon</button>
+            <button type="button" data-hour="17.5">Golden</button>
+            <button type="button" data-hour="22">Night</button>
+          </div>
+        </section>
+
+        <section class="studio-section">
+          <div class="studio-row"><span>Ambience</span><b id="audioState">On · 80%</b></div>
+          <input id="volumeRange" type="range" min="0" max="1" step="0.05" value="0.8" aria-label="Ambient volume">
+          <button class="studio-btn" id="muteBtn" type="button">Mute ambience</button>
+        </section>
+
+        <section class="studio-section">
+          <div class="studio-row"><span>Saved rooms</span><span class="studio-hint">Local to this device</span></div>
+          <div class="studio-save-row">
+            <input id="presetName" type="text" maxlength="40" placeholder="Preset name" aria-label="Preset name">
+            <button class="studio-btn" id="presetSave" type="button">Save</button>
+          </div>
+          <button class="studio-btn" id="shareLink" type="button">Copy room link</button>
+          <div id="presetList" class="preset-list"></div>
+        </section>
+      </aside>
+
+      <section id="tourHud" class="tour-hud is-hidden" role="group" aria-label="Guided tour">
+        <div class="tour-caption">
+          <div class="tour-kicker" id="tourKicker">GUIDED TOUR</div>
+          <div class="tour-title" id="tourTitle"></div>
+          <div class="tour-sub" id="tourSub"></div>
+        </div>
+        <div class="tour-controls">
+          <button class="tour-btn" id="tourPrev" type="button" aria-label="Previous stop">‹</button>
+          <div class="tour-dots" id="tourDots" aria-hidden="true"></div>
+          <button class="tour-btn" id="tourNext" type="button" aria-label="Next stop">›</button>
+          <button class="tour-btn tour-exit" id="tourExit" type="button">Exit tour</button>
+        </div>
+      </section>
 
       <section class="dock" id="deptDock" aria-label="Departments">
         <div class="dock-head">
@@ -183,7 +241,40 @@
           </div>
         </div>
         <div class="help-note">Architecture and atmosphere are rendered live with Three.js PBR materials, a room-matched indirect light probe, ground-truth ambient occlusion, screen-space soft shadows, controlled bloom and animated GLB people.</div>
-        <button class="btn-primary" id="helpDone" type="button">Back to the room</button>
+        <div class="help-actions">
+          <button class="btn-ghost" id="helpTourBtn" type="button">Start guided tour</button>
+          <button class="btn-primary" id="helpDone" type="button">Back to the room</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- People panel: everyone in this room, their details and skills -->
+    <div id="peoplePanel" class="people-panel is-hidden" role="dialog" aria-modal="true" aria-label="People in this room">
+      <div class="people-card">
+        <button class="help-close" id="peopleClose" type="button" aria-label="Close people">×</button>
+        <div class="people-kicker">THE PEOPLE</div>
+        <h2 class="people-title" id="peopleTitle">People in this room</h2>
+        <p class="people-intro" id="peopleIntro">Tap someone to see their details and skills.</p>
+        <div class="people-body" id="peopleBody"></div>
+      </div>
+    </div>
+
+    <!-- Live board process panel: opens when a screen or whiteboard is selected -->
+    <div id="boardPanel" class="board-panel is-hidden" role="dialog" aria-label="Live board process check">
+      <div class="board-card">
+        <div class="board-head">
+          <div class="board-head-text">
+            <div class="board-kicker" id="boardKicker">LIVE BOARD</div>
+            <div class="board-title" id="boardTitle">Live Board</div>
+          </div>
+          <div class="board-head-actions">
+            <span class="board-live" id="boardLive">● LIVE</span>
+            <button type="button" class="board-btn" id="boardNext">Next view</button>
+            <button type="button" class="board-btn" id="boardCheck">Check process</button>
+            <button type="button" class="board-close" id="boardClose" aria-label="Back to room">×</button>
+          </div>
+        </div>
+        <div class="board-body" id="boardBody"></div>
       </div>
     </div>
 

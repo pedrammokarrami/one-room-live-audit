@@ -3,6 +3,22 @@
 All numbers below were measured in the browser on the running preview build (branch
 `feature/realism-engine`), **not** estimated from the code.
 
+## 0. Petros QA 01C instrumentation (this pass)
+
+Pass counting now spans the whole frame rather than the last render call:
+`renderer.info.autoReset` is off and `RealismEngine.render()` resets `info` at the
+start of each frame, renders the composer (or the single pass), and records
+`lastFrame = { passes, passNames, drawCalls, triangles }`. `ONE_ROOM.performance`
+reports `renderPasses`, `passNames`, `lastFramePasses`, `drawCalls`, `triangles`,
+`textures` and `textureMB` (textures are de-duplicated by uuid so tiled/cloned
+materials do not double-count). `ONE_ROOM.qa.startBenchmark({ warmup, duration })`
+measures a fixed run after warm-up (default 30 s + 120 s) and stores avg FPS,
+avg/p50/p95/max frame time, average triangles/draw calls, pass count, texture MB,
+profile id, device info and `profileStable` in `ONE_ROOM.qa.benchmark()`.
+Numbers for the three physical-device rows remain to be recorded on the target
+devices (see `docs/QA_REPORT_36_TASKS.md`, row 12A); no unmeasured figure is
+written here.
+
 ## 1. Method
 
 * Device: iPhone, Safari/WebKit inside the FreeMilk in-app browser.

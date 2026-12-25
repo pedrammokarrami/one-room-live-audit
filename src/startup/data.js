@@ -72,12 +72,14 @@ export const STARTUP_WORLD_IDENTITY = {
   allSub: 'Six rooms, one shared company brain and one autonomous team. The complete startup.',
   accent: '#f2c987', accentSoft: '#ffe4c4', accentRgb: '242,201,135', arch: 'startupworld',
   lighting: {
-    exposure: 0.95, sunColor: '#ffe6cb', sunIntensity: 2.15, sunPos: [11, 15, -24], sunDir: [0.31, 0.31, -0.9],
-    hemiSky: '#c8dcf4', hemiGround: '#5a4636', hemiIntensity: 0.4, ambientColor: '#fff0e2', ambient: 0.03,
-    rectColor: '#ffe8cc', rectN: 7.5, rectE: 4.8, coveColor: '#ffe0c0', coveIntensity: 15.5, bounceColor: '#ffe6cd', bounceIntensity: 12,
-    skyTop: '#4e7ba8', skyHorizon: '#ffdcb8', skyBottom: '#5c544a', skySun: '#fff0dc', skyCloud: '#fae6d4', cloudAmt: 0.52,
-    fogColor: '#d3b9a4', fogDensity: 0.0026, cityLight: 0.34, cityTint: '#b7bcc4', cityGlow: '#ffe3c2',
-    envIntensity: 0.92, shaftColor: '#ffe6c8', shaftOpacity: 0.04, dustColor: '#ffe9d2', dustOpacity: 0.2
+    // Stylized diorama daylight: a stronger, lower sun for long shadows, calmer
+    // fill and IBL, warm practicals and a simple graphic sky.
+    exposure: 0.92, sunColor: '#ffe0bd', sunIntensity: 2.7, sunPos: [14, 9.5, -23], sunDir: [0.36, 0.28, -0.89],
+    hemiSky: '#cbd9ef', hemiGround: '#5b4a3a', hemiIntensity: 0.32, ambientColor: '#fff0e0', ambient: 0.022,
+    rectColor: '#ffe4c4', rectN: 6.4, rectE: 4.2, coveColor: '#ffd6b0', coveIntensity: 13.5, bounceColor: '#ffe3c8', bounceIntensity: 10,
+    skyTop: '#6f92b5', skyHorizon: '#ffd8ae', skyBottom: '#69625a', skySun: '#fff0dc', skyCloud: '#f2e3d0', cloudAmt: 0.18,
+    fogColor: '#cdbda9', fogDensity: 0.0018, cityLight: 0.12, cityTint: '#8e8a84', cityGlow: '#e8d2b8',
+    envIntensity: 0.8, shaftColor: '#ffe4c6', shaftOpacity: 0.055, dustColor: '#ffe9d2', dustOpacity: 0.28
   },
   suitColors: ['#243c63', '#333842', '#5a382a', '#3f4e5a', '#2e2f36'],
   shirtColors: ['#f2ede4', '#e9dfd2', '#f5f1ea', '#e8ddd0', '#f1ece4'],

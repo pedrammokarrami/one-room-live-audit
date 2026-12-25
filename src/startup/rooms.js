@@ -54,7 +54,7 @@ export function applyStartupWorldFocusCast(ctx, dept) {
    facing the room so everyone in the section is visible and clickable. */
 const STAND_SPOTS = [
   { x: 0.12, z: 0.60, ry: Math.PI * 0.94 },
-  { x: 0.86, z: 0.84, ry: Math.PI * 1.08 },
+  { x: 0.62, z: 0.26, ry: Math.PI * 1.08 },
   { x: -0.34, z: 0.78, ry: Math.PI * 0.88 }
 ];
 

@@ -162,23 +162,51 @@ function leftHandParts(ids, accent) {
     parts.push(box(0.19, 0.075, 0.09, '#3b3f44', 0, 0.02, 0.09));
     parts.push(box(0.07, 0.012, 0.012, accent, 0, 0.065, 0.06));
   }
+  if (ids.includes('notebook')) {
+    parts.push(box(0.13, 0.016, 0.18, '#6b4f34', 0, 0.015, 0.09, -0.7, 0, 0));
+    parts.push(box(0.115, 0.004, 0.16, '#efe9dc', 0, 0.024, 0.088, -0.7, 0, 0));
+    parts.push(box(0.018, 0.008, 0.05, accent, 0.055, 0.028, 0.15, -0.7, 0, 0));
+  }
+  if (ids.includes('pen')) {
+    parts.push(cyl(0.006, 0.005, 0.135, '#242a30', 0.02, 0.03, 0.09, 0.9, 0, 0.15));
+    parts.push(cyl(0.007, 0.006, 0.02, accent, 0.02, 0.03, 0.155, 0.9, 0, 0.15));
+  }
+  if (ids.includes('swatch')) {
+    for (let i = 0; i < 4; i++) parts.push(box(0.05, 0.008, 0.085, ['#66d6b1', '#f2c987', '#ff839d', '#79aaff'][i], -0.06 + i * 0.035, 0.02 + i * 0.004, 0.09, -0.4, 0, 0));
+  }
+  if (ids.includes('calculator')) {
+    parts.push(box(0.085, 0.018, 0.15, '#22262c', 0, 0.02, 0.085, -0.75, 0, 0));
+    parts.push(box(0.065, 0.004, 0.035, '#b8c4cc', 0, 0.031, 0.13, -0.75, 0, 0));
+    for (let i = 0; i < 6; i++) parts.push(box(0.014, 0.004, 0.014, '#9aa3a8', -0.022 + (i % 3) * 0.022, 0.031, 0.085 + Math.floor(i / 3) * 0.026, -0.75, 0, 0));
+  }
+  if (ids.includes('camera')) {
+    parts.push(box(0.11, 0.075, 0.075, '#191c20', 0, 0.04, 0.09));
+    parts.push(cyl(0.036, 0.042, 0.055, '#0d0f12', 0, 0.04, 0.15, Math.PI / 2, 0, 0));
+    parts.push(box(0.045, 0.018, 0.02, accent, 0, 0.088, 0.06));
+  }
   return parts;
 }
 
-function chestParts(ids, accent, shirt, suit) {
+function chestParts(ids, accent, shirt, suit, bodyProps = false) {
   const parts = [];
   // A collar, an open shirt front and a tie so the outfit reads as clothing,
   // not a single coloured skin. Authored on the chest bone.
-  if (shirt) {
+  if (!bodyProps && shirt) {
     parts.push(box(0.115, 0.095, 0.010, shirt, 0, 0.075, 0.168));
     parts.push(box(0.034, 0.075, 0.012, shirt, -0.056, 0.078, 0.171, 0, 0, -0.42));
     parts.push(box(0.034, 0.075, 0.012, shirt, 0.056, 0.078, 0.171, 0, 0, 0.42));
   }
-  if (suit) {
+  if (!bodyProps && suit) {
     parts.push(box(0.036, 0.030, 0.012, suit, 0, 0.052, 0.182, 0, 0, 0.0));
     parts.push(box(0.030, 0.19, 0.010, suit, -0.052, -0.015, 0.178, 0, 0, -0.16));
     parts.push(box(0.030, 0.19, 0.010, suit, 0.052, -0.015, 0.178, 0, 0, 0.16));
     parts.push(box(0.022, 0.155, 0.009, '#1e2733', 0, -0.010, 0.182));
+  }
+  if (bodyProps) {
+    // A per-person lapel pin and role colour band distinguish colleagues who
+    // share a GLB model without touching the model's own textured clothing.
+    parts.push(box(0.030, 0.030, 0.008, accent || '#8ea8ff', -0.075, 0.050, 0.176, 0.04, 0, 0.78));
+    parts.push(box(0.040, 0.012, 0.008, suit || '#38414d', 0.072, 0.030, 0.174, 0.04, 0, -0.7));
   }
   if (ids.includes('badge')) {
     // A lanyard and a lab badge on the chest.
@@ -191,7 +219,7 @@ function chestParts(ids, accent, shirt, suit) {
   return parts;
 }
 
-function hipParts(ids, accent, suit) {
+function hipParts(ids, accent, suit, bodyProps = false) {
   const parts = [];
   if (ids.includes('toolPouch')) {
     parts.push(box(0.055, 0.15, 0.12, '#4a3a2c', 0.145, -0.065, 0.005));
@@ -199,7 +227,7 @@ function hipParts(ids, accent, suit) {
     parts.push(box(0.02, 0.06, 0.02, accent, 0.145, -0.06, 0.060));
     parts.push(cyl(0.011, 0.011, 0.13, '#9aa3a8', 0.162, -0.07, 0.045, 0.2, 0, 0.3));
   }
-  if (suit) parts.push(box(0.30, 0.028, 0.20, '#1b1d22', 0, 0.012, 0.005)); // belt line
+  if (!bodyProps && suit) parts.push(box(0.30, 0.028, 0.20, '#1b1d22', 0, 0.012, 0.005)); // belt line
   return parts;
 }
 
@@ -275,9 +303,14 @@ export function createAccessories(model, persona, opts = {}) {
     if (head) attach(['Bip01_Head'], headParts(ids, accent, skin, hair, eyes));
     attach(ANCHOR.chest, chestParts(ids, accent, shirt, suit));
     attach(ANCHOR.hip, hipParts(ids, accent, suit));
+  } else if (opts.bodyProps) {
+    // Textured GLB cast: keep the model's own face/clothing and add only the
+    // body-worn identity props (badge, tool pouch, lapel pin, arm band).
+    attach(ANCHOR.chest, chestParts(ids, accent, shirt, suit, true));
+    attach(ANCHOR.hip, hipParts(ids, accent, suit, true));
   }
   attach(ANCHOR.leftHand, leftHandParts(ids, accent));
-  if (!opts.propsOnly && ids.includes('wristband')) {
+  if ((!opts.propsOnly || opts.bodyProps) && ids.includes('wristband')) {
     const fw = bones.Bip01_R_Forearm, hand = bones.Bip01_R_Hand;
     const parts = [
       box(0.05, 0.022, 0.038, '#1c2026', 0, 0, 0),

@@ -22,6 +22,51 @@ import { StartupWorldUI } from './startup/ui.js';
 import { STARTUP_STAFF_MAP } from './startup/roster.js';
 import { STARTUP_WORLD_ROOMS } from './startup/data.js';
 import { NpcDialoguePanel } from './dialogue.js';
+import { applyPolyHavenPbr, pbrReport } from './pbr.js';
+import { ASSET_MANIFEST, validateAssetManifest, hashLocalAssets, manifestSummary } from './qa/asset-manifest.js';
+import { attachSpeechTimeline, clearSpeechTimeline } from './character/face-rig.js';
+import { roomAudio } from './audio.js';
+import { validateBuildingSpec, STARTUP_ROOMS } from './startup/building.js';
+import { runDayMatrix, simulateWorkday } from './startup/day.js';
+import { roomOutputs } from './startup/outputs.js';
+import { SyncClient } from './sync.js';
+import { PeoplePanel } from './people.js';
+import { BoardPanel } from './board-panel.js';
+import { PortraitStudio } from './character/portrait.js';
+import { applyStoredSkills, addCustomSkill, removeCustomSkill, customSkills } from './character/skills.js';
+import { loadPresets, savePresets, makePreset, encodeRoomHash, decodeRoomHash } from './presets.js';
+
+/* Skills the visitor added in the People panel are stored per profile id and
+   merged into the authored profiles before any layout, brain or prompt reads
+   them. */
+applyStoredSkills(EMPLOYEES);
+applyStoredSkills(Object.values(STARTUP_STAFF_MAP));
+
+/* 01B: fixed QA camera presets for the six Startup World rooms. Coordinates are
+   derived from the building table so every device captures the same framing:
+   entry (corridor doorway), desk at 1 m, window at 45 degrees and a face view.
+   ?still=1&x=..&y=..&z=..&lx=..&ly=..&lz=..&fov=.. reproduces any of them. */
+const QA_ROOM_VIEWS = {
+  ceo: { center: { x: -10.5, z: 5.25 }, desk: { x: -10.5, z: 3.25 }, look: { x: -10.5, y: 1.2, z: 5.25 } },
+  rnd: { center: { x: -9, z: -5.25 }, desk: { x: -9, z: -3.25 }, look: { x: -9, y: 1.2, z: -5.25 } },
+  product: { center: { x: 1, z: -5.25 }, desk: { x: 1, z: -3.25 }, look: { x: 1, y: 1.2, z: -5.25 } },
+  marketing: { center: { x: 10, z: -5.25 }, desk: { x: 10, z: -3.25 }, look: { x: 10, y: 1.2, z: -5.25 } },
+  finance: { center: { x: -4, z: 5.25 }, desk: { x: -4, z: 3.25 }, look: { x: -4, y: 1.2, z: 5.25 } },
+  support: { center: { x: 4, z: 5.25 }, desk: { x: 4, z: 3.25 }, look: { x: 4, y: 1.2, z: 5.25 } }
+};
+function qaFrames() {
+  const out = [];
+  for (const [room, v] of Object.entries(QA_ROOM_VIEWS)) {
+    const north = v.center.z < 0;
+    const corridorZ = north ? -1.4 : 1.4;
+    const windowAngle = north ? 0.785 : -0.785;
+    out.push({ room, kind: 'entry', x: v.center.x, y: 1.62, z: north ? 1.0 : -1.0, lx: v.center.x, ly: 1.3, lz: v.center.z, fov: 60 });
+    out.push({ room, kind: 'desk-1m', x: v.desk.x, y: 1.62, z: corridorZ, lx: v.center.x, ly: 1.15, lz: v.center.z, fov: 55 });
+    out.push({ room, kind: 'window-45', x: v.center.x + Math.sin(windowAngle) * 3.2, y: 1.62, z: v.center.z + Math.cos(windowAngle) * 3.2, lx: v.center.x + Math.sin(windowAngle) * 6, ly: 2.1, lz: v.center.z + Math.cos(windowAngle) * 6, fov: 55 });
+    out.push({ room, kind: 'face', x: v.desk.x + 0.18, y: 1.62, z: corridorZ, lx: v.desk.x, ly: 1.55, lz: v.center.z, fov: 40 });
+  }
+  return out;
+}
 
 const QUERY = (() => { try { return new URLSearchParams(window.location.search); } catch (e) { return null; } })();
 const QUALITY_OVERRIDE = (QUERY && QUERY.get('quality')) || readStoredOverride();
@@ -32,9 +77,14 @@ const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2,
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 const easeInCubic = (t) => t * t * t;
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
-function baseFov() { return state.deptId === 'all' ? 42 : 50; }
+function baseFov() {
+  // Portrait phones get a wider vertical field of view so a 42° horizontal
+  // editorial frame is not cropped into a close-up of two shoulders.
+  const a = camera && camera.aspect ? camera.aspect : 1.6;
+  return a < 0.85 ? 50 : 42;
+}
 
-const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0, timing: {}, debugOverlay: false, engine: null };
+const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0, timing: {}, debugOverlay: false, engine: null, bench: null, benchResult: null };
 window.addEventListener('error', (ev) => { dbg.errors.push(String(ev.message || ev.error || 'error')); });
 window.addEventListener('unhandledrejection', (ev) => { dbg.errors.push(String(ev.reason || 'rejection')); });
 /* Named load marks so boot cost is measurable instead of guessed. */
@@ -43,7 +93,7 @@ function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'und
 
 let renderer, scene, camera, realism, caps, profileInfo;
 let mats, K, arch, screenManager, characters, runtime;
-let startupOrg = null, startupUI = null, dialogueUI = null;
+let startupOrg = null, startupUI = null, dialogueUI = null, peopleUI = null, portraitStudio = null, boardUI = null;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
 let loopStarted = false;
@@ -53,7 +103,7 @@ const state = {
   identityId: 'startup', deptId: 'all', entered: false, transitioning: false, inspecting: false,
   introActive: false, tour: false, helpOpen: false, ready: false
 };
-const orbit = { yaw: 0, pitch: 0.48, dist: 6.4 };
+const orbit = { yaw: 0.55, pitch: 0.24, dist: 5.6 };
 const camLook = new THREE.Vector3(0, 1.3, 2.75);
 const cam = { mode: 'boot', intro: null, transition: null, tourTime: 0, tourDuration: 32 };
 const player = { x: 0, z: 2.75, yaw: 0, vx: 0, vz: 0, radius: 0.34, group: null };
@@ -66,7 +116,25 @@ let drag = null;
 const dialogue = {
   active: false, ch: null, profile: null, role: null, name: null, title: null, room: null,
   dir: new THREE.Vector3(0, 0, 1), camPos: new THREE.Vector3(), camLook: new THREE.Vector3(),
-  voiceOn: true, busy: false, wasTalking: false, genericUtt: null
+  voiceOn: true, busy: false, wasTalking: false, genericUtt: null, speechTimer: null, prevView: null
+};
+let activeRoomFocus = null;
+let syncClient = null;
+/* Scene state shared by the time slider, guided tour, presets and share links. */
+const TIME_KEY = 'oneRoom.time.v1';
+const timeByScene = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TIME_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch (e) { return {}; }
+})();
+let pendingSharedState = decodeRoomHash(typeof location !== 'undefined' ? location.hash : '');
+let presetList = loadPresets();
+let accentTimer = 7;
+let timeGuardTimer = null;
+const tourState = {
+  active: false, index: 0, t: 0, stops: null, stopDuration: 6, switching: false,
+  targetPos: new THREE.Vector3(), targetLook: new THREE.Vector3(), targetFov: 44
 };
 const _dlgTop = new THREE.Vector3(), _dlgBot = new THREE.Vector3(), _dlgPos = new THREE.Vector3(), _dlgLook = new THREE.Vector3();
 const _dlgPerp = new THREE.Vector3(), _dlgProj = new THREE.Vector3(), _dlgFwd = new THREE.Vector3();
@@ -85,9 +153,25 @@ const ui = new UI({
     const i = order.indexOf(realism ? realism.profile.id : 'medium');
     setQuality(order[(i + 1) % order.length]);
   },
-  onHelpOpen: () => { state.helpOpen = true; },
+  onHelpOpen: () => { state.helpOpen = true; if (cam.mode === 'screen' || (boardUI && boardUI.isOpen())) closeBoardFocus(); },
   onHelpClose: () => { state.helpOpen = false; },
-  onDebug: () => { toggleDebug(); }
+  onDebug: () => { toggleDebug(); },
+  onTimeChange: (hour) => setRoomTime(hour),
+  onVolume: (v) => { roomAudio.setVolume(v); ui.setAudioUI(roomAudio.snapshot()); },
+  onMuteToggle: () => { roomAudio.setMuted(!roomAudio.muted); ui.setAudioUI(roomAudio.snapshot()); },
+  onPresetSave: (name) => { saveRoomPreset(name); },
+  onPresetLoad: (id) => { loadRoomPreset(id); },
+  onPresetRename: (id) => {
+    const p = presetList.find((x) => x.id === id); if (!p) return;
+    const name = window.prompt('Rename preset', p.name);
+    if (name != null) { p.name = String(name).trim().slice(0, 40) || p.name; savePresets(presetList); ui.setPresetList(presetList); }
+  },
+  onPresetDelete: (id) => { presetList = presetList.filter((x) => x.id !== id); savePresets(presetList); ui.setPresetList(presetList); },
+  onShare: () => { shareRoomLink(); },
+  onTour: () => { if (cam.mode === 'tour') exitTour(false); else startGuidedTour(0); },
+  onTourPrev: () => tourGo(-1),
+  onTourNext: () => tourGo(1),
+  onTourExit: () => exitTour(true)
 });
 ui.setupIdentityNav(IDENTITIES);
 ui.setIdentity(getIdentity('startup'), 'all');
@@ -95,6 +179,28 @@ dialogueUI = new NpcDialoguePanel({
   onClose: closeNpcDialogue,
   onSend: (text) => sendDialogueMessage(text),
   onToggleVoice: (on) => setDialogueVoice(on)
+});
+peopleUI = new PeoplePanel({
+  getNpcs: () => npcPeopleList(),
+  getCachedPhoto: (profileId) => cachedNpcPhoto(profileId),
+  renderPhoto: (profileId) => renderNpcPhoto(profileId),
+  onAddSkill: (profileId, skill) => addNpcSkill(profileId, skill),
+  onRemoveSkill: (profileId, skill) => removeNpcSkill(profileId, skill),
+  onOpen: () => { try { keys.clear(); } catch (e) { /* noop */ } if (cam.mode === 'screen' || (boardUI && boardUI.isOpen())) closeBoardFocus(); }
+});
+boardUI = new BoardPanel({
+  onClose: () => closeBoardFocus(),
+  onCheck: (item) => {
+    _liveBaseAt = 0;
+    const data = boardProcessData(item, { log: true });
+    try { screenManager.redraw(item.id); } catch (e) { /* noop */ }
+    return data;
+  },
+  onNext: (item) => {
+    try { screenManager.cycle(item.id); } catch (e) { /* noop */ }
+    return boardProcessData(item, { log: false });
+  },
+  getData: (item) => boardProcessData(item, { log: false })
 });
 ui.setLoading(0.02, 'Preparing the room');
 
@@ -137,6 +243,16 @@ async function init() {
 
   mats = createMaterials(profile);
   mark('materials');
+  // QA 02B/03A: load the CC0 Poly Haven PBR sets from the official files API in
+  // the background. The procedural materials are complete and stay in use until
+  // (and unless) a set arrives; any failure is recorded in pbrReport().
+  const pbrMax = profile.texture.scale >= 1 ? 1024 : 512;
+  applyPolyHavenPbr(mats, { maxSize: pbrMax }).then((res) => {
+    if (res && res.loaded && res.loaded.length && realism) realism.notes.push('Poly Haven PBR: ' + res.loaded.map((x) => x.id).join(', '));
+    // New floor/surface maps can change the frame's highlight budget; guard the
+    // exposure again if the visitor is already standing in the room.
+    guardExposure();
+  }).catch(() => null);
   ui.setLoading(0.16, 'Raising the architecture');
   await nextFrame();
 
@@ -150,11 +266,14 @@ async function init() {
   await nextFrame();
 
   screenManager = new ScreenManager();
+  screenManager.setLiveProvider((spec) => liveBoardProvider(spec));
   K = createFurnitureKit(mats, screenManager);
   realism.setupComposer();
 
   // characters
   characters = new CharacterSystem(scene, renderer, { profile });
+  ui.setLoading(0.36, 'Loading the team and motion clips');
+  await nextFrame();
   try {
     const charInfo = await characters.load((p, label) => { ui.setLoading(0.36 + 0.46 * p, label); });
     dbg.characters = charInfo; dbg.clips = charInfo.clips || [];
@@ -187,6 +306,9 @@ async function init() {
   mark('layout');
   state.identityId = identity.id; state.deptId = 'all';
   ui.setIdentity(identity, 'all');
+  ui.setTimeUI(arch ? arch.timeHour : 12);
+  ui.setAudioUI(roomAudio.snapshot());
+  ui.setPresetList(presetList);
   state.ready = true; dbg.ready = true;
 
   // Mission 07 — Startup World organisation brain and its in-room HQ surface.
@@ -194,11 +316,32 @@ async function init() {
   // WorkSystem activity hooks; it does not replace any existing ONE ROOM HUD.
   try {
     if (runtime && runtime.work) {
-      startupOrg = new StartupOrg(runtime);
+      startupOrg = new StartupOrg(runtime, {
+        onBlueprintApplied: (bp, meta) => {
+          // A live AIGAMERIA analysis finished after the room was built: rebuild
+          // the Startup World layout with the new rooms/roles/staff if visible.
+          if (!dbg.ready || !state.entered || state.transitioning) return;
+          if (state.identityId === 'startupworld') {
+            try { instantSwitch('startupworld', 'all'); } catch (e) { /* layout stays usable */ }
+            if (startupUI) { try { startupUI.render(); } catch (e2) { /* noop */ } }
+          }
+          dbg.warnings.push('startup blueprint applied: ' + (bp && bp.rooms ? bp.rooms.length : 0) + ' rooms, ' + (bp && bp.staff ? bp.staff.length : 0) + ' staff (' + ((meta && meta.source) || 'api') + ')');
+        }
+      });
       startupUI = new StartupWorldUI(startupOrg, {
         autoOpen: !STILL_MODE, showPill: !STILL_MODE,
         getState: () => ({ entered: state.entered, identity: state.identityId, dept: state.deptId, transitioning: state.transitioning, ready: dbg.ready }),
-        onSwitchRoom: (roomId) => { instantSwitch('startupworld', roomId || 'all'); return true; }
+        onSwitchRoom: (roomId) => {
+          // 04B: switching rooms in Startup World only moves the camera and the
+          // interaction bounds of the existing layout; it never reloads the
+          // world, duplicates objects or adds generic NPCs. Custom rooms from
+          // the API blueprint fall back to the validated instant switch.
+          if (state.identityId === 'startupworld' && activeLayout && activeLayout.identityId === 'startupworld') {
+            if (focusStartupRoom(roomId || 'all')) return true;
+            instantSwitch('startupworld', roomId || 'all'); return true;
+          }
+          instantSwitch('startupworld', roomId || 'all'); return true;
+        }
       });
     }
   } catch (err) {
@@ -249,6 +392,7 @@ function enterStillMode() {
   camera.fov = parseFloat(q.get('fov') || '60');
   camera.updateProjectionMatrix();
   camera.lookAt(lx, ly, lz);
+  guardExposure();
   dbg.still = true;
 }
 
@@ -304,11 +448,24 @@ function applyIdentityVisuals(identity) {
   if (arch) {
     arch.applyArchPreset(identity.arch);
     arch.applyLighting(identity.lighting);
+    // Each identity remembers its own time-of-day setting.
+    const th = Number.isFinite(+timeByScene[identity.id]) ? +timeByScene[identity.id] : 12;
+    arch.applyTimeOfDay(th);
+    if (ui && ui.setTimeUI) ui.setTimeUI(th);
     // The indirect probe follows the identity: each room reflects its own
     // palette and its own window wall instead of a shared stock environment.
     if (realism) realism.buildInteriorProbe(identity.lighting, identity.arch, { windowGain: identity.arch === 'techlab' ? 1.15 : 1 });
   }
+  try { roomAudio.setScene(identity.id, identity.id === 'startupworld' ? (state.deptId || 'all') : 'all'); } catch (e) { /* audio optional */ }
   if (characters && characters.available && runtime && runtime.player) characters.setIdentityPalette(runtime.player, identity);
+}
+
+/* Highlight-only exposure guard for a settled interior camera. It closes the
+   aperture when the bright end of the frame clips (gain <= 1) and never opens
+   it up, so an authored identity exposure stays the ceiling of the grade. */
+function guardExposure() {
+  if (!realism || !state.entered || state.introActive || state.transitioning) return null;
+  return realism.calibrateExposure({ targetHigh: 0.88, maxGain: 1 });
 }
 
 function collectInteractions(root) {
@@ -333,7 +490,7 @@ function createLayout(identity, deptId) {
   if (runtime && runtime.ready) {
     engineStats = runtime.setLayout({
       identityId: identity.id, deptId: built.mode === 'all' ? 'all' : built.dept.id,
-      identity, colliders: built.colliders, seats: built.seats || [], characters: built.characters,
+      identity, colliders: built.colliders, seats: built.seats || [], workstations: built.workstations || [], characters: built.characters,
       spawn: built.spawn, parent: scene, maxNpc, castLimit
     });
     if (engineStats && engineStats.nav && !engineStats.nav.success) dbg.warnings.push('navmesh build failed: ' + engineStats.nav.error);
@@ -430,13 +587,34 @@ function teleportPlayer(x, z, ry = 0) {
 }
 function resetOrbit(layout) {
   const v = layout && layout.view;
-  orbit.yaw = v ? v.yaw : 0; orbit.pitch = v ? v.pitch : 0.48; orbit.dist = v ? v.dist : 6.4;
+  // Startup World overview: a raised over-the-shoulder view kept inside the
+  // open room front so dropped ceilings and dividers never block the corridor.
+  const startupAll = !v && state.identityId === 'startupworld' && state.deptId === 'all' && !activeRoomFocus;
+  orbit.yaw = v ? v.yaw : (startupAll ? 1.38 : 0.55);
+  orbit.pitch = v ? v.pitch : (startupAll ? 0.3 : 0.24);
+  orbit.dist = v ? v.dist : (startupAll ? 4.4 : 5.6);
+}
+/* Editorial three-quarter look: inside a focused Startup World room the camera
+   aims at the room's focal centre, otherwise slightly ahead of the visitor. */
+function orbitLookTarget(out) {
+  if (activeRoomFocus && QA_ROOM_VIEWS[activeRoomFocus]) {
+    const v = QA_ROOM_VIEWS[activeRoomFocus];
+    return out.set(v.center.x, 1.18, v.center.z);
+  }
+  const anchor = cameraPlayerAnchor();
+  return out.set(anchor.x, 1.34, anchor.z - 0.45);
 }
 function snapOrbitCamera() {
   resetOrbit(activeLayout);
-  camera.position.copy(orbitDesired());
+  const desired = orbitDesired();
+  orbitLookTarget(camLook);
+  // Same clearance rule as live orbit: a wall/column between the look target
+  // and camera pulls the shot forward instead of hiding the subject.
+  const safe = runtime ? runtime.cameraClearance(camLook, desired) : desired;
+  if (safe && safe.x !== undefined) camera.position.set(safe.x, safe.y, safe.z);
+  else camera.position.copy(desired);
   camera.fov = baseFov(); camera.updateProjectionMatrix();
-  camLook.set(player.x, 1.3, player.z); camera.lookAt(camLook);
+  camera.lookAt(camLook);
 }
 
 /* =========================================================
@@ -445,6 +623,15 @@ function snapOrbitCamera() {
 function onEnterRoom() {
   if (!dbg.ready || state.entered) return;
   state.entered = true;
+  // 11C: audio starts only after Enter; before entering the room stays silent.
+  try {
+    roomAudio.start();
+    roomAudio.setScene(state.identityId, state.identityId === 'startupworld' ? (state.deptId || 'all') : 'all');
+    ui.setAudioUI(roomAudio.snapshot());
+  } catch (e) { /* audio optional */ }
+  // One-time AIGAMERIA startup analysis at the first entry. A saved blueprint
+  // (localStorage or the server JSON file) is reused; no second API call.
+  if (startupOrg) { try { Promise.resolve(startupOrg.ensureBlueprint()).catch(() => null); } catch (e) { /* blueprint is optional */ } }
   const ae = document.activeElement; if (ae && ae.blur) ae.blur();
   const appEl = document.getElementById('app'); if (appEl) appEl.scrollTop = 0;
   ui.hideGate();
@@ -496,10 +683,20 @@ function finishIntro() {
   state.introActive = false;
   cam.intro = null; cam.mode = 'orbit';
   ui.el.hud.classList.remove('is-intro');
-  camera.fov = 42; camera.updateProjectionMatrix();
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
   resetOrbit(activeLayout);
   camLook.set(player.x, 1.3, player.z);
+  // Show the title card for the space just entered, then let it fade.
+  try {
+    const idn = getIdentity(state.identityId);
+    ui.setChapter(idn, state.deptId === 'all' ? null : idn.depts.find((d) => d.id === state.deptId));
+  } catch (e) { /* chapter card is optional */ }
   dbg.enteredAt = performance.now() / 1000;
+  guardExposure();
+  if (pendingSharedState) {
+    const ps = pendingSharedState; pendingSharedState = null;
+    try { if (applyRoomState(ps)) ui.toast('Shared room restored from the link.', 2800); } catch (e) { /* stay in the default room */ }
+  }
 }
 
 /* =========================================================
@@ -522,6 +719,8 @@ function onDepartmentClick(deptId) {
 function beginTransition(kind, identity, deptId, instant = false) {
   if (state.transitioning) return;
   if (dialogue.active) closeNpcDialogue();
+  if (boardUI && boardUI.isOpen()) closeBoardFocus();
+  if (cam.mode === 'screen') closeBoardFocus();
   state.transitioning = true;
   transitionSerial++;
   state.inspecting = false;
@@ -604,6 +803,7 @@ function finishTransition() {
   const identity = getIdentity(state.identityId);
   const dept = state.deptId === 'all' ? null : getDept(identity, state.deptId);
   ui.toast(dept ? ('Now inside <b>' + dept.name + '</b>') : ('<b>' + identity.allTitle + '</b> — ' + identity.tagline), 3200);
+  guardExposure();
 }
 
 function forceEndTransition() {
@@ -616,36 +816,223 @@ function forceEndTransition() {
 }
 
 /* =========================================================
-   CINEMATIC OVERVIEW
+   GUIDED CINEMATIC TOUR (90 seconds, 15 stops)
    ========================================================= */
-function onCinematicClick() {
-  if (!state.entered || state.transitioning || state.introActive) return;
+function buildTourStops() {
+  if (tourState.stops) return tourState.stops;
+  const stops = [];
+  const identities = IDENTITIES.filter((i) => i.id !== 'startupworld');
+  for (const idn of identities) {
+    stops.push({
+      identityId: idn.id, deptId: 'all',
+      kicker: idn.chapterKicker,
+      title: idn.allTitle,
+      sub: idn.allSub,
+      cam: { pos: [0, 3.35, 7.0], look: [0, 1.35, -1.2], fov: 44 }
+    });
+  }
+  const startup = getIdentity('startup');
+  for (const d of startup.depts) {
+    stops.push({
+      identityId: 'startup', deptId: d.id,
+      kicker: 'STARTUP OFFICE · ' + d.num,
+      title: d.name,
+      sub: d.tagline,
+      cam: { pos: [0, 2.35, 5.9], look: [0, 1.25, 0], fov: 44 }
+    });
+  }
+  stops.push({
+    identityId: 'startupworld', deptId: 'all',
+    kicker: 'UNIFIED STARTUP WORLD',
+    title: 'The Whole Startup World',
+    sub: 'Six rooms, one shared company brain, one autonomous team and a living digital twin of the company.',
+    cam: { pos: [4.13, 2.66, 0.95], look: [0, 1.34, -0.3], fov: 50 }
+  });
+  tourState.stops = stops;
+  return stops;
+}
+function applyTourStop(index, instant = false) {
+  const stops = buildTourStops();
+  if (!stops.length) return;
+  tourState.index = ((index % stops.length) + stops.length) % stops.length;
+  tourState.t = 0;
+  const stop = stops[tourState.index];
+  const prevPos = camera.position.clone(), prevLook = camLook.clone(), prevFov = camera.fov;
+  if (state.identityId !== stop.identityId || state.deptId !== stop.deptId) {
+    tourState.switching = true;
+    try { instantSwitch(stop.identityId, stop.deptId); } catch (e) { /* keep current layout */ }
+    tourState.switching = false;
+  }
+  cam.mode = 'tour'; state.tour = true; tourState.active = true;
+  tourState.targetPos.set(stop.cam.pos[0], stop.cam.pos[1], stop.cam.pos[2]);
+  tourState.targetLook.set(stop.cam.look[0], stop.cam.look[1], stop.cam.look[2]);
+  tourState.targetFov = stop.cam.fov || 44;
+  if (instant) {
+    camera.position.copy(tourState.targetPos);
+    camLook.copy(tourState.targetLook);
+    camera.lookAt(camLook);
+    camera.fov = tourState.targetFov; camera.updateProjectionMatrix();
+  } else {
+    // Keep the outgoing shot as the dolly start so stop changes ease across.
+    camera.position.copy(prevPos);
+    camLook.copy(prevLook);
+    camera.lookAt(camLook);
+    camera.fov = prevFov; camera.updateProjectionMatrix();
+  }
+  ui.setTourOpen(true);
+  ui.setTourStop(stop, tourState.index, stops.length);
+}
+function startGuidedTour(index = 0) {
+  if (!state.entered || state.transitioning || state.introActive) return false;
   if (dialogue.active) closeNpcDialogue();
-  if (cam.mode === 'tour') { exitTour(); return; }
-  if (cam.mode !== 'orbit') return;
   if (ui.isInspectorOpen()) ui.closeInspector(true);
   hidePrompt(); keys.clear(); player.vx = 0; player.vz = 0;
-  cam.mode = 'tour'; cam.tourTime = 0; state.tour = true;
-  ui.el.cinematicBtn.classList.add('is-on');
-  const sp = ui.el.cinematicBtn.querySelector('span'); if (sp) sp.textContent = 'Exit Tour';
-  ui.toast('Cinematic overview — click the room, press <b>Esc</b> or any movement key to return.', 3600);
+  buildTourStops();
+  applyTourStop(index, true);
+  try { roomAudio.door(0); } catch (e) { /* noop */ }
+  return true;
+}
+function tourGo(delta) {
+  if (!tourState.active) return false;
+  applyTourStop(tourState.index + delta, true);
+  return true;
+}
+function onCinematicClick() {
+  if (!state.entered || state.transitioning || state.introActive) return;
+  if (cam.mode === 'tour') { exitTour(); return; }
+  if (cam.mode !== 'orbit') return;
+  startGuidedTour(0);
 }
 function exitTour(showToast = false) {
-  if (cam.mode !== 'tour') return;
+  if (cam.mode !== 'tour' && !tourState.active) return;
+  tourState.active = false;
   cam.mode = 'orbit'; state.tour = false;
-  ui.el.cinematicBtn.classList.remove('is-on');
-  const sp = ui.el.cinematicBtn.querySelector('span'); if (sp) sp.textContent = 'Cinematic';
-  camLook.copy(new THREE.Vector3(player.x, 1.34, player.z));
+  ui.setTourOpen(false);
+  if (activeLayout) { resetOrbit(activeLayout); snapOrbitCamera(); }
+  else camLook.set(player.x, 1.34, player.z);
   if (showToast) ui.toast('Back with your character.', 1800);
 }
 function updateTour(dt) {
-  cam.tourTime = (cam.tourTime + dt) % cam.tourDuration;
-  const a = cam.tourTime * (Math.PI * 2 / cam.tourDuration) - 0.35;
-  const px = Math.sin(a) * 10.8, pz = 1.75 + Math.cos(a) * 5.4, py = 4.2 + Math.sin(a * 2) * 0.34;
-  camera.position.set(px, Math.max(2.4, py), pz);
-  camLook.set(Math.sin(a * 0.5) * 0.5, 1.55, -0.7 + Math.cos(a * 0.7) * 0.4);
+  if (!tourState.active || !tourState.stops) return;
+  tourState.t += dt;
+  const k = 1 - Math.exp(-3.4 * Math.min(dt, 0.08));
+  camera.position.lerp(tourState.targetPos, k);
+  camLook.lerp(tourState.targetLook, k);
   camera.lookAt(camLook);
-  if (camera.fov !== 44) { camera.fov = 44; camera.updateProjectionMatrix(); }
+  const f = tourState.targetFov || 44;
+  if (Math.abs(camera.fov - f) > 0.02) { camera.fov += (f - camera.fov) * k; camera.updateProjectionMatrix(); }
+  if (tourState.t >= tourState.stopDuration) {
+    if (tourState.index >= tourState.stops.length - 1) {
+      exitTour(false);
+      ui.toast('Guided tour complete — you are back in control.', 3600);
+    } else {
+      applyTourStop(tourState.index + 1, false);
+    }
+  }
+}
+
+/* =========================================================
+   TIME OF DAY, AMBIENCE ACCENTS, PRESETS & SHARE LINKS
+   ========================================================= */
+function setRoomTime(hour, persist = true) {
+  let h = ((Number(hour) % 24) + 24) % 24;
+  if (!Number.isFinite(h)) h = 12;
+  if (arch) arch.applyTimeOfDay(h);
+  if (ui && ui.setTimeUI) ui.setTimeUI(h);
+  if (persist && state.identityId) {
+    timeByScene[state.identityId] = +h.toFixed(2);
+    try { localStorage.setItem(TIME_KEY, JSON.stringify(timeByScene)); } catch (e) { /* private mode */ }
+  }
+  clearTimeout(timeGuardTimer);
+  timeGuardTimer = setTimeout(() => { if (realism && state.entered && !state.introActive && !state.transitioning) guardExposure(); }, 140);
+  return h;
+}
+function triggerAmbientAccent() {
+  if (!roomAudio.ctx || roomAudio.muted) return;
+  let nearest = null, best = 7.5;
+  for (const it of activeInteractions) {
+    if (!it || !it.position) continue;
+    const d = Math.hypot(it.position.x - player.x, it.position.z - player.z);
+    if (d < best) { best = d; nearest = it; }
+  }
+  if (!nearest) return;
+  const room = state.identityId === 'startupworld' ? (activeRoomFocus || state.deptId || 'all') : state.identityId;
+  const pools = {
+    startupworld: ['keyboard', 'phone', 'murmur'], ceo: ['phone', 'coffee'], rnd: ['keyboard'],
+    product: ['keyboard'], marketing: ['phone', 'keyboard', 'murmur'], finance: ['keyboard', 'phone'],
+    support: ['phone', 'keyboard'], startup: ['keyboard', 'coffee', 'phone'], techlab: ['keyboard', 'phone'],
+    psychology: ['coffee', 'murmur'], hq: ['phone', 'coffee']
+  };
+  const pool = pools[room] || pools.startup;
+  const kind = pool[Math.floor(Math.random() * pool.length)];
+  const pan = clamp((nearest.position.x - player.x) / 6, -1, 1) * 0.5;
+  roomAudio.accent(kind, pan, best);
+}
+function captureRoomState() {
+  return {
+    identityId: state.identityId,
+    deptId: state.deptId,
+    roomFocus: activeRoomFocus || 'all',
+    x: +player.x.toFixed(2), z: +player.z.toFixed(2), yaw: +player.yaw.toFixed(2),
+    orbitYaw: +orbit.yaw.toFixed(3), orbitPitch: +orbit.pitch.toFixed(3), orbitDist: +orbit.dist.toFixed(2),
+    timeHour: arch ? +arch.timeHour.toFixed(2) : 12
+  };
+}
+function applyRoomState(ps) {
+  if (!ps || !ps.identityId) return false;
+  const targetDept = ps.deptId || 'all';
+  if (state.identityId !== ps.identityId || state.deptId !== targetDept) {
+    if (!instantSwitch(ps.identityId, targetDept)) return false;
+  }
+  if (ps.identityId === 'startupworld') {
+    if (ps.roomFocus && ps.roomFocus !== 'all') focusStartupRoom(ps.roomFocus);
+    else focusStartupRoom('all');
+  }
+  if (Number.isFinite(+ps.timeHour)) setRoomTime(+ps.timeHour, true);
+  if (Number.isFinite(+ps.x) && Number.isFinite(+ps.z)) teleportPlayer(+ps.x, +ps.z, Number(ps.yaw) || 0);
+  const hasOrbit = Number.isFinite(+ps.orbitYaw) && Number.isFinite(+ps.orbitPitch) && Number.isFinite(+ps.orbitDist);
+  if (hasOrbit) { orbit.yaw = +ps.orbitYaw; orbit.pitch = +ps.orbitPitch; orbit.dist = +ps.orbitDist; }
+  else if (!activeRoomFocus && activeLayout) resetOrbit(activeLayout);
+  cam.mode = 'orbit';
+  camera.position.copy(orbitDesired());
+  camLook.copy(orbitLookTarget(new THREE.Vector3()));
+  camera.lookAt(camLook);
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
+  if (realism) guardExposure();
+  return true;
+}
+function saveRoomPreset(name) {
+  const preset = makePreset(name, captureRoomState());
+  presetList = [preset, ...presetList].slice(0, 24);
+  savePresets(presetList);
+  ui.setPresetList(presetList);
+  if (ui.el.presetName) ui.el.presetName.value = '';
+  ui.toast('Saved room preset <b>' + String(preset.name).replace(/[<>&]/g, '') + '</b>.', 2400);
+  return preset;
+}
+function loadRoomPreset(id) {
+  const p = presetList.find((x) => x.id === id);
+  if (!p) return false;
+  const ok = applyRoomState(p);
+  if (ok) ui.toast('Loaded preset <b>' + String(p.name).replace(/[<>&]/g, '') + '</b>.', 2400);
+  return ok;
+}
+function shareRoomLink() {
+  const hash = encodeRoomHash(captureRoomState());
+  let url = '';
+  try {
+    history.replaceState(null, '', location.pathname + location.search + hash);
+    url = location.href;
+  } catch (e) { url = hash; }
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(
+      () => ui.toast('Room link copied to clipboard.', 2600),
+      () => ui.toast('Room state is in the address bar — copy the link.', 3400)
+    );
+  } else {
+    ui.toast('Room state is in the address bar — copy the link.', 3400);
+  }
+  return url;
 }
 
 /* =========================================================
@@ -698,12 +1085,17 @@ function bindInput(canvas) {
     const code = ev.code;
     if (code === 'Escape') {
       if (dialogue.active) { closeNpcDialogue(); return; }
+      if (boardUI && boardUI.isOpen()) { closeBoardFocus(); return; }
+      if (cam.mode === 'screen') { closeBoardFocus(); return; }
+      if (peopleUI && peopleUI.isOpen()) { peopleUI.close(); return; }
       if (ui.isHelpOpen()) { ui.closeHelp(); return; }
       if (ui.isInspectorOpen()) { ui.closeInspector(true); return; }
       if (cam.mode === 'tour') { exitTour(true); return; }
       return;
     }
     if (dialogue.active) return;
+    if (peopleUI && peopleUI.isOpen()) return;
+    if (cam.mode === 'screen') return;
     if (ui.isHelpOpen()) return;
     if (!state.entered) {
       if ((code === 'Enter' || code === 'Space') && dbg.ready) { ev.preventDefault(); onEnterRoom(); }
@@ -711,11 +1103,40 @@ function bindInput(canvas) {
     }
     if (code === 'KeyE' && !ev.repeat) { ev.preventDefault(); if (cam.mode === 'tour') { exitTour(true); return; } if (!ui.isInspectorOpen() && promptTarget) openInspection(promptTarget); return; }
     if (code === 'KeyC' && !ev.repeat) { toggleCinematicKey(); return; }
+    // Motion review keys: M toggles the selected-skeleton overlay, P pauses
+    // the fixed clock, N advances one fixed step while paused.
+    if (code === 'KeyM' && !ev.repeat) {
+      ev.preventDefault();
+      if (runtime) {
+        const d = runtime.motionDebug;
+        const next = !d.enabled;
+        runtime.setMotionDebug({ enabled: next });
+        if (next) { dbg.debugOverlay = true; ui.setDebug(true); }
+        ui.toast('Motion review ' + (next ? 'on · M off · P pause · N step' : 'off'), 2200);
+      }
+      return;
+    }
+    if (code === 'KeyP' && !ev.repeat && runtime && runtime.motionDebug.enabled) {
+      ev.preventDefault();
+      runtime.setMotionPaused(!runtime.motionDebug.paused);
+      ui.toast(runtime.motionDebug.paused ? 'Motion paused · press N to step' : 'Motion resumed', 1600);
+      return;
+    }
+    if (code === 'KeyN' && !ev.repeat && runtime && runtime.motionDebug.paused) {
+      ev.preventDefault();
+      runtime.stepMotionDebug(1);
+      return;
+    }
     if (MOVE_CODES.has(code)) { if (cam.mode === 'tour') exitTour(); keys.add(code); ev.preventDefault(); return; }
     if (code === 'ShiftLeft' || code === 'ShiftRight') keys.add(code);
   });
   window.addEventListener('keyup', (ev) => keys.delete(ev.code));
   window.addEventListener('blur', () => keys.clear());
+  // A background pause or a room switch clears interpolation history; an
+  // ordinary fixed step keeps it. This prevents a catch-up camera jump.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && runtime) runtime.resetInterpolationHistory();
+  });
 }
 function toggleCinematicKey() {
   if (cam.mode === 'tour') exitTour(true); else onCinematicClick();
@@ -724,11 +1145,19 @@ function toggleCinematicKey() {
 /* =========================================================
    PLAYER, CAMERA, PROMPT
    ========================================================= */
+function cameraPlayerAnchor() {
+  const rp = runtime && runtime.player;
+  if (rp && Number.isFinite(rp.renderX) && Number.isFinite(rp.renderZ)) {
+    return { x: rp.renderX, z: rp.renderZ };
+  }
+  return { x: player.x, z: player.z };
+}
 function orbitDesired() {
   const cp = Math.cos(orbit.pitch), d = orbit.dist;
-  let x = player.x + Math.sin(orbit.yaw) * d * cp;
+  const anchor = cameraPlayerAnchor();
+  let x = anchor.x + Math.sin(orbit.yaw) * d * cp;
   let y = 1.36 + Math.sin(orbit.pitch) * d; if (y < 0.7) y = 0.7;
-  let z = player.z + Math.cos(orbit.yaw) * d * cp;
+  let z = anchor.z + Math.cos(orbit.yaw) * d * cp;
   x = clamp(x, -13.2, 13.2);
   z = clamp(z, -8.1, 8.46);
   y = clamp(y, 0.6, 5.9);
@@ -747,10 +1176,24 @@ function readRawInput() {
   if (keys.has('KeyS') || keys.has('ArrowDown')) f -= 1;
   if (keys.has('KeyD') || keys.has('ArrowRight')) s += 1;
   if (keys.has('KeyA') || keys.has('ArrowLeft')) s -= 1;
-  if (ui.joystick.active) { f -= ui.joystick.y; s += ui.joystick.x; }
-  const len = Math.hypot(f, s);
-  if (len > 1) { f /= len; s /= len; }
-  return { f, s, mag: Math.min(1, len) };
+  const keyLen = Math.hypot(f, s);
+  if (keyLen > 1e-4) {
+    // Keyboard is digital: normalise diagonal and keep full pressure.
+    f /= Math.max(1, keyLen); s /= Math.max(1, keyLen);
+    return { f, s, mag: Math.min(1, keyLen), curve: 1 };
+  }
+  if (ui.joystick.active) {
+    let jf = -ui.joystick.y, js = ui.joystick.x;
+    const rawLen = Math.min(1, Math.hypot(jf, js));
+    // One explicit analog curve: dead zone 0.12, then a gentle 1.45 exponent.
+    // Low pressure gives a shorter, slower step; diagonal is never faster.
+    const dead = 0.12;
+    const u = Math.max(0, Math.min(1, (rawLen - dead) / (1 - dead)));
+    const mag = rawLen > dead ? Math.pow(u, 1.45) : 0;
+    if (rawLen > 1e-5) { jf = jf / rawLen * mag; js = js / rawLen * mag; }
+    return { f: jf, s: js, mag, curve: 1.45, deadZone: dead };
+  }
+  return { f: 0, s: 0, mag: 0, curve: 1.45, deadZone: 0.12 };
 }
 
 /* Turns the keyboard / joystick / drag state into the player's desired
@@ -773,9 +1216,13 @@ function updatePlayerControl() {
 
 function updateOrbitCamera(dt) {
   const desired = orbitDesired();
+  const target = orbitLookTarget(_tmpLook);
+  // Keep the camera out of furniture, walls and columns: pull the desired point
+  // toward the look target along the real static boxes before smoothing it.
+  const safe = runtime ? runtime.cameraClearance(target, desired) : desired;
+  const goal = safe && safe.x !== undefined ? new THREE.Vector3(safe.x, safe.y, safe.z) : desired;
   const posK = 1 - Math.exp(-8.5 * dt);
-  camera.position.lerp(desired, posK);
-  const target = _tmpLook.set(player.x, 1.3, player.z);
+  camera.position.lerp(goal, posK);
   camLook.lerp(target, 1 - Math.exp(-10 * dt));
   camera.lookAt(camLook);
   const fov = baseFov();
@@ -785,12 +1232,22 @@ const _tmpLook = new THREE.Vector3();
 
 function hidePrompt() { promptTarget = null; promptId = null; ui.setPrompt(null); }
 
+/* 04B: interactions available in the focused Startup World room. The object
+   set never changes; only the interaction bounds move. */
+function focusedInteractions() {
+  if (!activeRoomFocus || state.identityId !== 'startupworld') return activeInteractions;
+  const v = QA_ROOM_VIEWS[activeRoomFocus];
+  if (!v) return activeInteractions;
+  return activeInteractions.filter((it) => Math.hypot(it.position.x - v.center.x, it.position.z - v.center.z) <= 5.2);
+}
+
 function updatePrompt() {
   const can = state.entered && cam.mode === 'orbit' && !state.transitioning && !state.introActive && !state.inspecting && !ui.isInspectorOpen() && !ui.isHelpOpen();
   if (!can) { if (promptTarget || promptId) hidePrompt(); return; }
   let best = null, bestD = 2.65;
-  for (let i = 0; i < activeInteractions.length; i++) {
-    const it = activeInteractions[i]; const dx = it.position.x - player.x, dz = it.position.z - player.z; const d = Math.hypot(dx, dz);
+  const list = focusedInteractions();
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i]; const dx = it.position.x - player.x, dz = it.position.z - player.z; const d = Math.hypot(dx, dz);
     if (d < bestD) { bestD = d; best = it; }
   }
   if (best) {
@@ -815,6 +1272,10 @@ function api() {
 }
 function openInspection(entry) {
   if (!entry) return;
+  const boardItem = boardItemForEntry(entry);
+  if (boardItem && cam.mode === 'orbit') {
+    if (openBoardFocus(entry, boardItem)) return;
+  }
   if (dialogue.active) closeNpcDialogue();
   state.inspecting = true;
   keys.clear();
@@ -854,10 +1315,498 @@ function dialogueRoomName(profile) {
 }
 
 function dialogueStatusText(source) {
-  const configured = !!(startupOrg && startupOrg.aiStatus && startupOrg.aiStatus().configured);
-  if (source === 'nvidia') return 'NVIDIA · private memory';
+  const status = startupOrg && startupOrg.aiStatus ? startupOrg.aiStatus() : null;
+  const configured = !!(status && status.configured);
+  const label = status ? status.label.split('·')[0].trim() : 'AI';
   if (source === 'local') return configured ? 'Local fallback · private memory' : 'Local specialist · private memory';
-  return configured ? 'NVIDIA ready · private memory' : 'Local specialist · private memory';
+  if (source && source !== 'local' && source !== 'visitor') return label + ' · private memory';
+  return configured ? label + ' ready · private memory' : 'Local specialist · private memory';
+}
+
+/* =========================================================
+   PEOPLE PANEL — live cast, details and added skills
+   ========================================================= */
+function npcRoomLabel(ch, p) {
+  if (p && p.startupRoom) {
+    const room = STARTUP_WORLD_ROOMS.find((r) => r.id === p.startupRoom);
+    if (room) return room.name;
+  }
+  const ident = getIdentity(state.identityId);
+  const deptId = (ch && ch.spec && ch.spec.employeeDept) || (p && p.dept && p.dept[state.identityId]) || null;
+  if (ident && deptId) {
+    const dept = (ident.depts || []).find((d) => d.id === deptId);
+    if (dept) return dept.name;
+  }
+  if (activeLayout && activeLayout.dept && activeLayout.dept.name) return activeLayout.dept.name;
+  return ident ? ident.name : 'This room';
+}
+
+function npcStatusLabel(ch) {
+  if (!ch) return null;
+  if (ch.intent && ch.intent.label) return String(ch.intent.label).replace(/[_-]+/g, ' ');
+  const raw = ch.sm && ch.sm.currentName ? String(ch.sm.currentName) : '';
+  if (!raw) return 'In the room';
+  return raw.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function npcCharacterByProfile(profileId) {
+  if (!runtime || !Array.isArray(runtime.list)) return null;
+  return runtime.list.find((c) => c && c.profile && c.profile.id === profileId) || null;
+}
+
+function cachedNpcPhoto(profileId) {
+  const ch = npcCharacterByProfile(profileId);
+  if (!ch || !portraitStudio) return null;
+  return portraitStudio.cached(ch);
+}
+
+function renderNpcPhoto(profileId) {
+  if (!characters || !characters.clips) return null;
+  const ch = npcCharacterByProfile(profileId);
+  if (!ch) return null;
+  if (!portraitStudio) portraitStudio = new PortraitStudio();
+  return portraitStudio.photoFor(ch, characters.clips);
+}
+
+function npcPeopleList() {
+  if (!runtime || !Array.isArray(runtime.list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const ch of runtime.list) {
+    if (!ch || ch.isPlayer || !ch.profile) continue;
+    const p = ch.profile;
+    const id = String(p.id || ch.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const persona = Object.assign({}, p.persona || {}, ch.persona || {});
+    out.push({
+      id, charId: ch.id,
+      name: p.name || 'Specialist',
+      job: p.startupTitle || p.title || p.profession || 'Specialist',
+      profession: p.profession || p.title || '',
+      title: p.startupTitle || p.title || p.profession || '',
+      room: npcRoomLabel(ch, p),
+      level: p.support ? 'Supporting cast' : (p.seniority ? 'Core team · ' + p.seniority : 'Core team'),
+      status: npcStatusLabel(ch),
+      skills: Array.isArray(p.expertise) ? p.expertise.slice() : [],
+      customSkills: customSkills(id),
+      goals: Array.isArray(p.goals) ? p.goals.slice(0, 6) : [],
+      knowledge: Array.isArray(p.knowledge) ? p.knowledge.slice(0, 6) : [],
+      responsibilities: Array.isArray(p.responsibilities) ? p.responsibilities.slice(0, 6) : [],
+      personality: p.personality || {},
+      persona,
+      model: persona.model || null,
+      voice: p.voice && (p.voice.style || p.voice.gender) ? String(p.voice.style || p.voice.gender) : null
+    });
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name));
+  return out;
+}
+
+function addNpcSkill(profileId, rawSkill) {
+  if (!runtime || !Array.isArray(runtime.list)) return { ok: false, error: 'The room is not ready yet.', skills: [] };
+  const ch = runtime.list.find((c) => c.profile && c.profile.id === profileId);
+  if (!ch) return { ok: false, error: 'This person is no longer in the room.', skills: [] };
+  const res = addCustomSkill(ch.profile, rawSkill);
+  if (res.ok) {
+    try { if (startupOrg) startupOrg.logEvent('npc.skill_added', { role: profileId, skill: res.skill }); } catch (e) { /* log only */ }
+  }
+  return res;
+}
+
+function removeNpcSkill(profileId, rawSkill) {
+  if (!runtime || !Array.isArray(runtime.list)) return { ok: false, error: 'The room is not ready yet.', skills: [] };
+  const ch = runtime.list.find((c) => c.profile && c.profile.id === profileId);
+  if (!ch) return { ok: false, error: 'This person is no longer in the room.', skills: [] };
+  const res = removeCustomSkill(ch.profile, rawSkill);
+  if (res.ok) {
+    try { if (startupOrg) startupOrg.logEvent('npc.skill_removed', { role: profileId, skill: res.skill }); } catch (e) { /* log only */ }
+  }
+  return res;
+}
+
+/* =========================================================
+   LIVE BOARDS — real room data and process checks
+   ========================================================= */
+let _liveBase = null;
+let _liveBaseAt = 0;
+
+function liveBoardRoomName(id) {
+  if (!id) return '';
+  const r = STARTUP_WORLD_ROOMS.find((x) => x.id === id);
+  return r ? r.name : String(id);
+}
+
+function liveClockString(d = new Date()) {
+  try { return d.toLocaleTimeString([], { hour12: false }); } catch (e) { return ''; }
+}
+
+function buildLiveBase() {
+  const nowMs = Date.now();
+  if (_liveBase && nowMs - _liveBaseAt < 400) return _liveBase;
+  _liveBaseAt = nowMs;
+  const now = new Date();
+  const clock = liveClockString(now);
+  const stamp = now.toISOString();
+  if (!runtime || !runtime.work || !startupOrg) {
+    _liveBase = { ready: false, clock, updatedAt: stamp, epoch: nowMs };
+    return _liveBase;
+  }
+  let snap = null;
+  try { snap = startupOrg.snapshot(); } catch (e) { snap = null; }
+  if (!snap) {
+    _liveBase = { ready: false, clock, updatedAt: stamp, epoch: nowMs };
+    return _liveBase;
+  }
+  const identity = getIdentity(state.identityId) || { id: state.identityId, name: state.identityId, depts: [] };
+  let dept = null;
+  try { dept = state.deptId && state.deptId !== 'all' ? getDept(identity, state.deptId) : null; } catch (e) { dept = null; }
+  const cast = [];
+  let working = 0, talking = 0, moving = 0;
+  for (const ch of (runtime.list || [])) {
+    if (!ch || ch.isPlayer || !ch.profile) continue;
+    const p = ch.profile;
+    const anim = ch.anim ? ch.anim.current : null;
+    const stateLabel = npcStatusLabel(ch) || 'In the room';
+    const taskTitle = ch.intent && ch.intent.label ? String(ch.intent.label) : null;
+    const isMoving = /Walk|Run/i.test(String(anim || ''));
+    const isTalking = !isMoving && (/Talk|Listen|Present/i.test(String(anim || '')) || /talk|present|listen/i.test(stateLabel));
+    const isWorking = !isMoving && !isTalking && !!(taskTitle || ch.seat);
+    if (isMoving) moving++; else if (isTalking) talking++; else if (isWorking) working++;
+    cast.push({
+      id: p.id, name: p.name || 'Specialist', title: p.startupTitle || p.title || p.profession || 'Specialist',
+      role: p.profession || '', state: stateLabel, anim,
+      roomId: p.startupRoom || null, roomName: npcRoomLabel(ch, p),
+      currentTask: taskTitle ? { title: taskTitle, status: ch.intent && ch.intent.phase ? String(ch.intent.phase) : 'active' } : null,
+      present: true
+    });
+  }
+  const castById = new Map(cast.map((c) => [c.id, c]));
+  const empById = new Map(EMPLOYEES.map((e) => [e.id, e]));
+  const orgStaffRaw = Array.isArray(snap.staff) ? snap.staff : [];
+  const orgStaffById = new Map(orgStaffRaw.map((s) => [s.id, s]));
+  const nameOf = (id) => {
+    if (!id) return '';
+    if (STARTUP_STAFF_MAP[id] && STARTUP_STAFF_MAP[id].name) return STARTUP_STAFF_MAP[id].name;
+    if (castById.has(id)) return castById.get(id).name;
+    if (empById.has(id)) return empById.get(id).name;
+    if (orgStaffById.has(id)) return orgStaffById.get(id).name;
+    return String(id);
+  };
+  const orgStaff = orgStaffRaw.map((s) => ({
+    id: s.id, name: s.name, title: s.title || s.profession || 'Specialist', role: s.profession || '',
+    state: s.state || 'idle', roomId: s.roomId || null, roomName: s.roomName || liveBoardRoomName(s.roomId),
+    currentTask: s.currentTask || null, present: !!s.present
+  }));
+  const staff = orgStaff.length ? orgStaff : cast;
+  const staffById = new Map(staff.map((s) => [s.id, s]));
+  const roomOf = (id) => (staffById.get(id) && staffById.get(id).roomId) || (castById.get(id) && castById.get(id).roomId) || null;
+  const rawTasks = Array.isArray(snap.tasks && snap.tasks.recent) ? snap.tasks.recent.map((t) => Object.assign({}, t, {
+    assigneeName: nameOf(t.assignee), roomId: roomOf(t.assignee)
+  })) : [];
+  const wfRaw = snap.workflow || null;
+  const wfStages = wfRaw && Array.isArray(wfRaw.stageLog) ? wfRaw.stageLog.map((st) => ({
+    key: st.key, title: st.title || st.key, status: st.status || 'pending',
+    role: st.role || null, roleName: nameOf(st.role), room: st.room || null, roomName: liveBoardRoomName(st.room)
+  })) : [];
+  const shared = {
+    company: snap.company || {}, vision: snap.vision || '', mission: snap.mission || '',
+    priorities: Array.isArray(snap.priorities) ? snap.priorities.map((p) => Object.assign({}, p, { ownerName: nameOf(p.owner) })) : [],
+    decisions: Array.isArray(snap.decisions) ? snap.decisions.map((d) => Object.assign({}, d, { ownerName: nameOf(d.owner) })) : [],
+    products: Array.isArray(snap.products) ? snap.products.map((p) => Object.assign({}, p, { ownerName: nameOf(p.owner) })) : [],
+    customers: snap.customers || {}, market: snap.market || {}, budget: snap.budget || {}, businessPlan: snap.businessPlan || {},
+    documents: Array.isArray(snap.documents) ? snap.documents.map((d) => Object.assign({}, d, { ownerName: nameOf(d.owner) })) : []
+  };
+  const bp = snap.blueprint || {};
+  const budget = shared.budget || {}; const plan = shared.businessPlan || {};
+  const reports = Array.isArray(snap.reports) ? snap.reports.slice() : [];
+  const latest = snap.latestReport ? {
+    title: snap.latestReport.title || snap.latestReport.kind || 'Report',
+    text: String(snap.latestReport.text || '').slice(0, 600),
+    iso: snap.latestReport.iso || null, source: snap.latestReport.source || 'local', kind: snap.latestReport.kind || null
+  } : null;
+  const events = Array.isArray(snap.events) ? snap.events.slice(0, 12).map((e) => ({
+    type: e.type || 'event', label: e.title || e.topic || e.name || e.skill || e.type || 'event',
+    roleName: e.name || nameOf(e.role) || '', iso: e.iso || null, at: e.at
+  })) : [];
+  const knowledge = {
+    count: (snap.knowledge && snap.knowledge.count) || 0,
+    items: Array.isArray(snap.knowledge && snap.knowledge.items)
+      ? snap.knowledge.items.slice(-8).map((k) => ({ title: k.title || k.text || '', authorName: nameOf(k.author) || k.author || '' }))
+      : []
+  };
+  const planBP = snap.blueprint && snap.blueprint.businessPlan ? snap.blueprint.businessPlan : plan;
+  const bpSummary = Object.assign({}, bp, { rooms: (Array.isArray(STARTUP_WORLD_ROOMS) ? STARTUP_WORLD_ROOMS.length : (typeof bp.rooms === 'number' ? bp.rooms : 0)) });
+  _liveBase = {
+    ready: true, clock, updatedAt: stamp, epoch: nowMs,
+    identityId: state.identityId, identityName: identity.name || identity.id,
+    deptId: state.deptId, deptName: dept ? dept.name : (identity.allTitle || identity.name || ''),
+    world: state.identityId === 'startupworld',
+    roomId: activeRoomFocus || (state.identityId === 'startupworld' && state.deptId !== 'all' ? state.deptId : null),
+    roomName: '',
+    companyName: (shared.company && shared.company.name) || 'ONE ROOM',
+    tagline: (shared.company && shared.company.tagline) || '', vision: shared.vision, mission: shared.mission,
+    priorities: shared.priorities, decisions: shared.decisions, products: shared.products,
+    customers: shared.customers, market: shared.market, documents: shared.documents,
+    business: {
+      valueProp: shared.market.differentiation || (shared.company && shared.company.northStar) || shared.mission || '',
+      arrCurrent: planBP.arrCurrent || plan.arrCurrent || '—', arrTarget: planBP.arrTarget || plan.arrTarget || '—',
+      growthTarget: planBP.growthTarget || plan.growthTarget || '—',
+      runwayMonths: budget.runwayMonths || planBP.runwayMonths || plan.runwayMonths || null,
+      monthlyBurn: budget.monthlyBurn || planBP.monthlyBurn || plan.monthlyBurn || null,
+      newProductEnvelope: budget.newProductEnvelope || planBP.newProductEnvelope || plan.newProductEnvelope || null,
+      revenueModel: (bp.finance && bp.finance.revenueModel) || ''
+    },
+    businessPlan: planBP,
+    staff: orgStaff, cast,
+    tasks: {
+      total: (snap.tasks && snap.tasks.total) || 0, completed: (snap.tasks && snap.tasks.completed) || 0,
+      open: (snap.tasks && snap.tasks.open) || 0, deliverables: (snap.tasks && snap.tasks.deliverables) || 0,
+      evidence: (snap.tasks && snap.tasks.evidence) || 0, counts: (snap.tasks && snap.tasks.counts) || {}, recent: rawTasks
+    },
+    workflow: wfRaw ? { running: wfRaw.status === 'running', status: wfRaw.status || 'idle', title: wfRaw.title || 'Workflow', stages: wfStages, activeStage: wfRaw.activeStage || null, liveBar: wfRaw.liveBar || null } : null,
+    reports: reports.map((r) => ({ id: r.id, title: r.title || r.kind || 'Report', source: r.source || 'local', iso: r.iso || null })),
+    report: latest, events, knowledge,
+    capabilities: (bp && bp.capabilities) || { active: [], future: [] },
+    blueprint: bpSummary, blueprintSummary: bp,
+    activity: { npcs: cast.length, working, talking, moving, seats: cast.filter((c) => /seat/i.test(c.state)).length },
+    ai: snap.ai || null
+  };
+  return _liveBase;
+}
+
+function liveBoardProvider(spec = {}) {
+  const base = buildLiveBase();
+  if (!base.ready) return base;
+  const world = !!spec.world || state.identityId === 'startupworld';
+  const roomId = world ? (spec.roomId || activeRoomFocus || (state.deptId !== 'all' ? state.deptId : null)) : null;
+  const castByRoom = roomId ? base.cast.filter((c) => c.roomId === roomId) : base.cast;
+  let staffNow;
+  if (world) {
+    staffNow = roomId ? base.staff.filter((s) => s.roomId === roomId) : base.staff.slice();
+    if (roomId) {
+      const liveById = new Map(castByRoom.map((c) => [c.id, c]));
+      staffNow = staffNow.map((s) => {
+        const live = liveById.get(s.id);
+        return Object.assign({}, s, { present: !!(live || s.present), state: (live && live.state) || s.state, currentTask: (live && live.currentTask) || s.currentTask });
+      });
+    }
+  } else {
+    staffNow = base.cast.slice();
+  }
+  const roomTasks = (() => {
+    if (world && roomId) {
+      const ids = new Set(staffNow.map((s) => s.id));
+      return base.tasks.recent.filter((t) => ids.has(t.assignee) || t.roomId === roomId);
+    }
+    if (!world) {
+      const ids = new Set(base.cast.map((c) => c.id));
+      const mine = base.tasks.recent.filter((t) => ids.has(t.assignee));
+      return mine.length ? mine : base.tasks.recent;
+    }
+    return base.tasks.recent;
+  })();
+  const output = roomId ? roomOutputs.get(roomId, null) : null;
+  const roomName = world
+    ? (roomId ? liveBoardRoomName(roomId) : (base.deptName || base.identityName))
+    : (base.deptName || base.identityName);
+  return Object.assign({}, base, {
+    world, roomId, roomName, staffNow, roomTasks, output,
+    outputRecorded: !!(output && output.status === 'recorded')
+  });
+}
+
+function boardItemForEntry(entry) {
+  if (!entry) return null;
+  const sp = entry.spec || {};
+  if (sp.screenItem) return sp.screenItem;
+  const ud = entry.object && entry.object.userData;
+  if (ud && ud.screenItem) return ud.screenItem;
+  return null;
+}
+
+function boardProcessData(item, opts = {}) {
+  const spec = (item && item.spec) || {};
+  const live = liveBoardProvider(spec);
+  const clock = live.clock || liveClockString();
+  if (!live.ready) {
+    return {
+      title: spec.title || 'Live Board', kicker: 'LIVE BOARD', clock, checkedClock: clock,
+      overall: 'progress', summary: 'Waiting for the room state to load.', checks: [], readout: [], stages: [], tasks: [],
+      report: null, output: null, variant: item ? (item.variant || 0) : 0, sig: 'not-ready~' + clock
+    };
+  }
+  const roomId = live.roomId || null;
+  const world = !!live.world;
+  const staffNow = live.staffNow || [];
+  const present = staffNow.filter((s) => s.present !== false).length;
+  const related = live.roomTasks || [];
+  const relatedCompleted = related.filter((t) => /complete|done|approved|accepted/i.test(String(t.status || ''))).length;
+  const relatedOpen = related.length - relatedCompleted;
+  const tasksAll = live.tasks || {};
+  const wf = live.workflow || null;
+  const wfStages = wf && Array.isArray(wf.stages) ? wf.stages : [];
+  const wfDone = wfStages.filter((s) => /done|complete/i.test(String(s.status || ''))).length;
+  const wfActive = wfStages.find((s) => /active|running|working/i.test(String(s.status || ''))) || null;
+  const output = live.output || null;
+  const outputRecorded = !!(output && output.status === 'recorded');
+  const report = live.report || null;
+  const checks = [
+    { key: 'feed', label: 'Live board feed', status: live.ready ? 'pass' : 'attention', detail: live.ready ? ('Board redrawing from the room state at ' + clock) : 'Room state is not ready yet' },
+    { key: 'team', label: 'Team in room', status: present > 0 ? 'pass' : (staffNow.length > 0 ? 'attention' : 'pending'), detail: staffNow.length ? (present + ' present · ' + staffNow.length + ' in scope') : (world && roomId ? 'No specialist assigned to this room' : 'No people in this room') },
+    { key: 'tasks', label: 'Task progress', status: related.length ? (relatedOpen ? 'active' : 'pass') : 'pending', detail: related.length ? (relatedCompleted + ' done · ' + relatedOpen + ' open' + (world && roomId ? ' in this room' : '')) : ('No tasks assigned yet · ' + (tasksAll.completed || 0) + '/' + (tasksAll.total || 0) + ' in the shared graph') },
+    { key: 'workflow', label: 'Workflow', status: !wf ? 'pending' : (wf.running ? 'active' : (/completed|done/i.test(String(wf.status)) ? 'pass' : (/fail|blocked|stopped/i.test(String(wf.status)) ? 'attention' : 'pending'))), detail: wf ? ((wf.title || 'Workflow') + ' · ' + wfDone + '/' + wfStages.length + ' stages' + (wfActive ? ' · active: ' + (wfActive.title || wfActive.key) : '')) : 'No workflow has been run yet' },
+    { key: 'output', label: 'Room output', status: world && roomId ? (outputRecorded ? 'pass' : 'pending') : 'pending', detail: world && roomId ? (outputRecorded ? String(output.text || '').slice(0, 90) : 'No room output recorded yet') : 'Not bound to a Startup World room' },
+    { key: 'report', label: 'Report', status: report ? 'pass' : 'pending', detail: report ? String(report.title || 'Report') : 'No report saved yet' }
+  ];
+  const attention = checks.some((c) => c.status === 'attention');
+  const allPass = checks.every((c) => c.status === 'pass');
+  const overall = attention ? 'attention' : (allPass ? 'healthy' : 'progress');
+  const passed = checks.filter((c) => c.status === 'pass').length;
+  const activeCount = checks.filter((c) => c.status === 'active').length;
+  const pendingCount = checks.filter((c) => c.status === 'pending').length;
+  const summary = overall === 'healthy'
+    ? (passed + ' of ' + checks.length + ' checks passed — the process is running clean.')
+    : overall === 'attention'
+      ? ('Attention needed: ' + checks.filter((c) => c.status === 'attention').map((c) => c.label).join(', ') + '.')
+      : (passed + ' of ' + checks.length + ' checks passed · ' + activeCount + ' in progress · ' + pendingCount + ' waiting.');
+  const readout = [
+    { label: 'Room', value: live.roomName || live.deptName || '—' },
+    { label: 'Team present', value: present + ' / ' + staffNow.length },
+    { label: 'Tasks', value: (tasksAll.completed || 0) + '/' + (tasksAll.total || 0) + ' done · ' + (tasksAll.open || 0) + ' open' },
+    { label: 'Workflow', value: wf ? ((wf.title || 'Workflow') + ' (' + wfDone + '/' + wfStages.length + ')') : 'none' },
+    { label: 'Room output', value: outputRecorded ? String(output.text || '').slice(0, 80) : (world && roomId ? 'not recorded yet' : '—') },
+    { label: 'Latest report', value: report ? String(report.title || 'Report') : 'none' }
+  ];
+  if (/finance|ceo|strategy/i.test(String(spec.kind || '')) || /finance|ceo/i.test(String(roomId || ''))) {
+    const b = live.business || {};
+    readout.push({ label: 'ARR', value: (b.arrCurrent || '—') + ' → ' + (b.arrTarget || '—') });
+    readout.push({ label: 'Runway', value: b.runwayMonths ? (b.runwayMonths + ' months') : '—' });
+  }
+  if (opts.log && startupOrg) {
+    try {
+      startupOrg.logEvent('board.checked', { board: spec.title || 'Live board', room: roomId || null, result: overall, passed, total: checks.length, source: opts.source || 'panel' });
+    } catch (e) { /* log only */ }
+  }
+  const variant = item ? (item.variant || 0) : 0;
+  return {
+    title: spec.title || 'Live Board',
+    kicker: (((live.roomName || live.deptName || 'ONE ROOM') + ' · LIVE BOARD').toUpperCase()),
+    clock, checkedClock: clock, overall, summary, checks, readout,
+    stages: wfStages, tasks: related.slice().reverse(),
+    report, output: (outputRecorded || (world && roomId)) ? output : null,
+    variant,
+    sig: [clock, overall, checks.map((c) => c.status).join('|'), (tasksAll.total || 0), (tasksAll.completed || 0), wf ? wf.status : '', report ? report.title : '', variant, live.roomName, outputRecorded ? (output.updatedAt || 1) : 0].join('~')
+  };
+}
+
+function screenFocusPose(obj) {
+  if (!obj || !camera) return null;
+  try {
+    obj.updateMatrixWorld(true);
+    const center = new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld);
+    const normal = new THREE.Vector3(0, 0, 1).transformDirection(obj.matrixWorld).normalize();
+    let w = 2, h = 1.2;
+    const params = obj.geometry && obj.geometry.parameters;
+    if (params && Number(params.width) > 0 && Number(params.height) > 0) { w = Number(params.width); h = Number(params.height); }
+    const scale = new THREE.Vector3(); obj.getWorldScale(scale);
+    w *= Math.abs(scale.x) || 1; h *= Math.abs(scale.y) || 1;
+    const fov = 48;
+    const vf = fov * Math.PI / 180;
+    const aspect = camera.aspect || (window.innerWidth / Math.max(1, window.innerHeight));
+    const tanV = Math.tan(vf / 2), tanH = tanV * aspect;
+    const fitH = (h / 2) / tanV * 1.05;
+    const fitW = (w / 2) / tanH * 0.8;
+    const allPods = !!(activeLayout && activeLayout.mode === 'all');
+    let dist = Math.max(fitH, fitW, 0.5);
+    dist = Math.min(dist, allPods ? 3.2 : 5.2);
+    const pos = center.clone().addScaledVector(normal, dist);
+    pos.y = Math.max(0.7, pos.y);
+    // Aim slightly below the board centre so the board sits in the upper part
+    // of the screen, clear of the process panel at the bottom.
+    const look = center.clone(); look.y -= h * 0.18;
+    return { pos, look, fov };
+  } catch (e) { return null; }
+}
+
+function openBoardFocus(entry, item) {
+  const it = item || boardItemForEntry(entry);
+  const mesh = (entry && entry.object) || (it && it.mesh);
+  if (!it || !mesh) return false;
+  if (!state.entered || state.transitioning) return false;
+  if (state.introActive) { try { finishIntro(); } catch (e) { /* noop */ } }
+  if (dialogue.active) closeNpcDialogue();
+  if (ui.isInspectorOpen()) ui.closeInspector(false);
+  if (ui.isHelpOpen()) ui.closeHelp();
+  if (startupUI && startupUI.panelOpen) startupUI.closePanel();
+  if (cam.mode === 'tour') exitTour(false);
+  keys.clear(); hidePrompt();
+  const pose = screenFocusPose(mesh);
+  if (!pose) return false;
+  cam.mode = 'screen';
+  cam.screen = {
+    itemId: it.id, item: it, t: 0, duration: 0.55,
+    fromPos: camera.position.clone(), fromLook: camLook.clone(), toPos: pose.pos, toLook: pose.look, fov: pose.fov
+  };
+  state.inspecting = false;
+  try { screenManager.redraw(it.id); } catch (e) { /* noop */ }
+  const data = boardProcessData(it, { log: true, source: 'open' });
+  if (boardUI) boardUI.open(it, data);
+  return true;
+}
+
+function closeBoardFocus() {
+  if (boardUI) boardUI.close();
+  if (cam.mode === 'screen') {
+    cam.mode = 'orbit';
+    cam.screen = null;
+    const fov = baseFov();
+    if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  }
+  return true;
+}
+
+function updateScreenFocus(dt) {
+  const s = cam.screen;
+  if (!s) { cam.mode = 'orbit'; return; }
+  s.t = Math.min(s.duration, s.t + dt);
+  const e = easeInOutCubic(s.duration > 0 ? s.t / s.duration : 1);
+  camera.position.lerpVectors(s.fromPos, s.toPos, e);
+  camLook.lerpVectors(s.fromLook, s.toLook, e);
+  camera.lookAt(camLook);
+  if (Math.abs(camera.fov - s.fov) > 0.02) { camera.fov = s.fov; camera.updateProjectionMatrix(); }
+}
+
+function pickBoardAt(clientX, clientY) {
+  if (!renderer || !camera) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+  const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(nx, ny), camera);
+  const objs = []; const entries = [];
+  for (const entry of activeInteractions) {
+    const item = boardItemForEntry(entry);
+    if (!item) continue;
+    if (!entry.object || !entry.object.isMesh) continue;
+    objs.push(entry.object); entries.push(entry);
+  }
+  if (!objs.length) return null;
+  const hits = ray.intersectObjects(objs, false);
+  if (!hits.length) return null;
+  if (hits[0].distance > 16) return null;
+  const idx = objs.indexOf(hits[0].object);
+  return idx >= 0 ? entries[idx] : null;
+}
+
+function openBoardById(screenId) {
+  if (!screenManager) return false;
+  const item = screenManager.itemForId(screenId);
+  if (!item) return false;
+  let entry = activeInteractions.find((it) => boardItemForEntry(it) === item) || null;
+  if (!entry && item.mesh) entry = { object: item.mesh, spec: Object.assign({}, item.spec, { screenItem: item }), position: new THREE.Vector3() };
+  return entry ? openBoardFocus(entry, item) : false;
 }
 
 function npcScreenBox(ch, rect) {
@@ -911,11 +1860,13 @@ function findNpcByKey(nameOrId) {
 
 function handleCanvasTap(clientX, clientY) {
   if (!state.entered || dialogue.active || cam.mode !== 'orbit' || state.transitioning || state.introActive) return false;
-  if (state.inspecting || ui.isInspectorOpen() || ui.isHelpOpen()) return false;
+  if (state.inspecting || ui.isInspectorOpen() || ui.isHelpOpen() || (boardUI && boardUI.isOpen())) return false;
   if (startupUI && startupUI.panelOpen) return false;
   const ch = pickNpcAt(clientX, clientY);
-  if (!ch) return false;
-  return openNpcDialogue(ch);
+  if (ch) return openNpcDialogue(ch);
+  const board = pickBoardAt(clientX, clientY);
+  if (board) return openBoardFocus(board, boardItemForEntry(board));
+  return false;
 }
 
 function dialogueSpeak(role, profile, text) {
@@ -925,6 +1876,10 @@ function dialogueSpeak(role, profile, text) {
     try { startupOrg.speak(role, text).catch(() => null); } catch (e) { /* noop */ }
     return;
   }
+  attachSpeechTimeline(ch, text, { rate: 1 });
+  if (dialogue.speechTimer) clearTimeout(dialogue.speechTimer);
+  const dur = (ch.speechTimeline ? ch.speechTimeline.duration : 2) * 1000 + 350;
+  dialogue.speechTimer = setTimeout(() => { if (dialogue.ch === ch) clearSpeechTimeline(ch); }, dur);
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     const synth = window.speechSynthesis; synth.cancel();
@@ -932,7 +1887,8 @@ function dialogueSpeak(role, profile, text) {
     const female = /she|her|female/i.test((profile && profile.pronouns) || '');
     utt.lang = 'en-US'; utt.pitch = female ? 1.08 : 0.94; utt.rate = 1.0;
     ch.talking = true; dialogue.genericUtt = utt;
-    const done = () => { if (dialogue.genericUtt === utt) dialogue.genericUtt = null; if (dialogue.ch === ch) ch.talking = false; };
+    utt.onstart = () => { if (ch.speechTimeline) ch.speechTimeline.startedAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()); };
+    const done = () => { if (dialogue.genericUtt === utt) dialogue.genericUtt = null; if (dialogue.ch === ch) clearSpeechTimeline(ch); };
     utt.onend = done; utt.onerror = done;
     synth.speak(utt);
   } catch (e) { ch.talking = false; }
@@ -962,9 +1918,11 @@ function openNpcDialogue(ch) {
   dialogue.active = true; dialogue.ch = ch; dialogue.profile = profile; dialogue.role = role;
   dialogue.name = name; dialogue.title = title; dialogue.room = room;
   dialogue.dir.copy(dir); dialogue.camPos.copy(camera.position); dialogue.camLook.copy(camLook);
+  dialogue.prevView = { x: player.x, z: player.z, yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist };
   dialogue.busy = false; dialogue.wasTalking = false; dialogue.genericUtt = null;
   dialogue.voiceOn = startupUI ? startupUI.ttsOn !== false : true;
   cam.mode = 'dialogue';
+  try { roomAudio.duck(true); } catch (e) { /* audio optional */ }
   const quick = startupOrg ? startupOrg.dialogueQuick(profile) : ['Who are you?', 'What are you working on?'];
   dialogueUI.open({ name, title, room, quick, voiceOn: dialogue.voiceOn, status: dialogueStatusText(null) });
   const greeting = startupOrg ? startupOrg.greetingForProfile(profile) : `Hello — I'm ${name}.`;
@@ -979,8 +1937,9 @@ function closeNpcDialogue() {
   if (startupOrg) { try { startupOrg.cancelSpeech(); } catch (e) { /* noop */ } }
   if (typeof window !== 'undefined' && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
   dialogue.genericUtt = null;
+  if (dialogue.speechTimer) { clearTimeout(dialogue.speechTimer); dialogue.speechTimer = null; }
   if (ch) {
-    ch.talking = false;
+    clearSpeechTimeline(ch);
     if (runtime) { try { runtime.endDialogue(ch); } catch (e) { /* noop */ } }
   }
   dialogue.active = false; dialogue.ch = null; dialogue.profile = null; dialogue.role = null;
@@ -989,7 +1948,11 @@ function closeNpcDialogue() {
   if (cam.mode === 'dialogue') {
     cam.mode = 'orbit';
     const fov = baseFov(); if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    // 11B: return to the view the visitor had before the conversation.
+    if (dialogue.prevView) { orbit.yaw = dialogue.prevView.yaw; orbit.pitch = dialogue.prevView.pitch; orbit.dist = dialogue.prevView.dist; }
   }
+  dialogue.prevView = null;
+  try { roomAudio.duck(false); } catch (e) { /* audio optional */ }
   document.body.classList.remove('is-dialogue');
   return true;
 }
@@ -1000,7 +1963,7 @@ function setDialogueVoice(on) {
     if (startupOrg) { try { startupOrg.cancelSpeech(); } catch (e) { /* noop */ } }
     if (typeof window !== 'undefined' && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
     dialogue.genericUtt = null;
-    if (dialogue.ch) dialogue.ch.talking = false;
+  if (dialogue.ch) { if (dialogue.speechTimer) { clearTimeout(dialogue.speechTimer); dialogue.speechTimer = null; } clearSpeechTimeline(dialogue.ch); }
   }
 }
 
@@ -1013,6 +1976,7 @@ async function sendDialogueMessage(raw) {
   if (typeof window !== 'undefined' && window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
   if (ch) { ch.talking = false; runtime.updateDialogue(ch, camera.position.x, camera.position.z); }
   dialogueUI.addLine('user', text);
+  try { roomAudio.typing(0); } catch (e) { /* noop */ }
   dialogueUI.setBusy(true); dialogueUI.setThinking(true);
   let res = null;
   try {
@@ -1038,6 +2002,28 @@ async function sendDialogueMessage(raw) {
   return true;
 }
 
+function _dialoguePointBlocked(x, z) {
+  if (!activeLayout || !activeLayout.colliders) return false;
+  for (const c of activeLayout.colliders) {
+    const dx = x - c.x, dz = z - c.z;
+    const cos = Math.cos(-(c.ry || 0)), sin = Math.sin(-(c.ry || 0));
+    const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
+    if (Math.abs(lx) < c.hw + 0.12 && Math.abs(lz) < c.hd + 0.12) return true;
+  }
+  return false;
+}
+function _dialogueSegmentBlocked(ax, az, bx, bz) {
+  if (!activeLayout || !activeLayout.colliders) return false;
+  for (let i = 1; i <= 8; i++) {
+    const t = i / 9;
+    if (_dialoguePointBlocked(ax + (bx - ax) * t, az + (bz - az) * t)) return true;
+  }
+  return false;
+}
+function _prefersReducedMotion() {
+  try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+}
+
 function updateDialogueCamera(dt) {
   const ch = dialogue.ch;
   if (!ch) { closeNpcDialogue(); return; }
@@ -1048,25 +2034,182 @@ function updateDialogueCamera(dt) {
   const dist = seated ? 1.6 : 1.95; const side = 0.42;
   const dir = dialogue.dir;
   _dlgPerp.set(-dir.z, 0, dir.x);
-  _dlgPos.set(
-    ch.x + dir.x * dist + _dlgPerp.x * side,
-    Math.max(0.78, _dlgTop.y + 0.03),
-    ch.z + dir.z * dist + _dlgPerp.z * side
-  );
-  _dlgPos.x = clamp(_dlgPos.x, -13.0, 13.0); _dlgPos.z = clamp(_dlgPos.z, -7.9, 8.2); _dlgPos.y = clamp(_dlgPos.y, 0.65, 2.3);
+  // 11B: try the preferred side, then the other side, then a closer framing,
+  // keeping the face camera out of furniture/walls.
+  let chosen = null;
+  for (const [d, sd, lift] of [[dist, side, 0.03], [dist, -side, 0.03], [dist * 0.82, side, 0.03], [dist, side, 0.45]]) {
+    const cx = clamp(ch.x + dir.x * d + _dlgPerp.x * sd, -13.0, 13.0);
+    const cz = clamp(ch.z + dir.z * d + _dlgPerp.z * sd, -7.9, 8.2);
+    const cy = clamp(Math.max(0.78, _dlgTop.y + lift), 0.65, 2.3);
+    const cand = { x: cx, y: cy, z: cz };
+    if (!_dialoguePointBlocked(cx, cz) && !_dialogueSegmentBlocked(ch.x, ch.z, cx, cz)) { chosen = cand; break; }
+    if (!chosen) chosen = cand;
+  }
+  _dlgPos.set(chosen.x, chosen.y, chosen.z);
   _dlgLook.set(ch.x, _dlgTop.y - 0.08, ch.z);
+  const reduced = _prefersReducedMotion();
   const step = Math.min(0.1, Math.max(0.001, dt || 0.016));
-  dialogue.camPos.lerp(_dlgPos, 1 - Math.exp(-6.5 * step));
-  dialogue.camLook.lerp(_dlgLook, 1 - Math.exp(-9 * step));
+  if (reduced) { dialogue.camPos.copy(_dlgPos); dialogue.camLook.copy(_dlgLook); }
+  else {
+    dialogue.camPos.lerp(_dlgPos, 1 - Math.exp(-6.5 * step));
+    dialogue.camLook.lerp(_dlgLook, 1 - Math.exp(-9 * step));
+  }
   camera.position.copy(dialogue.camPos); camLook.copy(dialogue.camLook); camera.lookAt(camLook);
   if (camera.fov !== 36) { camera.fov = 36; camera.updateProjectionMatrix(); }
   // The employee turns to face the visitor and reacts with the talking pose.
   runtime.updateDialogue(ch, camera.position.x, camera.position.z);
 }
 
+/* 04B: camera-only Startup World room focus. All objects stay in the same
+   layout; only camera, player anchor and interaction bounds change. */
+function focusStartupRoom(roomId) {
+  if (!dbg.ready || state.identityId !== 'startupworld' || !activeLayout) return false;
+  if (dialogue.active) closeNpcDialogue();
+  if (state.transitioning) return false;
+  const id = roomId || 'all';
+  if (id === 'all') {
+    activeRoomFocus = null;
+    teleportPlayer(activeLayout.spawn.x, Math.min(activeLayout.spawn.z, 4.2), 0);
+    cam.mode = 'orbit'; resetOrbit(activeLayout); snapOrbitCamera();
+    if (realism) guardExposure();
+    if (startupUI) { try { startupUI.render(); } catch (e) { /* noop */ } }
+    try { ui.setChapter(getIdentity(state.identityId), null); } catch (e) { /* noop */ }
+    try { roomAudio.setScene('startupworld', 'all'); } catch (e) { /* noop */ }
+    return true;
+  }
+  const v = QA_ROOM_VIEWS[id];
+  if (!v) return false;
+  activeRoomFocus = id;
+  // Hero framing from the corridor: the visitor stands just inside the room,
+  // the camera sits across the corridor looking through the door at the room's
+  // focal wall (three-quarter over-the-shoulder, editorial lens).
+  const north = v.center.z < 0;
+  const corridorZ = north ? 0.9 : -0.9;
+  const px = v.center.x - 0.7;
+  const pz = clamp(v.center.z + (north ? 2.15 : -2.15), -6.2, 7.0);
+  teleportPlayer(px, pz, 0);
+  cam.mode = 'orbit';
+  const camX = v.center.x + 0.35;
+  const dx = camX - px, dz = corridorZ - pz;
+  const horiz = Math.hypot(dx, dz);
+  const dy = 1.9 - 1.36;
+  orbit.yaw = Math.atan2(dx, dz);
+  orbit.pitch = Math.asin(dy / Math.hypot(horiz, dy));
+  orbit.dist = Math.hypot(horiz, dy);
+  camera.position.copy(orbitDesired());
+  orbitLookTarget(camLook); camera.lookAt(camLook);
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
+  if (realism) guardExposure();
+  try { roomAudio.setScene('startupworld', id); roomAudio.door(0); } catch (e) { /* noop */ }
+  if (realism && realism.profile.rank > 0) {
+    try { realism.captureRoomProbe(id, { x: v.center.x, y: 1.6, z: v.center.z }); } catch (e) { /* palette probe fallback */ }
+  }
+  if (startupUI) { try { startupUI.render(); } catch (e) { /* noop */ } }
+  try {
+    const idn = getIdentity(state.identityId);
+    ui.setChapter(idn, (idn.depts || []).find((d) => d.id === id) || null);
+  } catch (e) { /* chapter card is optional */ }
+  dbg.warnings.push('startup room focus ' + id);
+  return true;
+}
+
 /* =========================================================
    MAIN LOOP
    ========================================================= */
+let detailLodNextAt = 0;
+let whiteProbeWaiters = [];
+function resolveWhiteProbe() {
+  if (!whiteProbeWaiters.length || !renderer) return;
+  let result = null;
+  try {
+    const glCanvas = renderer.domElement;
+    const c = document.createElement('canvas');
+    c.width = 160; c.height = Math.max(60, Math.round(160 * glCanvas.height / Math.max(1, glCanvas.width)));
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(glCanvas, 0, 0, c.width, c.height);
+    const d = x.getImageData(0, 0, c.width, c.height).data;
+    let white = 0, total = c.width * c.height, sum = [0, 0, 0];
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      sum[0] += r; sum[1] += g; sum[2] += b;
+      if (r > 250 && g > 250 && b > 250) white++;
+    }
+    result = {
+      width: c.width, height: c.height, total, white,
+      whiteFraction: +(white / Math.max(1, total)).toFixed(4),
+      meanRgb: sum.map(v => Math.round(v / Math.max(1, total))),
+      threshold: 250, profile: realism ? realism.profile.id : null,
+      at: new Date().toISOString()
+    };
+  } catch (e) { result = { error: String(e && e.message ? e.message : e) }; }
+  const waiters = whiteProbeWaiters; whiteProbeWaiters = [];
+  for (const resolve of waiters) resolve(result);
+}
+function requestWhiteProbe() {
+  return new Promise((resolve) => {
+    if (!renderer) return resolve(null);
+    whiteProbeWaiters.push(resolve);
+    setTimeout(() => {
+      const i = whiteProbeWaiters.indexOf(resolve);
+      if (i >= 0) { whiteProbeWaiters.splice(i, 1); resolve(null); }
+    }, 2500);
+  });
+}
+function motionUiRectReport() {
+  const pick = (sel, name) => {
+    const el = typeof document !== 'undefined' ? document.querySelector(sel) : null;
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    return { name, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  const items = [
+    pick('.topbar', 'topbar'), pick('#chapter', 'chapter'), pick('#toast.is-show', 'toast'),
+    pick('#deptDock', 'dock'), pick('.joystick', 'joystick'),
+    pick('#interactPrompt:not(.is-hidden)', 'prompt'),
+    pick('#debugStats:not(.is-hidden)', 'debugStats'),
+    pick('#studioPanel:not(.is-hidden)', 'studioPanel'),
+    pick('#peoplePanel:not(.is-hidden) .people-card', 'peopleCard'),
+    pick('#boardPanel:not(.is-hidden) .board-card', 'boardCard')
+  ].filter(Boolean);
+  const overlaps = [];
+  for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+    const a = items[i], b = items[j];
+    const ix = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    if (ix > 2 && iy > 2) overlaps.push({ a: a.name, b: b.name, area: ix * iy, overlap: [ix, iy] });
+  }
+  return {
+    viewport: { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio || 1, splitView: window.innerWidth > window.innerHeight && window.innerHeight <= 540 },
+    items, overlaps,
+    safe: { topbarClearOfToast: !overlaps.some(o => (o.a === 'topbar' && o.b === 'toast') || (o.a === 'toast' && o.b === 'topbar')),
+      toastClearOfControls: !overlaps.some(o => ['toast', 'prompt', 'joystick', 'dock'].includes(o.a) && ['toast', 'prompt', 'joystick', 'dock'].includes(o.b)) }
+  };
+}
+function updateCharacterDetail(now) {
+  if (!runtime || !characters || typeof characters.upgradeCharacterDetail !== 'function') return;
+  if (now < detailLodNextAt) return;
+  detailLodNextAt = now + 0.9;
+  const hero = characters.rb && characters.rb.heroDetail && characters.rb.heroDetail.name;
+  if (!hero) return;
+  let best = null, bestD = Infinity;
+  for (const ch of runtime.list) {
+    if (!ch || ch.rbModel !== hero || !ch.group) continue;
+    const d = Math.hypot((ch.renderX ?? ch.x) - camera.position.x, (ch.renderZ ?? ch.z) - camera.position.z);
+    if (d < bestD) { bestD = d; best = ch; }
+  }
+  if (!best) return;
+  // Hysteresis: full model only for a close shot; return to the lighter tier
+  // after the camera leaves, so the budget is not held by an off-screen hero.
+  if (bestD < 2.6 && best.detailLevel !== 'high') {
+    Promise.resolve(characters.upgradeCharacterDetail(best, 'high')).catch(() => false);
+  } else if (bestD > 6.2 && best.detailLevel === 'high') {
+    Promise.resolve(characters.upgradeCharacterDetail(best, 'mid')).catch(() => false);
+  }
+}
+
 function tick(ts) {
   try { tickInner(ts); }
   catch (err) {
@@ -1078,15 +2221,46 @@ function tick(ts) {
 
 function tickInner(ts) {
   const now = ts * 0.001;
-  let rawDt = dbg.lastTs ? now - dbg.lastTs : 0.016; dbg.lastTs = now;
-  if (!(rawDt > 0)) rawDt = 0.001;
-  if (rawDt > 0.1) rawDt = 0.1;
+  let measuredRawDt = dbg.lastTs ? now - dbg.lastTs : 0.016; dbg.lastTs = now;
+  if (!(measuredRawDt > 0)) measuredRawDt = 0.001;
+  const rawDt = Math.min(measuredRawDt, 0.1);
   const dt = rawDt > 0.06 ? 0.06 : rawDt;
   const animDt = rawDt;
 
+  // 01C benchmark recorder: warm-up is excluded, then every raw frame delta,
+  // draw call, triangle count, pass count and texture estimate is accumulated.
+  const bm = dbg.bench;
+  if (bm) {
+    bm.elapsed += measuredRawDt;
+    if (bm.elapsed >= bm.warmup && !bm.recording) { bm.recording = true; bm.samples = []; bm.triSamples = []; bm.drawSamples = []; }
+    if (bm.recording) {
+      bm.samples.push(measuredRawDt * 1000);
+      if (realism) { bm.triSamples.push(realism.renderer.info.render.triangles); bm.drawSamples.push(realism.renderer.info.render.calls); }
+      if (bm.elapsed >= bm.warmup + bm.duration) {
+        const n = bm.samples.length || 1;
+        const sorted = bm.samples.slice().sort((a, b) => a - b);
+        const avgMs = bm.samples.reduce((a, b) => a + b, 0) / n;
+        const stats = realism ? realism.stats() : null;
+        dbg.benchResult = {
+          profile: realism ? realism.profile.id : null,
+          device: { ua: navigator.userAgent, dpr: window.devicePixelRatio, cores: navigator.hardwareConcurrency || 0, screen: [window.innerWidth, window.innerHeight] },
+          warmupSec: bm.warmup, durationSec: bm.duration, frames: n,
+          avgFps: +(1000 / Math.max(0.001, avgMs)).toFixed(1), avgFrameMs: +avgMs.toFixed(2),
+          p50Ms: +sorted[Math.floor(n * 0.5)].toFixed(2), p95Ms: +sorted[Math.min(n - 1, Math.floor(n * 0.95))].toFixed(2),
+          maxMs: +sorted[n - 1].toFixed(2),
+          trianglesAvg: Math.round(bm.triSamples.reduce((a, b) => a + b, 0) / Math.max(1, bm.triSamples.length)),
+          drawCallsAvg: Math.round(bm.drawSamples.reduce((a, b) => a + b, 0) / Math.max(1, bm.drawSamples.length)),
+          renderPasses: stats ? stats.renderPasses : null, passNames: stats ? stats.passNames : [],
+          textureMB: stats ? stats.textureMB : null, textures: stats ? stats.textures : null,
+          profileStable: !(realism && realism.degraded), at: new Date().toISOString()
+        };
+        dbg.bench = null;
+      }
+    }
+  }
   // frame timing
   dbg.acc += dt; dbg.frameCount++;
-  if (realism) realism.sampleFrame(rawDt);
+  if (realism) realism.sampleFrame(measuredRawDt);
   if (dbg.acc >= 0.5) {
     dbg.fps = Math.round(dbg.frameCount / dbg.acc); dbg.frameCount = 0; dbg.acc = 0;
     if (dbg.enteredAt && !dbg.degraded && now - dbg.enteredAt > 8 && cam.mode === 'orbit') {
@@ -1102,16 +2276,44 @@ function tickInner(ts) {
   else if (cam.mode === 'tour') updateTour(rawDt);
   else if (cam.mode === 'orbit') updateOrbitCamera(rawDt);
   else if (cam.mode === 'dialogue') updateDialogueCamera(rawDt);
+  else if (cam.mode === 'screen') updateScreenFocus(rawDt);
 
   if (cam.mode !== 'transition' && state.transitioning) updateTransition(rawDt);
 
-  if (runtime) runtime.update(animDt);
+  if (runtime) {
+    // Sampling priority needs the real camera: a distant worker held in a
+    // close shot stays at full rate, while off-screen far bodies can step down.
+    runtime.setViewContext({
+      x: camera.position.x, y: camera.position.y, z: camera.position.z,
+      tx: camLook.x, tz: camLook.z, fov: camera.fov, aspect: camera.aspect,
+      width: window.innerWidth, height: window.innerHeight
+    });
+    runtime.update(measuredRawDt, measuredRawDt);
+    updateCharacterDetail(now);
+  }
+  // 11C: footsteps follow real movement and stay silent while standing still.
+  if (state.entered && roomAudio.ctx) {
+    const last = dbg._lastStepPos || { x: player.x, z: player.z, t: 0 };
+    const moved = Math.hypot(player.x - last.x, player.z - last.z);
+    dbg._lastStepPos = { x: player.x, z: player.z };
+    if (moved > 0.04 && cam.mode === 'orbit' && !state.transitioning) {
+      dbg._stepAcc = (dbg._stepAcc || 0) + moved;
+      if (dbg._stepAcc >= 0.72) { dbg._stepAcc = 0; roomAudio.footstep(Math.min(2, moved / Math.max(0.001, animDt)), Math.sin(orbit.yaw) * 0.35); }
+    } else if (moved <= 0.004) dbg._stepAcc = 0;
+  }
+  // Ambient department accents (keyboard, phone, espresso, murmur) fire near
+  // the closest interactive desk/screen, so they follow nearby activity.
+  if (state.entered && roomAudio.ctx && cam.mode === 'orbit' && !state.introActive && !state.transitioning) {
+    accentTimer -= animDt;
+    if (accentTimer <= 0) { accentTimer = 4.5 + Math.random() * 4.5; triggerAmbientAccent(); }
+  }
   if (screenManager) screenManager.update(now, animDt);
   if (arch) arch.update(now, animDt);
   if (state.entered) updatePrompt();
   if (realism && runtime && runtime.list.length) realism.updateNpcContactShadows(runtime.list);
 
   renderAll();
+  resolveWhiteProbe();
   if (dbg.debugOverlay) drawDebugOverlay();
   // debug info updates at 1Hz
   if (Math.floor(now) !== Math.floor(now - dt) && window.ONE_ROOM) updateDrawerDebugInfo();
@@ -1281,6 +2483,129 @@ function drawDebugOverlay() {
       ctx.fillText(who + ' · ' + ch.state + ' · ' + ch.anim + (work ? ' · ' + work.label : '') + (workerState && workerState !== 'idle' ? ' · ' + workerState : ''), cx + 12 * scale, cy - 8 * scale);
     }
   }
+
+  const motionDebug = runtime.motionDebug;
+  if (motionDebug && motionDebug.enabled) {
+    if (motionDebug.characterId === null) {
+      const first = runtime.list.find(c => !c.isPlayer) || runtime.player;
+      if (first) motionDebug.characterId = first.id;
+    }
+    const selected = runtime.byId.get(motionDebug.characterId);
+    if (selected && selected.bones) {
+      selected.group.updateMatrixWorld(true);
+      const B = selected.bones;
+      const qAt = (from, to, color) => {
+        const a = B[from] || (from.endsWith('Forearm') ? B[from.replace('Forearm', 'ForeArm')] : null);
+        const b = B[to] || (to.endsWith('Forearm') ? B[to.replace('Forearm', 'ForeArm')] : null);
+        if (!a || !b) return;
+        a.getWorldPosition(_wv); if (!projectPoint(_wv.x, _wv.y, _wv.z, _p0)) return;
+        b.getWorldPosition(_wv); if (!projectPoint(_wv.x, _wv.y, _wv.z, _p1)) return;
+        ctx.strokeStyle = color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+      };
+      const dotAt = (bone, color, radius) => {
+        if (!bone) return null;
+        bone.getWorldPosition(_wv);
+        if (!projectPoint(_wv.x, _wv.y, _wv.z, _p0)) return null;
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(_p0.x, _p0.y, radius, 0, Math.PI * 2); ctx.fill();
+        return { x: _wv.x, y: _wv.y, z: _wv.z };
+      };
+      // Skeleton: spine/head green, legs amber, arms blue; knee/wrist markers.
+      for (const [from, to, color] of [
+        ['Hips', 'Spine', '#7dff9b'], ['Spine', 'Head', '#7dff9b'],
+        ['Hips', 'LeftThigh', '#ffcb70'], ['LeftThigh', 'LeftLeg', '#ffcb70'], ['LeftLeg', 'LeftFoot', '#ffcb70'],
+        ['Hips', 'RightThigh', '#ffcb70'], ['RightThigh', 'RightLeg', '#ffcb70'], ['RightLeg', 'RightFoot', '#ffcb70'],
+        ['Bip01_L_UpperArm', 'Bip01_L_Forearm', '#70d8ff'], ['Bip01_L_Forearm', 'LeftHand', '#70d8ff'],
+        ['Bip01_R_UpperArm', 'Bip01_R_Forearm', '#70d8ff'], ['Bip01_R_Forearm', 'RightHand', '#70d8ff']
+      ]) qAt(from, to, color);
+      // Contact points: toe (cyan) and heel (violet), pelvis (green), root (magenta).
+      dotAt(B.LeftToe_End || B.Bip01_L_Toe0, '#35e8ff', 3);
+      dotAt(B.RightToe_End || B.Bip01_R_Toe0, '#35e8ff', 3);
+      dotAt(B.LeftFoot, '#b388ff', 3);
+      dotAt(B.RightFoot, '#b388ff', 3);
+      dotAt(B.LeftLeg, '#ffcb70', 2.5);
+      dotAt(B.RightLeg, '#ffcb70', 2.5);
+      dotAt(B.LeftHand, '#70d8ff', 2.5);
+      dotAt(B.RightHand, '#70d8ff', 2.5);
+      dotAt(B.Hips || B.Bip01_Pelvis, '#5cff8a', 4);
+      if (projectPoint(selected.renderX ?? selected.x, selected.renderY || 0, selected.renderZ ?? selected.z, _p0)) {
+        ctx.strokeStyle = 'rgba(255, 96, 210, 0.95)'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(_p0.x - 7, _p0.y); ctx.lineTo(_p0.x + 7, _p0.y);
+        ctx.moveTo(_p0.x, _p0.y - 7); ctx.lineTo(_p0.x, _p0.y + 7);
+        ctx.stroke();
+      }
+      // Hand targets (magenta) and actual fingertip/wrist link.
+      for (const side of ['left', 'right']) {
+        const target = selected.handTargets && selected.handTargets[side];
+        const hand = B[side === 'left' ? 'LeftHand' : 'RightHand'];
+        if (!target || !hand) continue;
+        hand.getWorldPosition(_wv);
+        if (!projectPoint(_wv.x, _wv.y, _wv.z, _p0) || !projectPoint(target.x, target.y, target.z, _p1)) continue;
+        ctx.strokeStyle = '#ff72d2'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+        ctx.beginPath(); ctx.arc(_p1.x, _p1.y, 4, 0, Math.PI * 2); ctx.stroke();
+      }
+      // Gaze target line (white) if a valid attention point exists.
+      if (selected.gazeTarget && selected.gazeTarget.visible && selected.gazeTarget.world) {
+        const gw = selected.gazeTarget.world;
+        const head = B.Head || B.Bip01_Head;
+        if (head) {
+          head.getWorldPosition(_wv);
+          if (projectPoint(_wv.x, _wv.y, _wv.z, _p0) && projectPoint(gw.x, gw.y, gw.z, _p1)) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.strokeRect(_p1.x - 4, _p1.y - 4, 8, 8);
+          }
+        }
+      }
+      // The selected seat's local cushion edges / back line.
+      if (selected.seat) {
+        const s = selected.seat, g = s.geometry || {};
+        const cs = Math.cos(s.ry || 0), sn = Math.sin(s.ry || 0);
+        const P = (lx, lz, y) => ({ x: s.x + lx * cs + lz * sn, y, z: s.z - lx * sn + lz * cs });
+        const front = P(0, g.frontZ || 0.3, s.y), back = P(0, g.backZ || -0.25, s.y + (g.backHeight || 0.4));
+        const l = P(-(g.cushionHalfWidth || 0.24), 0, s.y), r = P(g.cushionHalfWidth || 0.24, 0, s.y);
+        if (projectPoint(front.x, front.y, front.z, _p0) && projectPoint(back.x, back.y, back.z, _p1)) {
+          ctx.strokeStyle = '#ffb347'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+        }
+        if (projectPoint(l.x, l.y, l.z, _p0) && projectPoint(r.x, r.y, r.z, _p1)) {
+          ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(_p0.x, _p0.y); ctx.lineTo(_p1.x, _p1.y); ctx.stroke();
+        }
+      }
+      const action = selected.anim && selected.anim.current ? selected.anim.clip(selected.anim.current) : null;
+      const raw = runtime.motionDiagnostics.report();
+      const realClip = selected.anim && selected.anim.clipName ? selected.anim.clipName() : (action && action.getClip ? action.getClip().name : '-');
+      const phase = selected.anim && selected.anim.phase ? selected.anim.phase().toFixed(2) : '0.00';
+      const fc = selected.footContacts || {};
+      const contact = (fc.L && fc.L.locked ? 'L:' + fc.L.mode + ' ' + (fc.L.lastSlip || 0).toFixed(3) : '') +
+        (fc.R && fc.R.locked ? ' R:' + fc.R.mode + ' ' + (fc.R.lastSlip || 0).toFixed(3) : '');
+      const lines = [
+        'motion #' + selected.id + ' · ' + (selected.sm ? selected.sm.currentName : 'player') + ' · ' + (motionDebug.paused ? 'PAUSED (P/N)' : 'live (P pause)'),
+        'state ' + (selected.sm ? selected.sm.time.toFixed(2) : '0.00') + 's · logical ' + (selected.anim ? selected.anim.current : '-') + ' · real clip ' + realClip,
+        'clip t ' + (action ? action.time.toFixed(2) : '0.00') + 's · phase ' + phase + ' · weight ' + (action && action.getEffectiveWeight ? action.getEffectiveWeight().toFixed(2) : '-') + ' · speed ' + (selected.speed || 0).toFixed(2) + ' / ' + (selected.goal && selected.goal.speed ? selected.goal.speed.toFixed(2) : '-') + ' m/s',
+        'raw frame ' + raw.rawFrameMs.p50 + '/' + raw.rawFrameMs.p95 + '/' + raw.rawFrameMs.max + ' ms · sim ' + runtime.time.toFixed(2) + 's · LOD 1/' + (selected.lodDiv || 1) + ' · cam ' + (Number.isFinite(selected.cameraDistance) ? selected.cameraDistance.toFixed(1) : '-') + 'm',
+        'seat ' + (selected.seat ? selected.seat.id + ' ' + (selected.seat.phase || '') + ' · hip y ' + (selected.seat.y || 0).toFixed(2) : '-') +
+          ' · contact ' + (contact.trim() || 'free') + ' · recovery ' + (selected.recoverCount || 0),
+        'gaze ' + (selected.gazeTarget ? (selected.gazeTarget.target || 'idle') + ' yaw ' + (selected.gazeTarget.yaw || 0).toFixed(2) + ' head ' + (selected.gazeTarget.headYaw || 0).toFixed(2) + ' ' + (selected.gazeTarget.visible ? 'visible' : 'lost') : '-'),
+        'intent ' + (selected.intent ? (selected.intent.taskId + ' · ' + (selected.intent.label || '')) : '-') +
+          ' · yield ' + (selected.yieldInfo ? selected.yieldInfo.action + (selected.yieldInfo.blocking ? ' @' + selected.yieldInfo.blocking : '') : 'clear'),
+        'M off · P pause/step clock · N one fixed step · colors: capsule blue, root pink, hips green, toes cyan, heels violet, targets magenta'
+      ];
+      const panelW = Math.min(w - 16, 390);
+      const panelH = lines.length * 13 + 12;
+      ctx.fillStyle = 'rgba(8, 12, 18, 0.88)'; ctx.fillRect(8, 8, panelW, panelH);
+      ctx.font = '10px ui-monospace, Menlo, monospace'; ctx.fillStyle = '#fff';
+      for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], 16, 23 + i * 13);
+      ctx.lineWidth = 1;
+    }
+  }
+
   // Seat anchors: the registered seat surface, its facing and who holds it.
   for (const s of snap.seats) {
     if (!projectPoint(s.x, s.y, s.z, _p0)) continue;
@@ -1321,6 +2646,8 @@ function drawDebugOverlay() {
       'bodies ' + info.characters + ' (npcs ' + info.npcs + ') · working ' + working + ' · walking ' + walking + ' · seated ' + seated + ' · grounded ' + grounded,
       'lowest foot bone y ' + (isFinite(lowestFoot) ? lowestFoot.toFixed(3) : '-') + ' m · capsule gap ' + PHYS.groundOffset.toFixed(2) + ' m',
       'colliders ' + (info.colliders.length) + ' static · ' + info.recoveries.length + ' recoveries · ' + info.violations.length + ' interaction faults',
+      'raw frame ms p95 ' + info.frame.rawTiming.rawFrameMs.p95 + ' · max ' + info.frame.rawTiming.rawFrameMs.max + ' · fixed steps ' + info.frame.lastFixedSteps,
+      'motion capture ' + (info.frame.rawTiming.capturing ? 'ON' : 'off') + ' · frames ' + info.frame.rawTiming.capturedFrames + ' · poses ' + info.frame.rawTiming.capturedPoses,
       'blue capsule · pink render root · green hips · feet green/amber · yellow nav · white workstation · diamond seat'
     ];
     ui.el.debugStats.textContent = lines.join('\n');
@@ -1330,7 +2657,20 @@ function drawDebugOverlay() {
 /* Adaptive fallback steps the whole profile down one level, so what the user is
    told in the HUD is always what is actually rendering. */
 function degradeGraphics() {
-  if (dbg.degraded || !realism) return;
+  if (!realism) return;
+  // First a cheap, reversible step: cut far effects (dust, half shaft opacity,
+  // distant decor, two extra casters) while contact shadows, face and near
+  // motion stay at full quality. Only sustained low frames step the profile.
+  if (!realism.farReduced) {
+    if (realism.reduceFarEffects()) {
+      dbg.farReduced = true;
+      applyProfileToScene();
+      ui.setQuality(profileReport());
+      ui.toast('Far effects reduced to hold frame rate.', 3600);
+      return;
+    }
+  }
+  if (dbg.degraded) return;
   if (!realism.degrade()) { dbg.degraded = true; return; }
   dbg.degraded = true;
   pixelRatio = realism.pixelRatio;
@@ -1354,6 +2694,10 @@ function applyProfileToScene() {
     arch.applyLighting(getIdentity(state.identityId).lighting);
   }
   if (runtime) runtime.applyProfile(p);
+  // configureRenderer/applyLighting reset toneMappingExposure to the authored
+  // value; recalibrate so a profile change or adaptive step-down never blows
+  // out the floor again.
+  guardExposure();
 }
 
 function profileReport() {
@@ -1370,8 +2714,8 @@ function setQuality(id, persist = true) {
   const next = getProfile(id);
   if (next.id === realism.profile.id) return false;
   realism.profile = next;
-  realism.degraded = false; realism.degradeReason = null;
-  dbg.degraded = false;
+  realism.degraded = false; realism.degradeReason = null; realism.farReduced = false;
+  dbg.degraded = false; dbg.farReduced = false;
   profileInfo = { id: next.id, source: 'manual', reason: 'chosen in the quality control' };
   applyProfileToScene();
   pixelRatio = realism.pixelRatio;
@@ -1406,12 +2750,14 @@ function instantSwitch(identityId, deptId = 'all') {
   if (dialogue.active) closeNpcDialogue();
   const identity = getIdentity(identityId); const target = deptId || 'all';
   if (state.entered && cam.mode === 'intro') { state.introActive = false; cam.intro = null; ui.el.hud.classList.remove('is-intro'); camera.fov = 42; camera.updateProjectionMatrix(); }
-  if (cam.mode === 'tour') exitTour(false);
+  if (cam.mode === 'tour' && !tourState.switching) exitTour(false);
   if (state.transitioning) forceEndTransition();
   if (ui.isInspectorOpen()) ui.closeInspector(false);
   state.inspecting = false;
   removeActiveLayout();
   applyIdentityVisuals(identity);
+  activeRoomFocus = null;
+  try { roomAudio.setScene(identity.id, identity.id === 'startupworld' ? target : 'all'); roomAudio.door(0); } catch (e) { /* noop */ }
   state.identityId = identity.id; state.deptId = target;
   ui.setIdentity(identity, target);
   activeLayout = createLayout(identity, target);
@@ -1424,7 +2770,95 @@ function instantSwitch(identityId, deptId = 'all') {
   ui.hideVeil(); ui.setNavBusy(false); ui.el.hud.classList.remove('is-transforming');
   hidePrompt();
   updateDrawerDebugInfo();
+  if (!STILL_MODE) guardExposure();
   return true;
+}
+
+/* =========================================================
+   MOTION REVIEW SCENARIOS
+   ========================================================= */
+const MOTION_SCENARIOS = {
+  'startup-sofa': {
+    identity: 'startup', dept: 'all', label: 'Startup Office · green sofa · sitter + passer + player',
+    pick: (rt) => rt.list.find(c => !c.isPlayer && c.seat && ['armchair', 'sofa'].includes(c.seat.kind)) ||
+      rt.list.find(c => !c.isPlayer && c.seat && c.seat.kind !== 'deskTask') || rt.list.find(c => !c.isPlayer)
+  },
+  'product-desk': {
+    identity: 'startup', dept: 'product', label: 'Product · desk · keyboard, hands and screen',
+    pick: (rt) => rt.list.find(c => !c.isPlayer && c.workstation && c.seat) ||
+      rt.list.find(c => !c.isPlayer && c.seat) || rt.list.find(c => !c.isPlayer)
+  },
+  'corridor-pass': {
+    identity: 'startup', dept: 'all', label: 'Startup corridor · walker passing the player',
+    pick: (rt) => rt.list.find(c => !c.isPlayer && c.role === 'walker') ||
+      rt.list.find(c => !c.isPlayer && !c.seat) || rt.list.find(c => !c.isPlayer)
+  }
+};
+function motionScenarioInfo() {
+  return Object.keys(MOTION_SCENARIOS).map(name => ({ name, identity: MOTION_SCENARIOS[name].identity, dept: MOTION_SCENARIOS[name].dept, label: MOTION_SCENARIOS[name].label }));
+}
+function stageMotionScenario(name, opts = {}) {
+  const cfg = MOTION_SCENARIOS[name];
+  if (!cfg || !runtime || !runtime.ready) return { ok: false, reason: 'unknown-scenario' };
+  instantSwitch(cfg.identity, cfg.dept);
+  const rt = runtime;
+  const focus = cfg.pick(rt) || rt.player;
+  if (!focus) return { ok: false, reason: 'no-subject' };
+  // Deterministic starting pose for the selected subject from its real anchor
+  // or patrol origin, not a random restage position.
+  if (!focus.isPlayer) {
+    let tx = focus.x, tz = focus.z;
+    if (focus.seat) { tx = focus.seat.approach.x; tz = focus.seat.approach.z; }
+    else if (focus.wps && focus.wps.length) { tx = focus.wps[0].x; tz = focus.wps[0].z; }
+    rt.teleportChar(focus, tx, tz, true);
+    rt._placeAgent(focus);
+    if (focus.sm) {
+      if (focus.seat) focus.sm.go(focus.sm.states.toSeat ? 'toSeat' : 'commute', true);
+      else if (focus.sm.states.patrol) focus.sm.go('patrol', true);
+    }
+  }
+  const view = opts.view || (name === 'product-desk' ? 'back' : name === 'corridor-pass' ? 'front' : 'side');
+  const fx = Math.sin(focus.yaw || 0), fz = Math.cos(focus.yaw || 0);
+  const rx = Math.cos(focus.yaw || 0), rz = -Math.sin(focus.yaw || 0);
+  let ox, oz, camYaw, camDist;
+  if (view === 'back') {
+    ox = -fx * 1.3 + rx * 0.65; oz = -fz * 1.3 + rz * 0.65;
+    camYaw = Math.atan2(-fx * 1.3, -fz * 1.3); camDist = 1.7;
+  } else if (view === 'front') {
+    ox = fx * 1.45 + rx * 0.45; oz = fz * 1.45 + rz * 0.45;
+    camYaw = Math.atan2(fx, fz); camDist = 1.7;
+  } else {
+    ox = rx * 1.45 + fx * 0.15; oz = rz * 1.45 + fz * 0.15;
+    camYaw = Math.atan2(rx, rz); camDist = 1.7;
+  }
+  // Put the visitor on walkable floor beside the subject, then frame from the
+  // clear side with the real collision-avoiding orbit camera.
+  const n = rt.nav.nearestPoint(focus.x + ox, focus.z + oz);
+  const px = n.success ? n.point.x : focus.x + ox;
+  const pz = n.success ? n.point.z : focus.z + oz;
+  teleportPlayer(px, pz, 0);
+  orbit.yaw = camYaw; orbit.pitch = 0.16; orbit.dist = camDist;
+  cam.mode = 'orbit';
+  // Frame the selected subject directly; snapOrbitCamera would reset the orbit
+  // to the layout default and lose this scenario's side/back/front angle.
+  const desired = orbitDesired();
+  orbitLookTarget(camLook);
+  const safe = runtime && runtime.cameraClearance ? runtime.cameraClearance(camLook, desired) : desired;
+  camera.position.set(safe.x, safe.y, safe.z);
+  camera.lookAt(camLook);
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
+  rt.setMotionDebug({ enabled: opts.debug !== false, characterId: focus.id });
+  if (opts.debug !== false) { dbg.debugOverlay = true; ui.setDebug(true); }
+  if (opts.clean) { if (ui.el.hud) ui.el.hud.classList.add('is-hidden'); }
+  else if (ui.el.hud) ui.el.hud.classList.remove('is-hidden');
+  if (opts.capture) {
+    const started = rt.startMotionCapture({
+      label: opts.label || cfg.label, seed: opts.seed ?? 1, scenario: name,
+      characterId: focus.id
+    });
+    return { ok: true, scenario: name, focus: focus.id, role: focus.role, view, camera: { yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist }, started };
+  }
+  return { ok: true, scenario: name, focus: focus.id, role: focus.role, view, camera: { yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist } };
 }
 
 window.ONE_ROOM = {
@@ -1439,6 +2873,109 @@ window.ONE_ROOM = {
   get timing() { return { marks: dbg.timing, t0: Math.round(T0) }; },
   get debug() { return { dbg, state, orbit, player: { x: player.x, z: player.z, yaw: player.yaw }, cam }; },
   setQuality: (id) => setQuality(id),
+  focusStartupRoom: (roomId) => focusStartupRoom(roomId),
+  get roomFocus() { return activeRoomFocus; },
+  setTimeOfDay: (mode) => {
+    if (!arch) return null;
+    const r = arch.applyTimeOfDay(mode);
+    if (ui && ui.setTimeUI) ui.setTimeUI(arch.timeHour);
+    if (state.identityId) { timeByScene[state.identityId] = +arch.timeHour.toFixed(2); try { localStorage.setItem(TIME_KEY, JSON.stringify(timeByScene)); } catch (e) { /* noop */ } }
+    return r;
+  },
+  setTimeHour: (h) => setRoomTime(h),
+  get timeOfDay() { return arch ? arch.timeOfDay : null; },
+  get timeHour() { return arch ? arch.timeHour : 12; },
+  setAmbience: (identityId, roomId) => { roomAudio.setScene(identityId, roomId); return roomAudio.snapshot(); },
+  get tour() {
+    return {
+      start: (i = 0) => startGuidedTour(i),
+      next: () => tourGo(1),
+      prev: () => tourGo(-1),
+      exit: () => exitTour(false),
+      get active() { return tourState.active; },
+      get index() { return tourState.index; },
+      get total() { return buildTourStops().length; },
+      get duration() { return buildTourStops().length * (tourState.stopDuration || 6); },
+      get stop() {
+        const st = tourState.stops && tourState.stops[tourState.index];
+        return st ? { identityId: st.identityId, deptId: st.deptId, title: st.title } : null;
+      }
+    };
+  },
+  get presets() {
+    return {
+      list: () => presetList.map((p) => Object.assign({}, p)),
+      save: (name) => saveRoomPreset(name),
+      load: (id) => loadRoomPreset(id),
+      remove: (id) => { presetList = presetList.filter((x) => x.id !== id); savePresets(presetList); ui.setPresetList(presetList); return true; },
+      rename: (id, name) => {
+        const p = presetList.find((x) => x.id === id); if (!p) return false;
+        p.name = String(name || '').trim().slice(0, 40) || p.name;
+        savePresets(presetList); ui.setPresetList(presetList); return true;
+      },
+      share: () => shareRoomLink(),
+      capture: () => captureRoomState(),
+      apply: (ps) => applyRoomState(ps),
+      hash: () => encodeRoomHash(captureRoomState()),
+      decode: (h) => decodeRoomHash(h)
+    };
+  },
+  get audio() {
+    return {
+      snapshot: () => roomAudio.snapshot(),
+      setMuted: (m) => { roomAudio.setMuted(m); return roomAudio.snapshot(); },
+      setVolume: (v) => { roomAudio.setVolume(v); return roomAudio.snapshot(); },
+      duck: (on) => { roomAudio.duck(on); return roomAudio.snapshot(); },
+      start: () => roomAudio.start(),
+      event: (name) => { if (typeof roomAudio[name] === 'function') { roomAudio[name](); return true; } return false; }
+    };
+  },
+  get pbr() { return pbrReport(); },
+  get sync() {
+    const ensure = () => (syncClient || (syncClient = new SyncClient({ role: 'owner' })));
+    return {
+      connect: (baseUrl, token, role, projectId) => { syncClient = new SyncClient({ baseUrl: baseUrl || '', token: token || '', role: role || 'owner', projectId: projectId || 'petros-labs' }); return syncClient.snapshot(); },
+      state: () => ensure().snapshot(),
+      localEvent: (type, data) => ensure().localEvent(type, data || {}),
+      push: () => ensure().push(),
+      pull: (since) => ensure().pull(since || 0),
+      resolveConflict: (choice) => ensure().resolveConflict(choice || 'server'),
+      events: () => ensure().events.slice()
+    };
+  },
+  get qa() {
+    return {
+      manifest: () => ({ summary: manifestSummary(), records: ASSET_MANIFEST }),
+      validateManifest: (records) => validateAssetManifest(records || ASSET_MANIFEST),
+      proveMissingLicenceRejected: () => validateAssetManifest([{ path: 'assets/probe.bin', author: 'x', license: '', licenseUrl: 'https://example.invalid', rawRedistribution: true, attribution: 'none', destination: 'published' }]),
+      hashLocalAssets: (baseUrl) => hashLocalAssets(baseUrl || ''),
+      frames: () => qaFrames(),
+      building: () => validateBuildingSpec(STARTUP_ROOMS),
+      day: () => runDayMatrix(),
+      workday: (role, opts) => simulateWorkday(role, opts || {}),
+      outputs: (role) => roomOutputs.snapshot(role || null),
+      setOutput: (roomId, data, role) => roomOutputs.set(roomId, data, role || 'owner'),
+      clearOutput: (roomId, role) => roomOutputs.clear(roomId, role || 'owner'),
+      passInfo: () => (realism ? realism.framePassInfo() : null),
+      whiteFraction: () => requestWhiteProbe(),
+      uiOverlaps: () => motionUiRectReport(),
+      benchmark: () => dbg.benchResult,
+      startBenchmark: (opts = {}) => {
+        const warmup = opts.warmup !== undefined ? +opts.warmup : 30;
+        const duration = opts.duration !== undefined ? +opts.duration : 120;
+        dbg.benchResult = null;
+        dbg.bench = { warmup, duration, elapsed: 0, recording: false, samples: [], triSamples: [], drawSamples: [], startedAt: new Date().toISOString() };
+        return { started: true, warmup, duration };
+      },
+      cancelBenchmark: () => { dbg.bench = null; return true; },
+      probeRoom: (roomId) => {
+        if (!realism) return null;
+        const v = QA_ROOM_VIEWS[roomId]; if (!v) return null;
+        return !!realism.captureRoomProbe(roomId, { x: v.center.x, y: 1.6, z: v.center.z });
+      },
+      interactionBounds: () => focusedInteractions().map((i) => i.spec.title)
+    };
+  },
   enter: () => onEnterRoom(),
   setIdentity: (id) => { if (!state.entered) return instantSwitch(id, 'all'); onIdentityClick(id); return true; },
   setDepartment: (deptId) => { if (!state.entered) return instantSwitch(state.identityId, deptId); onDepartmentClick(deptId); return true; },
@@ -1447,7 +2984,7 @@ window.ONE_ROOM = {
   look: (yaw, pitch, dist) => { if (yaw !== undefined) orbit.yaw = yaw; if (pitch !== undefined) orbit.pitch = pitch; if (dist !== undefined) orbit.dist = dist; },
   interactNearest: (maxDist = 12) => {
     let best = null, bd = maxDist;
-    for (const it of activeInteractions) { const d = Math.hypot(it.position.x - player.x, it.position.z - player.z); if (d < bd) { bd = d; best = it; } }
+    for (const it of focusedInteractions()) { const d = Math.hypot(it.position.x - player.x, it.position.z - player.z); if (d < bd) { bd = d; best = it; } }
     if (best) { openInspection(best); return best.spec.title; } return null;
   },
   engage: () => { if (ui.inspectorSpec) engageInteraction(ui.inspectorSpec); },
@@ -1474,10 +3011,16 @@ window.ONE_ROOM = {
     if (!box) return null;
     return { x: Math.round((box.x0 + box.x1) / 2), y: Math.round((box.y0 + box.y1) / 2), box: { x0: Math.round(box.x0), y0: Math.round(box.y0), x1: Math.round(box.x1), y1: Math.round(box.y1) } };
   },
-  get interactions() { return activeInteractions.map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
+  get interactions() { return focusedInteractions().map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
   get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], animationMode: characters ? characters.animationMode : null, cast: characters ? characters.castInfo : null, engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
   get workforce() { return runtime ? runtime.workforceReport() : null; },
   get roster() { return EMPLOYEES.map(e => ({ id: e.id, name: e.name, profession: e.profession, title: e.title, dept: e.dept, persona: e.persona, personality: e.personality, expertise: e.expertise, goals: e.goals })); },
+  /* People panel: the live cast of the room with their details and skills. */
+  get people() { return npcPeopleList().map((p) => ({ id: p.id, name: p.name, job: p.job, profession: p.profession, room: p.room, level: p.level, status: p.status, skills: p.skills.slice(), customSkills: p.customSkills.slice() })); },
+  openPeople: () => { if (peopleUI) peopleUI.open(); return !!(peopleUI && peopleUI.isOpen()); },
+  closePeople: () => { if (peopleUI) peopleUI.close(); return false; },
+  addNpcSkill: (profileId, skill) => addNpcSkill(profileId, skill),
+  removeNpcSkill: (profileId, skill) => removeNpcSkill(profileId, skill),
   inspectEmployee: (nameOrId) => {
     if (!runtime) return null;
     const ch = runtime.list.find(c => c.profile && (c.profile.id === nameOrId || c.profile.name === nameOrId));
@@ -1513,6 +3056,10 @@ window.ONE_ROOM = {
       submit: (taskId, by, data) => ws.tasks.submit(taskId, by, Object.assign({ time: now() }, data || {})),
       review: (taskId, reviewer, data) => ws.tasks.review(taskId, reviewer, Object.assign({ time: now() }, data || {})),
       complete: (taskId, by) => ws.tasks.complete(taskId, by, { time: now() }),
+      verifyDeliverable: (taskId, deliverableId, opts) => ws.tasks.verifyDeliverable(taskId, deliverableId, opts || {}),
+      deliverableDiff: (taskId, fromVersion, toVersion) => ws.tasks.deliverableDiff(taskId, fromVersion || null, toVersion || null),
+      exportDeliverable: (taskId, deliverableId) => ws.tasks.exportDeliverable(taskId, deliverableId || null),
+      addDeliverable: (taskId, d) => ws.tasks.addDeliverable(taskId, d || {}),
       escalate: (taskId, by, reason) => ws.escalate(taskId, by, reason),
       requestHelp: (taskId, from, to, note) => ws.requestHelp(taskId, from, to, note),
       answerHelp: (helpId, by) => ws.answerHelp(helpId, by),
@@ -1569,6 +3116,10 @@ window.ONE_ROOM = {
       aiStatus: () => org.aiStatus(),
       connectAi: (apiKey) => org.connectAI(apiKey),
       initAI: () => org.initAI(),
+      ensureBlueprint: (opts) => org.ensureBlueprint(opts || {}),
+      reanalyzeBlueprint: (opts) => org.reanalyzeBlueprint(opts || {}),
+      blueprint: () => org.blueprint,
+      blueprintSummary: () => org.blueprintSummary(),
       speak: (role, text) => org.speak(role, text),
       cancelSpeech: () => org.cancelSpeech(),
       voice: () => org.voiceCaps(),
@@ -1578,12 +3129,50 @@ window.ONE_ROOM = {
       closeHQ: () => { if (startupUI) startupUI.closePanel(); return true; },
       setTab: (tab) => { if (startupUI) startupUI.setTab(tab); return !!(startupUI && startupUI.tab === tab); },
       selectRole: (role) => { if (startupUI) startupUI.selectRole(role); return !!(startupUI && startupUI.selectedRole === role); },
+      setRoomOutput: (roomId, data, role) => org.setRoomOutput(roomId, data || {}, role || 'owner'),
+      roomOutput: (roomId, role) => org.roomOutput(roomId, role || null),
+      roomOutputs: (role) => org.roomOutputs(role || null),
+      clearRoomOutput: (roomId, role) => org.clearRoomOutput(roomId, role || 'owner'),
+      exportBackup: () => org.exportBackup(),
+      importBackup: (raw, opts) => org.importBackup(raw, opts || {}),
+      privacyReport: () => org.privacyReport(),
+      setPrivateFact: (role, text) => { const f = org.rememberFact(role, 'private', text); org.save(); return f; },
+      runDayMatrix: () => runDayMatrix(),
+      workday: (role, opts) => simulateWorkday(role, opts || {}),
+      liveBar: () => (org.workflow && org.workflow.liveBar) || null,
       ui: () => ({ mounted: !!startupUI, open: !!(startupUI && startupUI.panelOpen), tab: startupUI ? startupUI.tab : null, selectedRole: startupUI ? startupUI.selectedRole : null, ttsOn: !!(startupUI && startupUI.ttsOn) })
     };
   },
   get runtime() { return runtime; },
   get snapshot() { return runtime ? runtime.snapshot() : null; },
   get navInfo() { return runtime ? runtime.snapshot().nav : null; },
+  get motion() {
+    return {
+      report: () => runtime ? runtime.motionDiagnostics.report() : null,
+      startCapture: (opts) => runtime ? runtime.startMotionCapture(opts || {}) : { started: false, reason: 'runtime-unavailable' },
+      stopCapture: () => runtime ? runtime.stopMotionCapture() : null,
+      replay: (trace) => runtime ? runtime.replayMotionCapture(trace) : { ok: false, reason: 'runtime-unavailable' },
+      startReplay: (trace, opts) => runtime ? runtime.startMotionReplay(trace, opts || {}) : { ok: false, reason: 'runtime-unavailable' },
+      stepReplay: (n) => runtime ? runtime.stepMotionReplay(n || 1) : { ok: false, reason: 'runtime-unavailable' },
+      stopReplay: () => runtime ? runtime.stopMotionReplay() : false,
+      replayState: () => runtime ? runtime.motionReplayInfo() : { active: false },
+      compare: (a, b) => runtime ? runtime.motionDiagnostics.compareCaptures(a || runtime.motionDiagnostics.snapshot(), b) : { comparable: false },
+      frame: (index, trace) => runtime ? runtime.inspectMotionFrame(index, trace) : null,
+      step: (n) => runtime ? runtime.stepMotionDebug(n || 1) : null,
+      pause: (p) => runtime ? runtime.setMotionPaused(p === undefined ? true : p) : false,
+      resetInterpolation: () => runtime ? runtime.resetInterpolationHistory() : 0,
+      foot: () => runtime ? runtime.footMetric() : null,
+      debug: (opts) => {
+        if (!runtime) return null;
+        const res = runtime.setMotionDebug(opts || {});
+        if (runtime.motionDebug.enabled) { dbg.debugOverlay = true; ui.setDebug(true); }
+        return res;
+      },
+      scenario: (name, opts) => stageMotionScenario(name, opts || {}),
+      scenarios: () => motionScenarioInfo(),
+      captureScenario: (name, opts) => stageMotionScenario(name, Object.assign({ capture: true }, opts || {}))
+    };
+  },
   simulate: (seconds, opts) => (runtime ? runtime.simulate(seconds, opts) : null),
   settle: (seconds) => (runtime ? runtime.settle(seconds) : null),
   restage: () => (runtime ? runtime.restage() : null),
@@ -1606,6 +3195,18 @@ window.ONE_ROOM = {
     return e ? { x, z, hw, hh, hd, ry } : null;
   },
   get screenManager() { return screenManager; },
+  /* Live boards: every screen and whiteboard is drawn from real room state and
+     can be zoomed into with a process check. */
+  get boards() { return screenManager ? screenManager.snapshot() : []; },
+  get boardPanelOpen() { return !!(boardUI && boardUI.isOpen()); },
+  get boardFocus() { return cam.mode === 'screen' && cam.screen ? { itemId: cam.screen.itemId, title: cam.screen.item && cam.screen.item.spec ? cam.screen.item.spec.title : null } : null; },
+  openBoard: (screenId) => openBoardById(screenId),
+  closeBoard: () => closeBoardFocus(),
+  boardProcess: (itemOrId) => {
+    const it = typeof itemOrId === 'string' ? (screenManager && screenManager.itemForId(itemOrId)) : itemOrId;
+    return it ? boardProcessData(it, { log: false }) : null;
+  },
+  liveBoardData: (spec) => liveBoardProvider(spec || {}),
   get renderer() { return renderer; },
   get scene() { return scene; },
   get camera() { return camera; },

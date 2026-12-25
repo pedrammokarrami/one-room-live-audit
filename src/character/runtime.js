@@ -12,6 +12,7 @@ import { profileForSpec } from './roster.js';
 import { setCarriedVisible } from './appearance.js';
 import { WorkSystem } from './work/intelligence.js';
 import { permissionsFor } from './work/tools.js';
+import { MotionDiagnostics } from './motion-diagnostics.js';
 
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — runtime
@@ -37,12 +38,119 @@ const _ikT = new THREE.Vector3(), _ikK2 = new THREE.Vector3(), _ikDir = new THRE
 const _ikPole = new THREE.Vector3(), _ikV1 = new THREE.Vector3(), _ikV2 = new THREE.Vector3();
 const _ikM = new THREE.Matrix4(), _ikQ = new THREE.Quaternion(), _ikQ1 = new THREE.Quaternion();
 const _ikQ2 = new THREE.Quaternion(), _ikQP = new THREE.Quaternion(), _ikQF = new THREE.Quaternion();
+const _armRootP = new THREE.Vector3(), _armMidP = new THREE.Vector3(), _armEndP = new THREE.Vector3();
+const _armTarget = new THREE.Vector3(), _armDir = new THREE.Vector3(), _armPole = new THREE.Vector3(), _armJoint = new THREE.Vector3();
+const _armV1 = new THREE.Vector3(), _armV2 = new THREE.Vector3();
+const _armRootOrig = new THREE.Quaternion(), _armMidOrig = new THREE.Quaternion();
+const _armRootWorld = new THREE.Quaternion(), _armMidWorld = new THREE.Quaternion();
+const _armParentWorld = new THREE.Quaternion(), _armDesired = new THREE.Quaternion();
 const _headQ = new THREE.Quaternion(), _headAxis = new THREE.Vector3(), _headYaw = new THREE.Quaternion();
+const _typeAxis = new THREE.Vector3(1, 0, 0), _typeQuat = new THREE.Quaternion();
+const _hipV = new THREE.Vector3();
+const _bqP = new THREE.Quaternion(), _bqR = new THREE.Quaternion(), _bqM = new THREE.Quaternion();
+const _handAxis = new THREE.Vector3(), _handAxis2 = new THREE.Vector3();
+// Foot-plant scratch (walking / turning contacts).
+const _ftAnkle = new THREE.Vector3(), _ftToe = new THREE.Vector3(), _ftHeel = new THREE.Vector3();
+const _ftTarget = new THREE.Vector3(), _ftHip = new THREE.Vector3(), _ftKnee = new THREE.Vector3();
+const _ftDir = new THREE.Vector3(), _ftPole = new THREE.Vector3(), _ftNewKnee = new THREE.Vector3();
+const _ftV1 = new THREE.Vector3(), _ftV2 = new THREE.Vector3();
+const _ftQOrig = new THREE.Quaternion(), _ftQOrig2 = new THREE.Quaternion(), _ftQOrig3 = new THREE.Quaternion();
+const _ftQDes = new THREE.Quaternion(), _ftQParent = new THREE.Quaternion(), _ftQFoot = new THREE.Quaternion();
+const _ftQTemp = new THREE.Quaternion();
+const _ftMatrix = new THREE.Matrix4();
+const _camSeg = { x: 0, y: 0, z: 0 };
+const _footAxis = new THREE.Vector3();
+const _carryV = new THREE.Vector3(), _carryQ = new THREE.Quaternion();
+const _tipA = new THREE.Vector3(), _tipB = new THREE.Vector3(), _tipC = new THREE.Vector3(), _tipAxis = new THREE.Vector3();
+
+/* Rotate a bone by an angle around a world-space axis. Converting the axis
+   through the parent's world orientation keeps the motion correct whatever
+   the rig's local bone axes are (the Bip01 skeleton uses non-standard axes). */
+function rotateBoneWorld(bone, axis, angle) {
+  if (!bone || !bone.parent || Math.abs(angle) < 1e-5) return;
+  bone.parent.getWorldQuaternion(_bqP);
+  _bqR.setFromAxisAngle(axis, angle);
+  _bqM.copy(_bqP).invert().multiply(_bqR).multiply(_bqP);
+  bone.quaternion.premultiply(_bqM);
+}
+
+function solveTwoBoneTarget(root, middle, end, target, weight = 1) {
+  if (!root || !middle || !end || !root.parent || !(weight > 0)) return Infinity;
+  root.updateWorldMatrix(true, true);
+  root.getWorldPosition(_armRootP);
+  middle.getWorldPosition(_armMidP);
+  end.getWorldPosition(_armEndP);
+  _armTarget.set(target.x, target.y, target.z);
+  const l1 = _armRootP.distanceTo(_armMidP), l2 = _armMidP.distanceTo(_armEndP);
+  if (l1 < 1e-4 || l2 < 1e-4) return _armEndP.distanceTo(_armTarget);
+  _armDir.subVectors(_armTarget, _armRootP);
+  let d = _armDir.length();
+  if (d < 1e-4) return _armEndP.distanceTo(_armTarget);
+  d = Math.min(l1 + l2 - 0.004, Math.max(Math.abs(l1 - l2) + 0.004, d));
+  _armDir.divideScalar(_armRootP.distanceTo(_armTarget) || 1);
+  _armTarget.copy(_armRootP).addScaledVector(_armDir, d);
+  _armDir.subVectors(_armTarget, _armRootP).normalize();
+  _armPole.subVectors(_armMidP, _armRootP);
+  _armPole.addScaledVector(_armDir, -_armPole.dot(_armDir));
+  if (_armPole.lengthSq() < 1e-8) {
+    _armPole.set(0, 0, 1).addScaledVector(_armDir, -_armDir.z);
+    if (_armPole.lengthSq() < 1e-8) _armPole.set(1, 0, 0).addScaledVector(_armDir, -_armDir.x);
+  }
+  _armPole.normalize();
+  const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+  const side = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  _armJoint.copy(_armRootP).addScaledVector(_armDir, along).addScaledVector(_armPole, side);
+
+  root.getWorldQuaternion(_armRootWorld);
+  _armRootOrig.copy(root.quaternion);
+  _armV1.subVectors(_armMidP, _armRootP).normalize();
+  _armV2.subVectors(_armJoint, _armRootP).normalize();
+  _armDesired.setFromUnitVectors(_armV1, _armV2).multiply(_armRootWorld);
+  root.parent.getWorldQuaternion(_armParentWorld);
+  _armDesired.premultiply(_armParentWorld.invert());
+  root.quaternion.copy(_armRootOrig).slerp(_armDesired, Math.min(1, weight));
+  root.updateWorldMatrix(false, true);
+
+  middle.getWorldPosition(_armMidP);
+  end.getWorldPosition(_armEndP);
+  middle.getWorldQuaternion(_armMidWorld);
+  _armMidOrig.copy(middle.quaternion);
+  _armV1.subVectors(_armEndP, _armMidP).normalize();
+  _armV2.subVectors(_armTarget, _armMidP).normalize();
+  _armDesired.setFromUnitVectors(_armV1, _armV2).multiply(_armMidWorld);
+  middle.parent.getWorldQuaternion(_armParentWorld);
+  _armDesired.premultiply(_armParentWorld.invert());
+  middle.quaternion.copy(_armMidOrig).slerp(_armDesired, Math.min(1, weight));
+  middle.updateWorldMatrix(false, true);
+  end.getWorldPosition(_armEndP);
+  return _armEndP.distanceTo(target);
+}
 
 function hashSeedFor(s) {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
   return h >>> 0;
+}
+
+function segmentHitsCollider(x0, z0, y0, x1, z1, y1, collider) {
+  if (!collider || collider.tag === 'floor' || !Number.isFinite(collider.y)) return false;
+  const c = Math.cos(collider.ry || 0), s = Math.sin(collider.ry || 0);
+  const dx0 = x0 - collider.x, dz0 = z0 - collider.z;
+  const dx1 = x1 - collider.x, dz1 = z1 - collider.z;
+  const ax = dx0 * c - dz0 * s, az = dx0 * s + dz0 * c;
+  const bx = dx1 * c - dz1 * s, bz = dx1 * s + dz1 * c;
+  const vx = bx - ax, vz = bz - az;
+  let lo = 0, hi = 1;
+  for (const [p, v, extent] of [[ax, vx, collider.hw], [az, vz, collider.hd]]) {
+    if (Math.abs(v) < 1e-8) { if (Math.abs(p) > extent) return false; continue; }
+    let a = (-extent - p) / v, b = (extent - p) / v;
+    if (a > b) { const t = a; a = b; b = t; }
+    lo = Math.max(lo, a); hi = Math.min(hi, b);
+    if (lo > hi) return false;
+  }
+  const mid = (lo + hi) * 0.5;
+  const y = y0 + (y1 - y0) * mid;
+  return y >= collider.y - collider.hh && y <= collider.y + collider.hh;
 }
 
 export { StateMachine, faceYawTo, angleTo };
@@ -73,13 +181,12 @@ function makeWorkerBehavior(rt, ch, animName) {
       }
     },
     observe: {
-      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Turn', 0.3); },
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle', 0.3); },
       update(rt2, c, dt, t) {
         rt2.hold(c);
         // Scan the room either side of the desk, then face it again.
         const sweep = Math.sin(t * 1.5) * 0.7;
         rt2.faceYaw(c, home.ry + sweep);
-        if (t > 2.4) rt2.setAnim(c, 'Idle', 0.22);
       },
       exit(rt2, c) { rt2.faceYaw(c, home.ry, false); },
       next(rt2, c, t) { return t > 3.2 ? 'atStation' : null; }
@@ -116,7 +223,8 @@ function makeDeskWorkerBehavior(rt, ch) {
     const g = c.seatGlide; if (!g) return;
     const u = Math.min(1, g.t / g.dur);
     const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
-    rt2.glideChar(c, g.fromX + (g.toX - g.fromX) * e, g.fromZ + (g.toZ - g.fromZ) * e);
+    const p = rt2.glidePathPoint(g, e);
+    rt2.glideChar(c, p.x, p.z);
     g.t += dt;
   };
   return new StateMachine(rt, ch, {
@@ -132,22 +240,25 @@ function makeDeskWorkerBehavior(rt, ch) {
       exit(rt2, c) { c.replanned = false; }
     },
     turnToSeat: {
-      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Turn', 0.25); c.seatGlide = null; },
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle', 0.25); c.seatGlide = null; },
       update(rt2, c) { rt2.hold(c); rt2.faceYaw(c, seat.ry); },
       next(rt2, c) {
-        if (seat.occupiedBy && seat.occupiedBy !== c) return 'stepAside';
+        if ((seat.reservedBy && seat.reservedBy !== c) || (seat.occupiedBy && seat.occupiedBy !== c)) return 'stepAside';
         return Math.abs(angleTo(c.yaw, seat.ry)) < 0.1 ? 'sitDown' : null;
       }
     },
     sitDown: {
       enter(rt2, c) {
         rt2.hold(c);
-        c.seatTaken = !!(seat.occupiedBy && seat.occupiedBy !== c);
+        c.seatTaken = !!((seat.reservedBy && seat.reservedBy !== c) || (seat.occupiedBy && seat.occupiedBy !== c));
         if (c.seatTaken) return;
-        seat.occupiedBy = c;
-        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, t: 0, dur: SIT_TIME };
+        seat.phase = 'sitting';
         rt2.faceYaw(c, seat.ry, true);
         rt2.setAnim(c, 'Sit', 0.12);
+        // Travel over the same span as the authored Sit clip, so the body
+        // reaches the cushion when the clip has finished lowering.
+        const dur = Math.min(1.35, Math.max(0.7, c.anim.oneShotDuration || 1.0));
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, via: rt2.seatEntryVia(seat, c.x, c.z), t: 0, dur };
       },
       update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
       exit(rt2, c) { c.seatGlide = null; },
@@ -157,7 +268,11 @@ function makeDeskWorkerBehavior(rt, ch) {
       }
     },
     atStation: {
-      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'SitType', 0.25); c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id }; },
+      enter(rt2, c) {
+        rt2.hold(c);
+        seat.occupiedBy = c; seat.phase = 'seated';
+        rt2.setAnim(c, 'SitType', 0.25); c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id };
+      },
       update(rt2, c) { rt2.hold(c); },
       exit(rt2, c) { c.interaction = null; },
       next(rt2, c, t) { return t > 14 + (c.seed % 5) * 3 ? 'observe' : null; }
@@ -176,11 +291,12 @@ function makeDeskWorkerBehavior(rt, ch) {
     standUp: {
       enter(rt2, c) {
         rt2.hold(c);
-        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, t: 0, dur: STAND_TIME };
         rt2.setAnim(c, 'StandUp', 0.12);
+        const dur = Math.min(1.35, Math.max(0.65, c.anim.oneShotDuration || 1.0));
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, via: rt2.seatEntryVia(seat, appr.x, appr.z), t: 0, dur };
       },
       update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
-      exit(rt2, c) { c.seatGlide = null; if (seat.occupiedBy === c) seat.occupiedBy = null; },
+      exit(rt2, c) { c.seatGlide = null; if (seat.occupiedBy === c) seat.occupiedBy = null; seat.phase = seat.reservedBy === c ? 'reserved' : 'free'; },
       next(rt2, c) { return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'stepAside' : null; }
     },
     stepAside: {
@@ -192,11 +308,13 @@ function makeDeskWorkerBehavior(rt, ch) {
       enter(rt2, c) {
         rt2.setAnim(c, 'Walk');
         let gx = appr.x, gz = appr.z;
-        for (let i = 0; i < 5; i++) {
-          const cand = rt2.nav.randomNear(appr.x, appr.z, 2.4);
+        for (let i = 0; i < 8; i++) {
+          const phase = (((c.seed || 1) * 0.61803398875 + (c.workCycles || 0) * 0.38196601125 + i / 8) % 1) * Math.PI * 2;
+          const radius = 0.9 + (i % 3) * 0.42;
+          const cand = rt2.nav.nearestPoint(appr.x + Math.cos(phase) * radius, appr.z + Math.sin(phase) * radius);
           if (!cand.success) continue;
-          const d = Math.hypot(cand.randomPoint.x - appr.x, cand.randomPoint.z - appr.z);
-          if (d > 0.9 && d < 2.5) { gx = cand.randomPoint.x; gz = cand.randomPoint.z; break; }
+          const d = Math.hypot(cand.point.x - appr.x, cand.point.z - appr.z);
+          if (d > 0.9 && d < 2.5) { gx = cand.point.x; gz = cand.point.z; break; }
         }
         rt2.requestGoal(c, gx, gz, { tol: 0.3, speed: 1.22 });
       },
@@ -259,15 +377,15 @@ function makeTalkBehavior(rt, ch, partner, animName) {
 function makePatrolBehavior(rt, ch) {
   const rawPath = (ch.spec.path && ch.spec.path.length > 1) ? ch.spec.path : [{ x: ch.x, z: ch.z }, { x: 0, z: 4.0 }];
   const wps = rawPath.map(p => { const n = rt.nav.nearestPoint(p.x, p.z); return n.success ? { x: n.point.x, z: n.point.z } : { x: p.x, z: p.z }; });
-  let dir = 1;
-  let idx = 1;
+  ch.patrolDir = ch.patrolDir || 1;
+  ch.patrolIndex = ch.patrolIndex || 1;
   ch.wps = wps;
   const goNext = (rt2, c) => {
-    let next = idx + dir;
-    if (next >= wps.length) { dir = -1; next = idx - 1; }
-    else if (next < 0) { dir = 1; next = 1; }
-    idx = Math.max(0, Math.min(wps.length - 1, next));
-    rt2.requestGoal(c, wps[idx].x, wps[idx].z, { tol: 0.36, speed: 1.14 });
+    let next = c.patrolIndex + c.patrolDir;
+    if (next >= wps.length) { c.patrolDir = -1; next = c.patrolIndex - 1; }
+    else if (next < 0) { c.patrolDir = 1; next = 1; }
+    c.patrolIndex = Math.max(0, Math.min(wps.length - 1, next));
+    rt2.requestGoal(c, wps[c.patrolIndex].x, wps[c.patrolIndex].z, { tol: 0.36, speed: 1.14 });
   };
   return new StateMachine(rt, ch, {
     patrol: {
@@ -276,7 +394,7 @@ function makePatrolBehavior(rt, ch) {
       next(rt2, c, t) {
         if (c.recovered) return 'patrol';
         if (rt2.arrived(c)) {
-          const atEnd = idx === 0 || idx === wps.length - 1;
+          const atEnd = c.patrolIndex === 0 || c.patrolIndex === wps.length - 1;
           return atEnd ? 'pause' : 'patrol';
         }
         return null;
@@ -304,7 +422,8 @@ function makeSitterBehavior(rt, ch) {
     const g = c.seatGlide; if (!g) return;
     const u = Math.min(1, g.t / g.dur);
     const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
-    rt2.glideChar(c, g.fromX + (g.toX - g.fromX) * e, g.fromZ + (g.toZ - g.fromZ) * e);
+    const p = rt2.glidePathPoint(g, e);
+    rt2.glideChar(c, p.x, p.z);
     g.t += dt;
   };
   return new StateMachine(rt, ch, {
@@ -314,32 +433,35 @@ function makeSitterBehavior(rt, ch) {
       next(rt2, c, t) { if (rt2.arrived(c)) return 'turnToSeat'; return c.recovered ? 'toSeat' : (t > 30 ? 'replan' : null); }
     },
     turnToSeat: {
-      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Turn', 0.25); c.seatGlide = null; },
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle', 0.25); c.seatGlide = null; },
       update(rt2, c) { rt2.hold(c); rt2.faceYaw(c, seat.ry); },
       next(rt2, c) {
-        if (seat.occupiedBy && seat.occupiedBy !== c) return 'avoid';
+        if ((seat.reservedBy && seat.reservedBy !== c) || (seat.occupiedBy && seat.occupiedBy !== c)) return 'avoid';
         return Math.abs(angleTo(c.yaw, seat.ry)) < 0.1 ? 'sitDown' : null;
       }
     },
     sitDown: {
       enter(rt2, c) {
         rt2.hold(c);
-        c.seatTaken = !!(seat.occupiedBy && seat.occupiedBy !== c);
+        c.seatTaken = !!((seat.reservedBy && seat.reservedBy !== c) || (seat.occupiedBy && seat.occupiedBy !== c));
         if (c.seatTaken) return;
-        seat.occupiedBy = c;
-        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, t: 0, dur: SIT_TIME };
+        seat.phase = 'sitting';
         rt2.faceYaw(c, seat.ry, true);
         rt2.setAnim(c, 'Sit', 0.12);
+        // Travel over the same span as the authored Sit clip, so the body
+        // reaches the cushion when the clip has finished lowering.
+        const dur = Math.min(1.35, Math.max(0.7, c.anim.oneShotDuration || 1.0));
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, via: rt2.seatEntryVia(seat, c.x, c.z), t: 0, dur };
       },
       update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
       exit(rt2, c) { c.seatGlide = null; },
       next(rt2, c) {
-        if (c.seatTaken) return 'avoid';
+        if (c.seatTaken) return 'stepAside';
         return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'seated' : null;
       }
     },
     seated: {
-      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'SitIdle', 0.3); c.interaction = { kind: 'seat', x: seat.x, z: seat.z, seat: seat.id }; },
+      enter(rt2, c) { rt2.hold(c); seat.occupiedBy = c; seat.phase = 'seated'; rt2.setAnim(c, 'SitIdle', 0.3); c.interaction = { kind: 'seat', x: seat.x, z: seat.z, seat: seat.id }; },
       update(rt2, c) { rt2.hold(c); },
       exit(rt2, c) { c.interaction = null; },
       next(rt2, c, t) { return t > 9 + (c.seed % 4) * 3.0 ? 'standUp' : null; }
@@ -347,11 +469,13 @@ function makeSitterBehavior(rt, ch) {
     standUp: {
       enter(rt2, c) {
         rt2.hold(c);
-        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, t: 0, dur: STAND_TIME };
+        seat.phase = 'standing';
         rt2.setAnim(c, 'StandUp', 0.12);
+        const dur = Math.min(1.35, Math.max(0.65, c.anim.oneShotDuration || 1.0));
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, via: rt2.seatEntryVia(seat, appr.x, appr.z), reverse: true, t: 0, dur };
       },
       update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
-      exit(rt2, c) { c.seatGlide = null; if (seat.occupiedBy === c) seat.occupiedBy = null; },
+      exit(rt2, c) { c.seatGlide = null; if (seat.occupiedBy === c) seat.occupiedBy = null; seat.phase = seat.reservedBy === c ? 'reserved' : 'free'; },
       next(rt2, c) { return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'avoid' : null; }
     },
     avoid: {
@@ -384,6 +508,7 @@ export class CharacterRuntime {
     this.byId = new Map();
     this.seats = [];
     this.seatById = new Map();
+    this.workstations = [];
     this.obstacles = [];
     this.player = null;
     this.parent = null;
@@ -394,6 +519,14 @@ export class CharacterRuntime {
     this.stepIndex = 0;
     this.accum = 0;
     this.fixedSteps = 0;
+    this.lastFrameSteps = 0;
+    this.motionDiagnostics = new MotionDiagnostics();
+    this.motionCaptureReplay = false;
+    this.motionDebug = { enabled: false, characterId: null, step: false, paused: false };
+    this.motionReplay = null;
+    this.viewContext = null;
+    this.footSlipSamples = [];
+    this.interpolationEpoch = 0;
     this.recoveries = [];
     this.violations = [];
     this.replans = 0;
@@ -462,6 +595,7 @@ export class CharacterRuntime {
     // Every character gets a profile: employees own their department's primary
     // workstation; the supporting cast fills the rest of the room.
     const specs = assignWorkforce((cfg.characters || []), this.identityId).slice(0, this.maxNpc);
+    this.workstations = (cfg.workstations || []).map((w, i) => Object.assign({ id: 'workstation-' + (i + 1) }, w));
     this.crowd = this.nav.createCrowd(Math.max(6, specs.length + 2));
 
     // Seat registry: every registered chair with its anchor, the seat surface
@@ -471,8 +605,13 @@ export class CharacterRuntime {
     this.seats = (cfg.seats || []).map((s, i) => {
       const ry = s.ry || 0;
       const y = Number.isFinite(s.y) ? s.y : SEAT_POSE.refY;
-      const ap = this._approachPoint(s.x, s.z, Math.sin(ry), Math.cos(ry));
-      return { id: i + 1, kind: s.kind || 'chair', x: s.x, z: s.z, y, ry, anchor: { x: s.x, z: s.z }, approach: ap, exit: ap, occupiedBy: null, reservedBy: null };
+      const geometry = s.geometry || null;
+      const ap = this._approachPoint(s.x, s.z, Math.sin(ry), Math.cos(ry), geometry);
+      return {
+        id: i + 1, kind: s.kind || 'chair', x: s.x, z: s.z, y, ry, geometry,
+        anchor: { x: s.x, z: s.z }, approach: ap, exit: ap,
+        occupiedBy: null, reservedBy: null, phase: 'free'
+      };
     });
     for (const s of this.seats) this.seatById.set(s.id, s);
 
@@ -526,6 +665,14 @@ export class CharacterRuntime {
     for (const ch of this.list) {
       if (ch.isPlayer || !ch.seat) continue;
       planWorkplace(this, ch);
+      if (ch.seat.kind === 'deskTask' && this.workstations.length) {
+        let best = null, bestD = Infinity;
+        for (const w of this.workstations) {
+          const d = Math.hypot(w.x - ch.seat.x, w.z - ch.seat.z);
+          if (d < bestD) { best = w; bestD = d; }
+        }
+        if (best && bestD <= 2.5) ch.workstation = best;
+      }
     }
     for (const ch of this.list) {
       if (ch.isPlayer) { ch.sm = null; continue; }
@@ -559,27 +706,108 @@ export class CharacterRuntime {
      desk the NavMesh edge is closer than the ideal stance, so the nearest
      walkable point to the first candidate that is itself walkable wins, and
      the closest NavMesh point found is the fallback. */
-  _approachPoint(x, z, fx, fz) {
-    // In front of the chair first; then directly behind it (a desk chair has
-    // no walkable floor between it and the desk, so its stance is behind the
-    // backrest); then the sides.
-    const tries = [[0.5, 0], [0.62, 0], [0.5, Math.PI], [0.7, Math.PI], [0.75, 0.5], [0.75, -0.5], [0.9, 0], [0.9, 1.0], [0.9, -1.0]];
-    let best = null, bestD = Infinity;
-    for (const [r, a] of tries) {
-      const ca = Math.cos(a), sa = Math.sin(a);
-      const cx = x + (fx * ca + fz * sa) * r, cz = z + (fz * ca - fx * sa) * r;
-      const n = this.nav.nearestPoint(cx, cz);
-      if (!n.success) continue;
-      const d = Math.hypot(n.point.x - cx, n.point.z - cz);
-      // An edge of the NavMesh this close to the stance is that stance: the
-      // NavMesh is eroded away from the furniture, so the boundary in front
-      // of a chair at a desk is the closest walkable spot to it.
-      if (d < 0.32) return { x: n.point.x, z: n.point.z };
-      if (d < bestD) { bestD = d; best = { x: n.point.x, z: n.point.z }; }
-    }
+  _approachPoint(x, z, fx, fz, geometry = null) {
+    // Front first (a natural backward sit onto the cushion), then the front
+    // quarters and the two sides, and only last directly behind the chair.
+    // A desk or table that blocks the front therefore puts the sitter at the
+    // side instead of behind the backrest, where the glide would pass through
+    // the chair back. The registered cushion/arm geometry moves the first
+    // stance just beyond the real front edge.
+    const front = Math.max(0.32, Number(geometry && geometry.frontZ) || 0.25);
+    const sideHalf = Math.max(0.30, Number(geometry && geometry.halfWidth) || 0.28);
+    const frontR = Math.max(0.5, front + 0.28);
+    const sideR = Math.max(0.62, sideHalf + 0.34);
+    const tries = [
+      [frontR, 0], [frontR + 0.14, 0],
+      [sideR, 0.7], [sideR, -0.7], [sideR, 1.57], [sideR, -1.57],
+      [frontR + 0.25, 0.45], [frontR + 0.25, -0.45], [frontR + 0.25, 1.2], [frontR + 0.25, -1.2],
+      [0.95, 0]
+    ];
+    const behind = [[0.55, Math.PI], [0.68, Math.PI], [0.82, Math.PI]];
+    const find = (list) => {
+      let best = null, bestD = Infinity;
+      for (const [r, a] of list) {
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const cx = x + (fx * ca + fz * sa) * r, cz = z + (fz * ca - fx * sa) * r;
+        const n = this.nav.nearestPoint(cx, cz);
+        if (!n.success) continue;
+        const d = Math.hypot(n.point.x - cx, n.point.z - cz);
+        // An edge of the NavMesh this close to the stance is that stance: the
+        // NavMesh is eroded away from the furniture, so the boundary in front
+        // of a chair at a desk is the closest walkable spot to it.
+        if (d < 0.32) return { point: { x: n.point.x, z: n.point.z }, exact: true };
+        if (d < bestD) { bestD = d; best = { x: n.point.x, z: n.point.z }; }
+      }
+      return best ? { point: best, exact: false } : null;
+    };
+    // Never choose behind the backrest while a front or side stance exists.
+    const primary = find(tries);
+    if (primary) return primary.point;
+    const rear = find(behind);
+    if (rear) return rear.point;
     const at = this.nav.nearestPoint(x, z);
-    if (best) return best;
     return at.success ? { x: at.point.x, z: at.point.z } : { x, z };
+  }
+
+  /* A side/back approach first steps around to the front of the cushion before
+     lowering onto the anchor, so the thigh and shoulder never sweep through an
+     armrest or the backrest. Returns null when the approach is already frontal. */
+  seatEntryVia(seat, fromX, fromZ) {
+    if (!seat || !seat.geometry) return null;
+    const g = seat.geometry;
+    const fwdX = Math.sin(seat.ry || 0), fwdZ = Math.cos(seat.ry || 0);
+    const rightX = Math.cos(seat.ry || 0), rightZ = -Math.sin(seat.ry || 0);
+    const dx = fromX - seat.x, dz = fromZ - seat.z;
+    const relF = dx * fwdX + dz * fwdZ;
+    const relR = dx * rightX + dz * rightZ;
+    const front = (g.frontZ || 0.3);
+    const half = Math.max(0.22, (g.cushionHalfWidth || 0.25) * 0.82);
+    if (relF > front * 0.55 && Math.abs(relR) < half * 0.7) return null;
+    const side = relR >= 0 ? 1 : -1;
+    const sideR = Math.max(g.halfWidth || 0.3, g.armHalf || 0) + 0.24;
+    const frontPoint = {
+      x: seat.x + fwdX * (front + 0.065) + rightX * side * 0.04,
+      z: seat.z + fwdZ * (front + 0.065) + rightZ * side * 0.04
+    };
+    if (relF < -0.05) {
+      // Approach is behind the backrest: walk around the chair's side first,
+      // then through the front-of-cushion point before lowering onto the seat.
+      const sideSign = relR >= 0 ? 1 : -1;
+      const sidePoint = {
+        x: seat.x + rightX * sideSign * sideR - fwdX * 0.12,
+        z: seat.z + rightZ * sideSign * sideR - fwdZ * 0.12
+      };
+      return [sidePoint, frontPoint];
+    }
+    return [frontPoint];
+  }
+
+  /* Point at eased progress `u` along a seat glide's optional via points. */
+  glidePathPoint(g, u) {
+    const pts = [{ x: g.fromX, z: g.fromZ }];
+    if (Array.isArray(g.via)) for (const p of g.via) if (p) pts.push(p);
+    else if (g.via) pts.push(g.via);
+    pts.push({ x: g.toX, z: g.toZ });
+    if (pts.length <= 2) {
+      return { x: pts[0].x + (pts[pts.length - 1].x - pts[0].x) * u, z: pts[0].z + (pts[pts.length - 1].z - pts[0].z) * u };
+    }
+    const lens = [];
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const l = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      lens.push(l); total += l;
+    }
+    if (total < 1e-5) return { x: pts[0].x, z: pts[0].z };
+    let left = Math.max(0, Math.min(1, u)) * total;
+    for (let i = 0; i < lens.length; i++) {
+      if (left <= lens[i] || i === lens.length - 1) {
+        const k = lens[i] > 1e-5 ? Math.min(1, left / lens[i]) : 1;
+        return { x: pts[i].x + (pts[i + 1].x - pts[i].x) * k, z: pts[i].z + (pts[i + 1].z - pts[i].z) * k };
+      }
+      left -= lens[i];
+    }
+    const last = pts[pts.length - 1];
+    return { x: last.x, z: last.z };
   }
 
   /* Pick a free seat near (x, z), keep this sitter's seat at least
@@ -626,7 +854,16 @@ export class CharacterRuntime {
       const g = ch.clipSet || 'M';
       const root = (rb.sitRoot && (rb.sitRoot[g] || rb.sitRoot.M)) || 0.6;
       ch.sitSuffix = seat.kind === 'deskTask' ? 'Table' : '';
-      ch.seatLift = Math.max(-0.35, Math.min(0.35, seat.y + SEAT_POSE.hipAboveSeat * scale - root * scale));
+      // The pelvis target is the real cushion top from the registered chair
+      // geometry, not an assumed seat height.
+      const cushionTop = Number.isFinite(seat.y) ? seat.y : SEAT_POSE.refY;
+      ch.seatLift = Math.max(-0.35, Math.min(0.35, cushionTop + SEAT_POSE.hipAboveSeat * scale - root * scale));
+      ch.seatGeometry = seat.geometry || null;
+      ch.seatReach = {
+        hipTargetY: cushionTop + SEAT_POSE.hipAboveSeat * scale,
+        frontEdge: (seat.geometry && seat.geometry.frontZ) || 0.28,
+        backZ: (seat.geometry && seat.geometry.backZ) || -0.26
+      };
       return;
     }
     const high = seat.y > SEAT_POSE.highY;
@@ -674,6 +911,12 @@ export class CharacterRuntime {
     char.employee = !isPlayer && !!char.profile && !char.profile.support;
     char.brain = !isPlayer && char.profile ? new NpcBrain(char.profile, char, { seed: hashSeedFor(char.profile.id + ':' + id + ':' + (spec.seed || 0)) }) : null;
     char.workplace = null;
+    char.workstation = null;
+    char.handTargets = { left: null, right: null };
+    char.handReachError = { left: null, right: null };
+    char.previousPosition = { x: sx, z: sz };
+    char.previousYaw = char.yaw;
+    char.previousBodyY = PHYS.groundOffset;
     char.consultRequest = null;
     char.serving = false;
     char.consultingWith = null;
@@ -687,6 +930,24 @@ export class CharacterRuntime {
     char.replanCount = 0;
     char.lastX = sx; char.lastZ = sz;
     char.lodDiv = 1; char.lodTick = id;
+    char.aiAccum = 0; char.animationAccum = 0;
+    char.motionStats = { aiUpdates: 0, animationUpdates: 0 };
+    char.footContacts = { L: null, R: null };
+    char.previousFootSamples = { L: null, R: null };
+    char.footMetrics = { contacts: 0, slips: [], maxSlip: 0, releases: 0 };
+    char.pendingDialogue = null;
+    char.dialogueLook = null;
+    char.gazeTarget = { yaw: 0, pitch: 0, visible: false, target: null };
+    char.gazeEye = { yaw: 0, pitch: 0 };
+    char.gazeHead = { yaw: 0, pitch: 0 };
+    char.gazeShoulder = 0;
+    char.attention = { targetKey: null, kind: 'idle', lastSeen: -1, confidence: 0 };
+    char.idlePostureWeight = 0.004 + ((id * 37 + (spec.seed || 1) * 13) % 3) * 0.003;
+    char.carryRadius = /tablet|clipboard|toolPouch|notebook|calculator/.test(String((char.persona && char.persona.accessories) || '').replace(/,/g, ' ')) ? 0.18 : 0;
+    char.yieldInfo = { blocking: null, side: 0, action: 'clear', since: 0 };
+    char.gaitIntent = 'Idle'; char.gaitTarget = null;
+    char.taskElapsed = 0;
+    char.lastTaskOutcome = null;
     char.grounded = true; char.collisions = 0;
     char.interaction = null;
     char.seesPlayer = false;
@@ -731,7 +992,7 @@ export class CharacterRuntime {
       ch.brain = null; ch.profile = null; ch.workplace = null; ch.intent = null; ch.consultRequest = null;
     }
     this.list = []; this.byId.clear(); this.player = null;
-    this.seats = []; this.seatById.clear();
+    this.seats = []; this.seatById.clear(); this.workstations = [];
     if (this.events) this.events = new InteractionBus();
     this.brainAccum = 0;
     for (const o of this.obstacles) {
@@ -756,6 +1017,7 @@ export class CharacterRuntime {
 
   teleportPlayer(x, z, yaw = 0) {
     const p = this.player; if (!p) return;
+    if (p.pelvisOffset) { p.pelvisOffset.x = 0; p.pelvisOffset.z = 0; }
     const n = this.nav.nearestPoint(x, z);
     let tx = n.success ? n.point.x : x, tz = n.success ? n.point.z : z;
     const free = this._resolveOverlap(p, tx, tz);
@@ -763,27 +1025,73 @@ export class CharacterRuntime {
     p.yaw = yaw + Math.PI; p.wantYaw = p.yaw;
     p.vy = 0; p.speed = 0; p.goal = null; p.vx = 0; p.vz = 0;
     if (p.actor) this.physics.teleportCharacter(p.actor, p.x, PHYS.groundOffset + 0.002, p.z);
+    p.previousPosition = { x: p.x, z: p.z }; p.previousYaw = p.yaw;
+    p.renderX = p.x; p.renderZ = p.z; p.renderYaw = p.yaw; p.renderY = 0;
+    this._releaseFootContacts(p, 'teleport');
     if (p.group) { p.group.position.set(p.x, 0, p.z); p.group.rotation.y = p.yaw; }
     if (p.anim) { p.anim.play('Idle', 0); p.gait = 'Idle'; }
     p.seatGlide = null;
     p.warpStep = true;
+    this.interpolationEpoch++;
   }
 
   playerState() {
     const p = this.player;
-    if (!p) return { x: 0, y: 0, z: 2.75, yaw: 0, speed: 0, grounded: true };
-    return { x: p.x, y: 0, z: p.z, yaw: p.yaw - Math.PI, speed: p.speed, grounded: p.grounded };
+    if (!p) return { x: 0, y: 0, z: 2.75, yaw: 0, speed: 0, grounded: true, renderX: 0, renderZ: 2.75, renderYaw: 0 };
+    return {
+      x: p.x, y: 0, z: p.z, yaw: p.yaw - Math.PI, speed: p.speed, grounded: p.grounded,
+      renderX: Number.isFinite(p.renderX) ? p.renderX : p.x,
+      renderZ: Number.isFinite(p.renderZ) ? p.renderZ : p.z,
+      renderYaw: (Number.isFinite(p.renderYaw) ? p.renderYaw : p.yaw) - Math.PI
+    };
   }
 
   /* ---------------- behaviour helpers ---------------- */
-  setAnim(ch, name, fade = 0.22) { if (ch.anim) ch.anim.play(name, fade); }
+  setAnim(ch, name, fade = 0.22) {
+    if (!ch || !ch.anim) return;
+    // Locomotion base states for NPCs are resolved once, after the physics
+    // step, by the central gait controller (see _updateLocomotionClip). The
+    // behaviour states intent here instead of racing the controller with a
+    // second Walk/Idle writer. Held / stationary poses still play directly.
+    if (!ch.isPlayer && (name === 'Walk' || name === 'Run' || name === 'Idle')) {
+      if (ch.hold) { ch.gaitIntent = name; ch.anim.play(name, fade); return; }
+      ch.gaitIntent = name;
+      return;
+    }
+    if (!ch.isPlayer && ['StartWalk', 'StopWalk', 'Turn'].includes(ch.anim.current) &&
+        !ch.anim.finishedOneShot() && ['Walk', 'Run', 'Idle'].includes(name)) {
+      ch.gaitTarget = name;
+      return;
+    }
+    ch.anim.play(name, fade);
+  }
   hold(ch) { if (!ch.hold) { ch.hold = true; if (ch.agent) ch.agent.resetMoveTarget(); } }
   /* In-room game dialogue: freeze the employee's autonomous state machine,
      hold the body, turn to face the visitor and play the listening/speaking
-     pose. endDialogue re-enters the employee's own behaviour state. */
+     pose. endDialogue re-enters the employee's own behaviour state. A body
+     still inside Sit / StandUp finishes that safe movement first; beginDialogue
+     then reports deferred:true and the runtime starts the conversation when the
+     one-shot completes. */
   beginDialogue(ch, faceX, faceZ) {
     if (!ch) return null;
+    if (ch.dialogueActive) return ch;
+    if (ch.anim && ['Sit', 'StandUp'].includes(ch.anim.current) && ch.anim.busy()) {
+      ch.pendingDialogue = { faceX, faceZ, requestedAt: this.time };
+      return { deferred: true, state: ch.sm ? ch.sm.currentName : null, remaining: Math.max(0, (ch.anim.oneShotDuration || 0) - (ch.anim.oneShotTime || 0)) };
+    }
+    return this._enterDialogueNow(ch, faceX, faceZ);
+  }
+  _enterDialogueNow(ch, faceX, faceZ) {
+    ch.pendingDialogue = null;
+    ch.dialogueResume = {
+      wasHeld: !!ch.hold, desiredYaw: ch.wantYaw,
+      interaction: ch.interaction ? Object.assign({}, ch.interaction) : null,
+      goal: ch.goal ? Object.assign({}, ch.goal) : null,
+      state: ch.sm ? ch.sm.currentName : null,
+      stateTime: ch.sm ? ch.sm.time : 0
+    };
     ch.dialogueActive = true; ch.dialogueTalking = false; ch.talking = false;
+    ch.dialogueLook = { x: faceX, z: faceZ };
     this.hold(ch);
     this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, false);
     // Keep the seated clip the person was already in: SitType and SitIdle have
@@ -801,6 +1109,7 @@ export class CharacterRuntime {
   }
   updateDialogue(ch, faceX, faceZ) {
     if (!ch || !ch.dialogueActive) return;
+    ch.dialogueLook = { x: faceX, z: faceZ };
     this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, false);
     const talking = !!ch.talking;
     if (talking !== !!ch.dialogueTalking) {
@@ -812,13 +1121,22 @@ export class CharacterRuntime {
   }
   endDialogue(ch) {
     if (!ch) return;
+    if (ch.pendingDialogue && !ch.dialogueActive) { ch.pendingDialogue = null; return; }
     ch.dialogueActive = false; ch.dialogueTalking = false; ch.talking = false;
-    ch.interaction = null;
-    if (ch.seat) this.faceYaw(ch, ch.seat.ry, false);
-    if (ch.sm) {
-      ch.hold = false;
-      try { ch.sm.go(ch.sm.currentName, true); } catch (e) { ch.hold = false; }
-    } else ch.hold = false;
+    ch.dialogueLook = null;
+    const resume = ch.dialogueResume || {};
+    ch.interaction = resume.interaction || null;
+    if (resume.desiredYaw !== undefined) this.faceYaw(ch, resume.desiredYaw, false);
+    if (ch.anim && ch.dialoguePrevAnim && ch.anim.current !== ch.dialoguePrevAnim) this.setAnim(ch, ch.dialoguePrevAnim, 0.18);
+    ch.hold = !!resume.wasHeld;
+    if (!ch.hold && ch.goal && ch.agent) {
+      ch.agent.maxSpeed = ch.goal.speed || 1.25;
+      ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+    }
+    // The FSM clock and its intent never left their suspended state; invoking
+    // go(current, true) here would run exit/enter handlers and restart the task.
+    ch.dialogueResume = null;
+    ch.dialoguePrevAnim = null;
   }
   faceYaw(ch, yaw, instant = false) {
     if (instant) { ch.wantYaw = yaw; ch.yaw = yaw; if (ch.group) ch.group.rotation.y = yaw; }
@@ -850,12 +1168,16 @@ export class CharacterRuntime {
     return { x: px, z: pz };
   }
   teleportChar(ch, x, z, snap = true) {
+    if (ch.pelvisOffset) { ch.pelvisOffset.x = 0; ch.pelvisOffset.z = 0; }
     let tx = x, tz = z;
     if (snap) { const n = this.nav.nearestPoint(x, z); tx = n.success ? n.point.x : x; tz = n.success ? n.point.z : z; }
     const free = this._resolveOverlap(ch, tx, tz);
     ch.x = free.x; ch.z = free.z;
+    ch.previousPosition = { x: ch.x, z: ch.z }; ch.previousYaw = ch.yaw;
+    ch.renderX = ch.x; ch.renderZ = ch.z; ch.renderYaw = ch.yaw;
+    this._releaseFootContacts(ch, 'teleport');
     if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, PHYS.groundOffset + 0.002, ch.z);
-    if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
+    if (ch.group) { ch.group.position.set(ch.x, 0, ch.z); ch.group.rotation.y = ch.yaw; }
     if (ch.agent) { const ap = ch.agent.position(); if (Math.hypot(ap.x - ch.x, ap.z - ch.z) > 0.05) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z }); }
     // The step that follows a teleport keeps the body where it was put: the
     // controller has not yet measured the floor under the new position.
@@ -866,6 +1188,7 @@ export class CharacterRuntime {
      resting at the same height above the floor as every other step. */
   glideChar(ch, x, z) {
     ch.x = x; ch.z = z;
+    ch.renderX = x; ch.renderZ = z;
     if (ch.actor) this.physics.teleportCharacter(ch.actor, x, PHYS.groundOffset + 0.002, z);
     if (ch.group) ch.group.position.set(x, 0, z);
     ch.warpStep = true;
@@ -989,40 +1312,896 @@ export class CharacterRuntime {
   }
 
   /* ---------------- fixed step ---------------- */
-  update(dt) {
+  setViewContext(ctx) {
+    if (!ctx) { this.viewContext = null; return; }
+    const dx = (ctx.tx ?? ctx.x) - ctx.x, dz = (ctx.tz ?? ctx.z) - ctx.z;
+    const len = Math.hypot(dx, dz) || 1;
+    this.viewContext = {
+      x: ctx.x, y: ctx.y || 1.4, z: ctx.z,
+      fx: dx / len, fz: dz / len,
+      fov: ctx.fov || 45, aspect: ctx.aspect || 1.6,
+      width: ctx.width || 0, height: ctx.height || 0
+    };
+  }
+
+  /* Pull an orbit/dialogue camera in front of any static box or wall between
+     its look target and desired position. Slab test in the box's own frame, in
+     3D, so an overhead camera can still clear furniture that stops the floor. */
+  cameraClearance(target, desired) {
+    if (!target || !desired || !this.physics || !this.physics.statics) return desired;
+    const ox = target.x, oy = target.y, oz = target.z;
+    const dx = desired.x - ox, dy = desired.y - oy, dz = desired.z - oz;
+    const full = Math.hypot(dx, dy, dz);
+    if (full < 0.05) return desired;
+    let nearest = 1;
+    const pad = 0.22;
+    for (const c of this.physics.statics) {
+      if (!c || c.tag === 'floor') continue;
+      const tag = c.tag || '';
+      // The character's own seat/desk collider is not a camera occluder at
+      // shoulder distance; only boxes that truly lie on the ray count.
+      const s = Math.sin(c.ry || 0), co = Math.cos(c.ry || 0);
+      const toLocal = (x, y, z) => {
+        const rx = x - c.x, rz = z - c.z;
+        return { x: rx * co - rz * s, y: y - c.y, z: rx * s + rz * co };
+      };
+      const a = toLocal(ox, oy, oz), b = toLocal(desired.x, desired.y, desired.z);
+      const vx = b.x - a.x, vy = b.y - a.y, vz = b.z - a.z;
+      const hw = c.hw + pad, hh = c.hh + pad, hd = c.hd + pad;
+      let lo = 0, hi = 1;
+      let hit = true;
+      for (const [p, v, extent] of [[a.x, vx, hw], [a.y, vy, hh], [a.z, vz, hd]]) {
+        if (Math.abs(v) < 1e-7) { if (Math.abs(p) > extent) { hit = false; break; } continue; }
+        let t0 = (-extent - p) / v, t1 = (extent - p) / v;
+        if (t0 > t1) { const q = t0; t0 = t1; t1 = q; }
+        lo = Math.max(lo, t0); hi = Math.min(hi, t1);
+        if (lo > hi) { hit = false; break; }
+      }
+      if (hit && lo > 0.02 && lo < nearest) {
+        // Ignore the box the look target is already inside (the sitter on a
+        // chair inside its broad collider): it does not block the view.
+        if (lo > 0.12) nearest = lo;
+      }
+    }
+    if (nearest >= 1) return desired;
+    const t = Math.max(0.16, Math.min(1, nearest - 0.06 / full));
+    return {
+      x: ox + dx * t, y: oy + dy * t, z: oz + dz * t,
+      clipped: true, fraction: t
+    };
+  }
+
+  update(dt, rawFrameDt = dt) {
     if (!this.ready || !this.layoutReady) return;
-    this.accum = Math.min(this.accum + dt, 0.2);
+    if (this.motionDebug.paused && !this._motionStepping) {
+      this._syncVisuals();
+      return;
+    }
+    this._advanceFrame(dt, rawFrameDt, true);
+  }
+
+  _advanceFrame(dt, rawFrameDt, record) {
+    const frameDt = Math.max(0, Number.isFinite(dt) ? dt : 0);
+    this.accum += frameDt;
     const h = PHYS.fixedDt;
     let steps = 0;
-    while (this.accum >= h && steps < PHYS.maxSubSteps) { this.accum -= h; steps++; this._fixedStep(h); }
-    // Animation follows the real frame delta, from the speed the fixed steps produced.
-    for (const ch of this.list) {
-      if (!ch.anim) continue;
-      if (ch.lodDiv > 1 && (this.stepIndex % ch.lodDiv) !== (ch.lodTick % ch.lodDiv)) continue;
-      ch.anim.update(dt);
-      // MetaHuman-style face rig: per-person resting expression derived from
-      // the profile, blinking, eye movement and mouth motion while speaking.
-      if (ch.face) ch.face.update(dt, ch);
-      // Gaze: the clips carry head motion of their own; a small procedural
-      // head offset on top makes an employee glance between the screen, the
-      // room and the colleague they are helping without a face rig.
-      if (!ch.isPlayer) this._applyGaze(ch, dt);
+    while (this.accum + 1e-9 >= h && steps < PHYS.maxSubSteps) {
+      this.accum -= h;
+      steps++;
+      this._fixedStep(h);
     }
+    this.lastFrameSteps = steps;
+    if (record && !this.motionCaptureReplay) this.motionDiagnostics.recordFrame(rawFrameDt || frameDt, this.time, steps, this.accum, this.input, frameDt);
+    this._flushPresentation(false);
     this._syncVisuals();
+    if (this.motionDiagnostics.capture) for (const ch of this.list) {
+      if (ch.group) ch.group.updateMatrixWorld(true);
+      this.motionDiagnostics.recordPose(this.time, ch);
+    }
+    return steps;
+  }
+
+  _flushPresentation(force = false) {
+    const h = PHYS.fixedDt;
+    for (const ch of this.list) {
+      if (!ch.anim || !(ch.animationAccum > 0)) continue;
+      const interval = h * Math.max(1, ch.lodDiv || 1);
+      if (!force && (ch.lodDiv || 1) > 1 && ch.animationAccum + 1e-9 < interval) continue;
+      const elapsed = ch.animationAccum;
+      ch.animationAccum = 0;
+      let left = elapsed;
+      // Bound one presentation call so a pause or very long frame cannot inject
+      // a huge dt into blinks, gaze easing or typing; logical time is preserved.
+      while (left > 1e-6) {
+        const step = Math.min(0.25, left);
+        this._updateCharacterPresentation(ch, step);
+        left -= step;
+      }
+    }
+  }
+
+  _updateCharacterPresentation(ch, dt) {
+    if (!ch || !ch.anim || !(dt > 0)) return;
+    ch.anim.update(dt);
+    if (ch.motionStats) ch.motionStats.animationUpdates++;
+    if (!ch.isPlayer) {
+      this._applyGaze(ch, dt);
+      this._applyDeskTyping(ch, dt);
+    }
+    if (ch.face) ch.face.update(dt, ch);
+    this._applyIdlePosture(ch, dt);
+    if (ch.group) ch.group.updateMatrixWorld(true);
+  }
+
+  _motionLayoutSignature() {
+    return JSON.stringify({
+      chars: this.list.map(ch => [ch.id, ch.role, ch.spec && ch.spec.activity, ch.profile && ch.profile.id, +ch.home.x.toFixed(2), +ch.home.z.toFixed(2)]),
+      seats: this.seats.map(s => [s.id, s.kind, +s.x.toFixed(2), +s.z.toFixed(2), +s.y.toFixed(2), +s.ry.toFixed(2)]),
+      workstations: this.workstations.map(w => [w.id, +w.x.toFixed(2), +w.z.toFixed(2), w.keyboard ? [w.keyboard.left, w.keyboard.right, w.keyboard.center] : null, w.mouse])
+    });
+  }
+
+  startMotionCapture(opts = {}) {
+    const focus = opts.characterId !== undefined ? this.byId.get(+opts.characterId) : null;
+    const focusCharId = focus ? focus.id : (this.motionDebug.characterId || (this.list.find(ch => !ch.isPlayer) || this.player || {}).id);
+    const initial = this.list.map(ch => {
+      const body = ch.actor ? this.physics.position(ch.actor) : { y: 0 };
+      const action = ch.anim && ch.anim.current ? ch.anim.clip(ch.anim.current) : null;
+      const brain = ch.brain;
+      return {
+        id: ch.id, x: +ch.x.toFixed(3), z: +ch.z.toFixed(3), y: +body.y.toFixed(3), yaw: +ch.yaw.toFixed(3), wantYaw: ch.wantYaw,
+        speed: ch.speed || 0, vx: ch.vx || 0, vz: ch.vz || 0,
+        recovered: !!ch.recovered, recoverCount: ch.recoverCount || 0, stuckTime: ch.stuckTime || 0, warpStep: !!ch.warpStep,
+        aiAccum: ch.aiAccum || 0, animationAccum: ch.animationAccum || 0, slowTime: ch.slowTime || 0,
+        patrolIndex: ch.patrolIndex || 0, patrolDir: ch.patrolDir || 0,
+        state: ch.sm ? ch.sm.currentName : 'player', stateTime: ch.sm ? ch.sm.time : 0,
+        anim: ch.anim ? ch.anim.current : null, animTime: action ? action.time : 0,
+        animTimeScale: action && action.getEffectiveTimeScale ? action.getEffectiveTimeScale() : 1,
+        oneShotTime: ch.anim ? ch.anim.oneShotTime || 0 : 0, gait: ch.gait || null, gaitTarget: ch.gaitTarget || null,
+        goal: ch.goal ? Object.assign({}, ch.goal) : null, held: !!ch.hold,
+        seat: ch.seat ? ch.seat.id : null, responding: !!ch.responding, consultingWith: ch.consultingWith || null,
+        dialogueActive: !!ch.dialogueActive, seatGlide: ch.seatGlide ? Object.assign({}, ch.seatGlide) : null,
+        pendingIntent: ch.pendingIntent ? Object.assign({}, ch.pendingIntent) : null,
+        workAnim: ch.workAnim || null, workLabel: ch.workLabel || null, sessionSeconds: ch.sessionSeconds || 0,
+        workCycles: ch.workCycles || 0, leaveNext: !!ch.leaveNext, replanned: !!ch.replanned, seatTaken: !!ch.seatTaken,
+        walkStart: ch.walkStart || 0, returnStart: ch.returnStart || 0,
+        pauseSeconds: ch.pauseSeconds || 0, performStart: ch.performStart || 0, performSeconds: ch.performSeconds || 0,
+        place: ch.place ? {
+          kind: ch.place.kind, point: ch.place.point ? Object.assign({}, ch.place.point) : null,
+          face: ch.place.face, department: ch.place.department,
+          hostId: ch.place.host ? ch.place.host.id : null
+        } : null,
+        interaction: ch.interaction ? Object.assign({}, ch.interaction) : null,
+        intent: ch.intent ? Object.assign({}, ch.intent) : null,
+        brain: brain ? {
+          rngState: brain.rng && brain.rng.getState ? brain.rng.getState() : null,
+          needs: Object.assign({}, brain.needs), currentTask: brain.currentTask ? Object.assign({}, brain.currentTask) : null,
+          intent: brain.intent ? Object.assign({}, brain.intent) : null,
+          interruptedIntent: brain.interruptedIntent ? Object.assign({}, brain.interruptedIntent) : null,
+          workingAt: !!brain.workingAt, tasksDone: brain.tasksDone, taskIndex: brain.taskIndex,
+          intentSerial: brain.intentSerial, decisions: brain.decisions,
+          lastConsultAt: brain.lastConsultAt, lastVisitAt: brain.lastVisitAt,
+          finishedIntentSerials: Array.from(brain.finishedIntentSerials || []),
+          memory: brain.memory.map(item => Object.assign({}, item)), cooldowns: Object.assign({}, brain.cooldowns),
+          performance: Object.assign({}, brain.performance)
+        } : null
+      };
+    });
+    const seats = this.seats.map(s => ({ id: s.id, occupiedBy: s.occupiedBy ? s.occupiedBy.id : null, reservedBy: s.reservedBy ? s.reservedBy.id : null }));
+    const bus = this.events;
+    const interactions = bus ? {
+      serial: bus.serial, completed: bus.completed,
+      log: JSON.parse(JSON.stringify(bus.log)), timeline: JSON.parse(JSON.stringify(bus.timeline || [])),
+      dedupe: Array.from(bus.dedupe || []),
+      open: Array.from(bus.open.entries()).map(([hostId, req]) => [hostId, JSON.parse(JSON.stringify(req))])
+    } : null;
+    return this.motionDiagnostics.start({
+      label: opts.label, seed: opts.seed,
+      scenario: opts.scenario || null, camera: opts.camera || (this.viewContext ? {
+        x: +this.viewContext.x.toFixed(2), y: +this.viewContext.y.toFixed(2), z: +this.viewContext.z.toFixed(2),
+        tx: +(this.viewContext.x + this.viewContext.fx * 4).toFixed(2),
+        tz: +(this.viewContext.z + this.viewContext.fz * 4).toFixed(2),
+        fov: this.viewContext.fov, aspect: this.viewContext.aspect
+      } : null),
+      identityId: this.identityId, deptId: this.deptId, layoutSignature: this._motionLayoutSignature(), simulationTime: this.time,
+      stepIndex: this.stepIndex, fixedSteps: this.fixedSteps, brainAccum: this.brainAccum, accum: this.accum,
+      initialInput: Object.assign({}, this.input), focusCharId, initial, seats, interactions
+    });
+  }
+
+  stopMotionCapture() { return this.motionDiagnostics.stop(); }
+
+  setMotionDebug(opts = {}) {
+    this.motionDebug.enabled = opts.enabled === undefined ? this.motionDebug.enabled : !!opts.enabled;
+    if (opts.paused !== undefined) this.motionDebug.paused = !!opts.paused;
+    if (opts.step !== undefined) this.motionDebug.step = !!opts.step;
+    if (opts.characterId !== undefined) {
+      const ch = this.byId.get(+opts.characterId);
+      this.motionDebug.characterId = ch ? ch.id : null;
+    }
+    if (this.motionDebug.enabled && !this.motionDebug.characterId) {
+      const ch = this.list.find(c => !c.isPlayer) || this.player;
+      this.motionDebug.characterId = ch ? ch.id : null;
+    }
+    return Object.assign({}, this.motionDebug);
+  }
+
+  /* Pause/resume the live fixed clock and advance exactly one fixed step while
+     paused. Used by frame-by-frame motion review and by QA. */
+  setMotionPaused(paused) {
+    this.motionDebug.paused = !!paused;
+    if (paused) this.resetInterpolationHistory();
+    return this.motionDebug.paused;
+  }
+
+  stepMotionDebug(count = 1) {
+    if (!this.ready || !this.layoutReady) return null;
+    const n = Math.max(1, Math.min(600, Math.round(Number(count) || 1)));
+    this._motionStepping = true;
+    try {
+      for (let i = 0; i < n; i++) this._fixedStep(PHYS.fixedDt);
+      this._flushPresentation(true);
+      this._syncVisuals(false);
+      if (this.motionDiagnostics.capture) for (const ch of this.list) this.motionDiagnostics.recordPose(this.time, ch);
+    } finally {
+      this._motionStepping = false;
+    }
+    return { steps: n, time: +this.time.toFixed(4), snapshot: this.snapshot() };
+  }
+
+  resetInterpolationHistory() {
+    this.accum = 0;
+    this.interpolationEpoch++;
+    for (const ch of this.list) {
+      ch.previousPosition = { x: ch.x, z: ch.z };
+      ch.previousYaw = ch.yaw;
+      if (ch.actor) ch.previousBodyY = this.physics.position(ch.actor).y;
+      ch.previousFootSamples = { L: null, R: null };
+      if (ch.pelvisOffset) { ch.pelvisOffset.x = 0; ch.pelvisOffset.z = 0; }
+      this._releaseFootContacts(ch);
+    }
+    this._syncVisuals(false);
+    return this.interpolationEpoch;
+  }
+
+  /* -------- rendered-frame replay (frame-accurate review) -------- */
+  startMotionReplay(trace, opts = {}) {
+    const source = trace || this.motionDiagnostics.snapshot();
+    if (!source || !Array.isArray(source.frames) || !source.frames.length) return { ok: false, reason: 'capture-has-no-frames' };
+    if (source.scene && (source.scene.identityId !== this.identityId || source.scene.deptId !== this.deptId)) return { ok: false, reason: 'capture-scene-mismatch' };
+    if (source.layoutSignature && source.layoutSignature !== this._motionLayoutSignature()) return { ok: false, reason: 'capture-layout-mismatch' };
+    if (this.list.some(ch => ch.dialogueActive)) return { ok: false, reason: 'dialogue-active' };
+    if (!this._restoreMotionInitial(source.initial, source.simulationTime, source.seats, source.interactions, source)) return { ok: false, reason: 'capture-layout-mismatch' };
+    this.motionReplay = { source, index: 0, paused: opts.paused !== false, startedAt: this.time, liveInput: Object.assign({}, this.input) };
+    this.input = Object.assign({}, source.initialInput || { f: 0, s: 0, sprint: false, canMove: false, yaw: 0 }, source.frames[0].input || {});
+    this.motionCaptureReplay = true;
+    this._syncVisuals(false);
+    return {
+      ok: true, frames: source.frames.length, index: 0,
+      state: this.motionReplayInfo()
+    };
+  }
+
+  stepMotionReplay(count = 1) {
+    const rep = this.motionReplay;
+    if (!rep) return { ok: false, reason: 'no-replay' };
+    const n = Math.max(1, Math.min(600, Math.round(Number(count) || 1)));
+    let lastFrame = null;
+    for (let i = 0; i < n && rep.index < rep.source.frames.length; i++) {
+      const frame = rep.source.frames[rep.index];
+      if (frame.input) this.input = Object.assign({}, frame.input);
+      // Replay the frame dt that actually advanced the simulation; rawDtMs is
+      // the uncapped clock kept for diagnostics (a 150 ms stall may have been
+      // clamped to 50 ms when it was captured).
+      const dt = Math.max(0, Number(frame.dtMs ?? frame.rawDtMs) || 0) / 1000;
+      this._advanceFrame(Math.min(1, dt), Math.max(0, Number(frame.rawDtMs) || 0) / 1000, false);
+      lastFrame = frame;
+      rep.index++;
+    }
+    const info = this.motionReplayInfo();
+    info.frame = lastFrame && this.motionDiagnostics.inspectFrame(rep.index - 1, rep.source);
+    info.snapshot = this.snapshot();
+    return info;
+  }
+
+  stopMotionReplay() {
+    if (!this.motionReplay) return false;
+    this.input = Object.assign({}, this.motionReplay.liveInput || this.input);
+    this.motionReplay = null;
+    this.motionCaptureReplay = false;
+    this._syncVisuals(false);
+    return true;
+  }
+
+  motionReplayInfo() {
+    const rep = this.motionReplay;
+    if (!rep) return { active: false };
+    const total = rep.source.frames.length;
+    return {
+      active: true, paused: rep.paused, index: rep.index, total,
+      done: rep.index >= total,
+      time: +this.time.toFixed(4),
+      frame: rep.index > 0 ? this.motionDiagnostics.inspectFrame(Math.min(total - 1, rep.index - 1), rep.source) : null
+    };
+  }
+
+  inspectMotionFrame(index, trace) {
+    return this.motionDiagnostics.inspectFrame(index, trace);
+  }
+
+  footMetric() {
+    const samples = this.footSlipSamples.slice().sort((a, b) => a - b);
+    const p95 = samples.length ? samples[Math.min(samples.length - 1, Math.floor((samples.length - 1) * 0.95))] : null;
+    let contacts = 0, releases = 0, maxSlip = 0;
+    for (const ch of this.list) {
+      if (!ch.footMetrics) continue;
+      contacts += ch.footMetrics.contacts || 0;
+      releases += ch.footMetrics.releases || 0;
+      maxSlip = Math.max(maxSlip, ch.footMetrics.maxSlip || 0);
+    }
+    return {
+      contacts, releases, samples: samples.length,
+      p95Slip: p95 === null ? null : +p95.toFixed(4),
+      maxSlip: +maxSlip.toFixed(4)
+    };
+  }
+
+  _restoreMotionInitial(initial, simulationTime = 0, seatState = [], interactionState = null, clock = {}) {
+    if (!Array.isArray(initial) || initial.length !== this.list.length || !Array.isArray(seatState) || seatState.length !== this.seats.length) return false;
+    for (const saved of initial) {
+      const ch = this.byId.get(saved.id);
+      if (!ch || (saved.seat !== (ch.seat ? ch.seat.id : null))) return false;
+    }
+    for (const saved of seatState) {
+      const seat = this.seatById.get(saved.id);
+      if (!seat) return false;
+      seat.occupiedBy = saved.occupiedBy ? this.byId.get(saved.occupiedBy) || null : null;
+      seat.reservedBy = saved.reservedBy ? this.byId.get(saved.reservedBy) || null : null;
+    }
+    for (const saved of initial) {
+      const ch = this.byId.get(saved.id);
+      ch.x = saved.x; ch.z = saved.z;
+      if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
+      ch.yaw = saved.yaw; ch.wantYaw = Number.isFinite(saved.wantYaw) ? saved.wantYaw : saved.yaw; ch.hold = saved.held;
+      ch.vx = saved.vx || 0; ch.vz = saved.vz || 0; ch.speed = saved.speed || 0;
+      ch.gait = saved.gait; ch.gaitTarget = saved.gaitTarget;
+      ch.recovered = !!saved.recovered; ch.recoverCount = saved.recoverCount || 0; ch.stuckTime = saved.stuckTime || 0; ch.warpStep = !!saved.warpStep;
+      ch.aiAccum = saved.aiAccum || 0; ch.animationAccum = saved.animationAccum || 0; ch.slowTime = saved.slowTime || 0;
+      ch.patrolIndex = saved.patrolIndex || 0; ch.patrolDir = saved.patrolDir || 0;
+      ch.lastX = saved.x; ch.lastZ = saved.z;
+      if (ch.group) ch.group.rotation.y = ch.yaw;
+      ch.goal = saved.goal ? Object.assign({}, saved.goal) : null;
+      ch.intent = saved.intent ? Object.assign({}, saved.intent) : null;
+      ch.pendingIntent = saved.pendingIntent ? Object.assign({}, saved.pendingIntent) : null;
+      ch.workAnim = saved.workAnim; ch.workLabel = saved.workLabel;
+      ch.sessionSeconds = saved.sessionSeconds; ch.workCycles = saved.workCycles || 0; ch.leaveNext = !!saved.leaveNext;
+      ch.replanned = !!saved.replanned; ch.seatTaken = !!saved.seatTaken;
+      ch.walkStart = saved.walkStart || 0; ch.returnStart = saved.returnStart || 0;
+      ch.pauseSeconds = saved.pauseSeconds; ch.performStart = saved.performStart; ch.performSeconds = saved.performSeconds;
+      ch.seatGlide = saved.seatGlide ? Object.assign({}, saved.seatGlide) : null;
+      ch.responding = !!saved.responding; ch.consultingWith = saved.consultingWith || null;
+      ch.dialogueActive = !!saved.dialogueActive;
+      ch.pendingDialogue = null; ch.dialogueLook = null; ch.dialogueResume = null;
+      ch.gazeTarget = { yaw: 0, pitch: 0, visible: false, target: null };
+      ch.gazeEye = { yaw: 0, pitch: 0 }; ch.gazeHead = { yaw: 0, pitch: 0 }; ch.gazeShoulder = 0;
+      ch.attention = { targetKey: null, kind: 'idle', lastSeen: -1, confidence: 0 };
+      ch.footContacts = { L: null, R: null };
+      ch.rootCorrection = null;
+      ch.interaction = saved.interaction ? Object.assign({}, saved.interaction) : null;
+      ch.place = saved.place ? Object.assign({}, saved.place, {
+        point: saved.place.point ? Object.assign({}, saved.place.point) : null,
+        host: saved.place.hostId ? this.byId.get(saved.place.hostId) || null : null
+      }) : null;
+      if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, saved.y, ch.z);
+      if (ch.agent) {
+        ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+        if (ch.goal) { ch.agent.maxSpeed = ch.goal.speed || 1.25; ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z }); }
+        else ch.agent.resetMoveTarget();
+      }
+      if (ch.sm && ch.sm.states[saved.state]) {
+        ch.sm.currentName = saved.state; ch.sm.current = ch.sm.states[saved.state]; ch.sm.time = saved.stateTime || 0;
+      }
+      if (ch.anim && saved.anim) {
+        if (ch.anim.current !== saved.anim) ch.anim.play(saved.anim, 0);
+        const action = ch.anim.clip(saved.anim);
+        if (action) { action.time = saved.animTime || 0; action.setEffectiveTimeScale(saved.animTimeScale || 1); }
+        ch.anim.oneShotTime = saved.oneShotTime || 0; ch.anim.speed = saved.speed || 0;
+      }
+      if (ch.brain && saved.brain) {
+        const b = saved.brain;
+        if (b.rngState !== null && ch.brain.rng && ch.brain.rng.setState) ch.brain.rng.setState(b.rngState);
+        ch.brain.needs = Object.assign({}, b.needs);
+        ch.brain.currentTask = b.currentTask ? Object.assign({}, b.currentTask) : null;
+        ch.brain.intent = b.intent ? Object.assign({}, b.intent) : null;
+        ch.brain.interruptedIntent = b.interruptedIntent ? Object.assign({}, b.interruptedIntent) : null;
+        ch.brain.workingAt = b.workingAt; ch.brain.tasksDone = b.tasksDone; ch.brain.taskIndex = b.taskIndex;
+        ch.brain.intentSerial = b.intentSerial; ch.brain.decisions = b.decisions;
+        ch.brain.lastConsultAt = b.lastConsultAt; ch.brain.lastVisitAt = b.lastVisitAt;
+        ch.brain.finishedIntentSerials = new Set(b.finishedIntentSerials || []);
+        ch.brain.memory = b.memory.map(item => Object.assign({}, item));
+        ch.brain.cooldowns = Object.assign({}, b.cooldowns);
+        ch.brain.performance = Object.assign({}, b.performance);
+      }
+    }
+    this.events = new InteractionBus();
+    for (const ch of this.list) { ch.consultRequest = null; if (ch.brain) ch.brain.serving = null; }
+    if (interactionState) {
+      this.events.serial = interactionState.serial || 1;
+      this.events.completed = interactionState.completed || 0;
+      this.events.log = JSON.parse(JSON.stringify(interactionState.log || []));
+      this.events.timeline = JSON.parse(JSON.stringify(interactionState.timeline || []));
+      this.events.dedupe = new Set(interactionState.dedupe || []);
+      for (const [hostId, savedReq] of interactionState.open || []) {
+        const req = JSON.parse(JSON.stringify(savedReq));
+        this.events.open.set(hostId, req);
+        const host = this.byId.get(hostId);
+        if (host) { host.consultRequest = req; if (host.responding && host.brain) host.brain.serving = req; }
+      }
+    }
+    this.time = Number.isFinite(simulationTime) ? simulationTime : 0;
+    this.stepIndex = Number.isFinite(clock.stepIndex) ? clock.stepIndex : 0;
+    this.fixedSteps = Number.isFinite(clock.fixedSteps) ? clock.fixedSteps : 0;
+    this.brainAccum = Number.isFinite(clock.brainAccum) ? clock.brainAccum : 0;
+    this.accum = Number.isFinite(clock.accum) ? clock.accum : 0; this._syncVisuals(false);
+    return true;
+  }
+
+  replayMotionCapture(trace) {
+    const source = trace || this.motionDiagnostics.snapshot();
+    if (!source) return { ok: false, reason: 'capture-has-no-replay-commands' };
+    if (source.scene && (source.scene.identityId !== this.identityId || source.scene.deptId !== this.deptId)) return { ok: false, reason: 'capture-scene-mismatch' };
+    if (source.layoutSignature && source.layoutSignature !== this._motionLayoutSignature()) return { ok: false, reason: 'capture-layout-mismatch' };
+    if (this.obstacles.length) return { ok: false, reason: 'dynamic-obstacles-not-captured' };
+    if (this.list.some(ch => ch.dialogueActive) || (source.initial || []).some(ch => ch.dialogueActive)) return { ok: false, reason: 'dialogue-active' };
+    if ((!Array.isArray(source.commands) || !source.commands.length) && Array.isArray(source.frames) && source.frames.length) {
+      // A capture taken from rendered frames (no explicit simulate call) is
+      // replayed synchronously using the saved raw deltas and inputs.
+      if (!this._restoreMotionInitial(source.initial, source.simulationTime, source.seats, source.interactions, source)) return { ok: false, reason: 'capture-layout-mismatch' };
+      const liveFrameInput = Object.assign({}, this.input);
+      this.motionCaptureReplay = true;
+      try {
+        for (const frame of source.frames) {
+          if (frame.input) this.input = Object.assign({}, frame.input);
+          const dt = Math.max(0, Number(frame.dtMs ?? frame.rawDtMs) || 0) / 1000;
+          this._advanceFrame(Math.min(1, dt), Math.max(0, Number(frame.rawDtMs) || 0) / 1000, false);
+        }
+      } finally {
+        this.motionCaptureReplay = false;
+        this.input = liveFrameInput;
+      }
+      this._syncVisuals(false);
+      return { ok: true, frames: source.frames.length, snapshot: this.snapshot() };
+    }
+    if (!Array.isArray(source.commands) || !source.commands.length) return { ok: false, reason: 'capture-has-no-replay-commands' };
+    const liveInput = Object.assign({}, this.input);
+    this.input = Object.assign({}, source.initialInput || { f: 0, s: 0, sprint: false, canMove: false, yaw: 0 });
+    this.motionCaptureReplay = true;
+    try {
+      for (const command of source.commands) {
+        if (command.input) this.setPlayerControl(command.input);
+        this.simulate(command.seconds, { input: command.input || undefined });
+      }
+    } finally {
+      this.motionCaptureReplay = false;
+      this.input = liveInput;
+    }
+    return { ok: true, commands: source.commands.length, snapshot: this.snapshot() };
+  }
+
+  /* Seated typing uses the workstation's authored world targets. The additive
+     finger motion remains procedural, but only after the real keyboard exists;
+     a desk with no input device does not pretend to be typing in the air. */
+  _applyDeskTyping(ch, dt) {
+    const B = ch.bones;
+    const workstation = ch.workstation;
+    const keyboard = workstation && workstation.keyboard;
+    const seatedWork = !!(ch.seat && keyboard && ch.anim && ch.anim.current === 'SitType' && !ch.dialogueActive && !ch.talking);
+    ch.typing = seatedWork;
+    ch.handTargets = ch.handTargets || { left: null, right: null };
+    if (!seatedWork || !B) {
+      ch.handTargets.left = null; ch.handTargets.right = null;
+      if (ch.handReachError) { ch.handReachError.left = null; ch.handReachError.right = null; }
+      ch.fingertipError = null;
+      return;
+    }
+    const handR = B.Bip01_R_Hand, handL = B.Bip01_L_Hand;
+    const foreR = B.Bip01_R_Forearm || B.Bip01_R_ForeArm, foreL = B.Bip01_L_Forearm || B.Bip01_L_ForeArm;
+    const upperR = B.Bip01_R_UpperArm, upperL = B.Bip01_L_UpperArm;
+    if (!handR && !handL) return;
+    if (!ch._typeFingers) {
+      const list = [];
+      const act = ch.anim && ch.anim.clip ? ch.anim.clip('SitType') : null;
+      const clip = act && act.getClip ? act.getClip() : null;
+      const animated = new Set();
+      if (clip) for (const tr of clip.tracks) { const dot = tr.name.lastIndexOf('.'); if (dot > 0) animated.add(tr.name.slice(0, dot)); }
+      for (const name of Object.keys(B)) if (/^Bip01_[LR]_Finger/.test(name) && animated.has(name)) list.push(B[name]);
+      ch._typeFingers = list.slice(0, 24);
+    }
+    if (!ch._fingerTips) {
+      ch._fingerTips = { L: [], R: [] };
+      for (const side of ['L', 'R']) {
+        const distal = [], all = [];
+        for (const name of Object.keys(B)) {
+          if (!new RegExp('^Bip01_' + side + '_Finger').test(name)) continue;
+          all.push(B[name]);
+          if (/Finger\d2$/.test(name)) distal.push(B[name]);
+        }
+        ch._fingerTips[side] = distal.length ? distal : all.slice(-5);
+      }
+    }
+    ch._typePhase = (ch._typePhase || 0) + dt;
+    const t = ch._typePhase;
+    const seed = (ch.seed || 1) * 0.73;
+    const burst = 0.35 + 0.65 * Math.pow(Math.max(0, Math.sin(t * 0.85 + seed)), 0.6);
+    const amp = 0.085 * burst;
+    const right = _handAxis.set(Math.cos(ch.yaw), 0, -Math.sin(ch.yaw));
+    const fwd = _handAxis2.set(Math.sin(ch.yaw), 0, Math.cos(ch.yaw));
+    const useMouse = !!workstation.mouse && (((t + (ch.seed || 1) * 0.7) % 11) > 8.7);
+    const center = keyboard.center || keyboard.left || keyboard.right;
+    const rightX = Math.cos(ch.yaw), rightZ = -Math.sin(ch.yaw);
+    const lateral = (p) => (p.x - center.x) * rightX + (p.z - center.z) * rightZ;
+    const leftIsDeskLeft = lateral(keyboard.left || center) < lateral(keyboard.right || center);
+    const leftKey = leftIsDeskLeft ? (keyboard.left || center) : (keyboard.right || center);
+    const rightKey = leftIsDeskLeft ? (keyboard.right || center) : (keyboard.left || center);
+    const mouseIsRight = workstation.mouse ? lateral(workstation.mouse) >= 0 : true;
+    const moveTarget = (name, src, dx, dz) => {
+      if (!src) { ch.handTargets[name] = null; return null; }
+      let out = ch.handTargets[name];
+      if (!out) out = ch.handTargets[name] = { x: 0, y: 0, z: 0 };
+      // The target is the wrist, not the fingertip: hold it a few centimetres
+      // above and behind the real key / mouse centre along the body's forward
+      // axis and lateral-right vector, so the fingers land on the surface
+      // instead of driving the hand through the desk.
+      const fwdX = Math.sin(ch.yaw || 0), fwdZ = Math.cos(ch.yaw || 0);
+      out.x = src.x - fwdX * 0.045 + rightX * dx;
+      out.y = src.y + 0.034;
+      out.z = src.z - fwdZ * 0.045 + rightZ * dz;
+      return out;
+    };
+    const leftSource = useMouse && !mouseIsRight ? workstation.mouse : leftKey;
+    const rightSource = useMouse && mouseIsRight ? workstation.mouse : rightKey;
+    const leftTarget = moveTarget('left', leftSource, Math.sin(t * 2.1 + seed) * 0.018, Math.cos(t * 1.7 + seed) * 0.012);
+    const rightTarget = moveTarget('right', rightSource, Math.sin(t * 2.3 + seed + 0.8) * 0.018, Math.cos(t * 1.9 + seed + 0.5) * 0.012);
+    let leftReach = leftTarget ? this._applyArmTarget(ch, 'L', leftTarget) : null;
+    let rightReach = rightTarget ? this._applyArmTarget(ch, 'R', rightTarget) : null;
+    // If either wrist is beyond arm's length, lean the upper spine a little
+    // toward it (never move the pelvis or stretch the arm) and re-solve.
+    const leanChain = [B.Bip01_Spine, B.Bip01_Spine1, B.Bip01_Spine2].filter(Boolean);
+    if (leanChain.length && ((leftReach && !leftReach.reached) || (rightReach && !rightReach.reached))) {
+      const rightWorld = _footAxis.set(Math.cos(ch.yaw || 0), 0, -Math.sin(ch.yaw || 0));
+      for (let pass = 0; pass < 3; pass++) {
+        if (!((leftReach && !leftReach.reached) || (rightReach && !rightReach.reached))) break;
+        const deficit = Math.max(
+          leftReach && !leftReach.reached && Number.isFinite(leftReach.error) ? leftReach.error : 0,
+          rightReach && !rightReach.reached && Number.isFinite(rightReach.error) ? rightReach.error : 0
+        );
+        // Distribute a bounded forward lean across the spine chain: the upper
+        // torso (and shoulders) move toward the desk while the pelvis stays on
+        // the cushion. Each pass re-checks real reach before leaning further.
+        const inc = Math.max(0.08, Math.min(0.34, (deficit + 0.025) / 0.45));
+        for (const bone of leanChain) rotateBoneWorld(bone, rightWorld, inc / leanChain.length);
+        ch.group.updateMatrixWorld(true);
+        if (leftTarget) leftReach = this._applyArmTarget(ch, 'L', leftTarget);
+        if (rightTarget) rightReach = this._applyArmTarget(ch, 'R', rightTarget);
+      }
+    }
+    // Close the loop on the actual fingertip, not just the wrist: shift the
+    // wrist target by the residual fingertip-to-key vector and re-solve, so the
+    // measured contact error is the real fingertip distance (bounded above the
+    // desk so the wrist never passes through the worktop).
+    const nearestTip = (side, source) => {
+      const tips = ch._fingerTips[side];
+      if (!tips || !tips.length || !source) return { bone: null, dist: Infinity };
+      let best = null, bestD = Infinity;
+      for (const bone of tips) {
+        bone.getWorldPosition(_carryV);
+        const d = Math.hypot(source.x - _carryV.x, source.y - _carryV.y, source.z - _carryV.z);
+        if (d < bestD) { bestD = d; best = bone; }
+      }
+      if (best) best.getWorldPosition(_carryV);
+      return { bone: best, dist: bestD, pos: { x: _carryV.x, y: _carryV.y, z: _carryV.z } };
+    };
+    const refineTip = (side, target, source, reach0) => {
+      if (!ch._fingerTips[side] || !ch._fingerTips[side].length || !target || !source) return;
+      // Only refine a hand that is already near its desk input; an unreachable
+      // target (e.g. a body still walking to the desk) must not run away.
+      if (!reach0 || !Number.isFinite(reach0.error) || reach0.error > 0.25) return;
+      const deskY = Number.isFinite(workstation.deskTopY) ? workstation.deskTopY : 0;
+      let cur = nearestTip(side, source);
+      if (cur.dist <= 0.003) return;
+      let best = { x: target.x, y: target.y, z: target.z, err: cur.dist };
+      for (let k = 0; k < 10; k++) {
+        const ex = source.x - cur.pos.x, ey = source.y - cur.pos.y, ez = source.z - cur.pos.z;
+        const k2 = Math.min(0.5, 0.04 / Math.max(0.0001, cur.dist));
+        target.x += ex * k2; target.z += ez * k2;
+        target.y = Math.max(deskY + 0.022, Math.min(deskY + 0.15, target.y + ey * k2));
+        this._applyArmTarget(ch, side, target);
+        cur = nearestTip(side, source);
+        if (cur.dist < best.err - 0.0004) {
+          best = { x: target.x, y: target.y, z: target.z, err: cur.dist };
+          if (cur.dist <= 0.003) break;
+        } else {
+          target.x = best.x; target.y = best.y; target.z = best.z;
+          this._applyArmTarget(ch, side, target);
+          break;
+        }
+      }
+    };
+    // Aim the hand at the real key/mouse: the authored SitType wrist can keep
+    // the fingers horizontal or sideways on some rigs, where moving the wrist
+    // alone can never bring a fingertip onto the keys. Rotate the hand bone
+    // toward the target (bounded), then re-solve the arm; the wrist itself is
+    // still kept above the worktop.
+    const aimHand = (side, source) => {
+      const hand = B['Bip01_' + side + '_Hand'];
+      const tips = ch._fingerTips && ch._fingerTips[side];
+      if (!hand || !source || !tips || !tips.length) return;
+      let bestTip = null, bestD = Infinity;
+      for (const t of tips) {
+        t.getWorldPosition(_tipA);
+        const d = Math.hypot(source.x - _tipA.x, source.y - _tipA.y, source.z - _tipA.z);
+        if (d < bestD) { bestD = d; bestTip = t; }
+      }
+      if (!bestTip) return;
+      bestTip.getWorldPosition(_tipA);
+      hand.getWorldPosition(_tipB);
+      _tipC.set(source.x - _tipB.x, source.y - _tipB.y, source.z - _tipB.z);
+      _tipA.sub(_tipB);
+      if (_tipA.lengthSq() < 1e-8 || _tipC.lengthSq() < 1e-8) return;
+      _tipA.normalize(); _tipC.normalize();
+      const ang = Math.acos(Math.max(-1, Math.min(1, _tipA.dot(_tipC))));
+      if (ang < 0.05) return;
+      _tipAxis.crossVectors(_tipA, _tipC);
+      if (_tipAxis.lengthSq() < 1e-8) return;
+      _tipAxis.normalize();
+      rotateBoneWorld(hand, _tipAxis, Math.min(ang * 0.9, 1.05));
+      ch.group.updateMatrixWorld(true);
+    };
+    const leanToward = (deficit) => {
+      if (!leanChain.length || !(deficit > 0.004)) return false;
+      const inc = Math.max(0.035, Math.min(0.22, (deficit + 0.006) / 0.22));
+      const rightWorld = _footAxis.set(Math.cos(ch.yaw || 0), 0, -Math.sin(ch.yaw || 0));
+      for (const bone of leanChain) rotateBoneWorld(bone, rightWorld, inc / leanChain.length);
+      ch.group.updateMatrixWorld(true);
+      return true;
+    };
+    refineTip('L', leftTarget, leftSource, leftReach);
+    refineTip('R', rightTarget, rightSource, rightReach);
+    if (leftTarget) leftReach = this._applyArmTarget(ch, 'L', leftTarget);
+    if (rightTarget) rightReach = this._applyArmTarget(ch, 'R', rightTarget);
+    // Close the last few millimetres: aim the hand, lean the torso only if the
+    // wrist still cannot reach, and re-run the fingertip refinement.
+    for (let pass = 0; pass < 6; pass++) {
+      aimHand('L', leftSource);
+      aimHand('R', rightSource);
+      if (leftTarget) leftReach = this._applyArmTarget(ch, 'L', leftTarget);
+      if (rightTarget) rightReach = this._applyArmTarget(ch, 'R', rightTarget);
+      const defL = leftReach && !leftReach.reached && Number.isFinite(leftReach.error) ? leftReach.error : 0;
+      const defR = rightReach && !rightReach.reached && Number.isFinite(rightReach.error) ? rightReach.error : 0;
+      if (leanToward(Math.max(defL, defR))) {
+        if (leftTarget) leftReach = this._applyArmTarget(ch, 'L', leftTarget);
+        if (rightTarget) rightReach = this._applyArmTarget(ch, 'R', rightTarget);
+      }
+      refineTip('L', leftTarget, leftSource, leftReach);
+      refineTip('R', rightTarget, rightSource, rightReach);
+      if (leftTarget) leftReach = this._applyArmTarget(ch, 'L', leftTarget);
+      if (rightTarget) rightReach = this._applyArmTarget(ch, 'R', rightTarget);
+      const errL = leftReach && Number.isFinite(leftReach.error) ? leftReach.error : 0;
+      const errR = rightReach && Number.isFinite(rightReach.error) ? rightReach.error : 0;
+      const tipL = leftSource ? nearestTip('L', leftSource).dist : 0;
+      const tipR = rightSource ? nearestTip('R', rightSource).dist : 0;
+      if (errL <= 0.02 && errR <= 0.02 && tipL <= 0.012 && tipR <= 0.012) break;
+    }
+    ch.handReachError.left = leftReach && Number.isFinite(leftReach.error) ? leftReach.error : null;
+    ch.handReachError.right = rightReach && Number.isFinite(rightReach.error) ? rightReach.error : null;
+    // Fingertip contact diagnostics: the nearest distal finger tip on each hand
+    // against the key/mouse surface point (one finger pressing the key).
+    const pR = rightSource || rightTarget, pL = leftSource || leftTarget;
+    if (pR) {
+      const d = nearestTip('R', pR).dist;
+      ch.fingertipError = ch.fingertipError || { left: null, right: null };
+      ch.fingertipError.right = Number.isFinite(d) ? +d.toFixed(4) : null;
+    }
+    if (pL) {
+      const d = nearestTip('L', pL).dist;
+      ch.fingertipError = ch.fingertipError || { left: null, right: null };
+      ch.fingertipError.left = Number.isFinite(d) ? +d.toFixed(4) : null;
+    }
+    const tapR = (Math.sin(t * 21 + seed) * 0.7 + Math.sin(t * 33.0 + seed * 1.9) * 0.3) * amp;
+    const tapL = (Math.sin(t * 21 + seed + Math.PI * 0.86) * 0.7 + Math.sin(t * 31.0 + seed + 0.6) * 0.3) * amp;
+    if (handR) { rotateBoneWorld(handR, right, tapR * 0.8); rotateBoneWorld(handR, fwd, Math.sin(t * 17 + seed) * amp * 0.35); }
+    if (handL) { rotateBoneWorld(handL, right, tapL * 0.8); rotateBoneWorld(handL, fwd, Math.sin(t * 17 + seed + 1.7) * amp * 0.35); }
+    if (foreR) rotateBoneWorld(foreR, right, tapR * 0.28);
+    if (foreL) rotateBoneWorld(foreL, right, tapL * 0.28);
+    if (upperR) rotateBoneWorld(upperR, right, tapR * 0.07);
+    if (upperL) rotateBoneWorld(upperL, right, tapL * 0.07);
+    for (let i = 0; i < ch._typeFingers.length; i++) {
+      const f = ch._typeFingers[i];
+      const tap = Math.sin(t * 24 + seed + i * 0.9) * (0.55 + 0.45 * Math.sin(t * 6 + i)) * amp * 0.55;
+      rotateBoneWorld(f, right, tap);
+    }
+  }
+
+  _applyArmTarget(ch, side, target) {
+    const B = ch.bones || {};
+    const root = B['Bip01_' + side + '_UpperArm'];
+    const forearm = B['Bip01_' + side + '_Forearm'] || B['Bip01_' + side + '_ForeArm'];
+    const hand = B['Bip01_' + side + '_Hand'];
+    if (!root || !forearm || !hand) return null;
+    root.updateWorldMatrix(true, true);
+    root.getWorldPosition(_armRootP); forearm.getWorldPosition(_armMidP); hand.getWorldPosition(_armEndP);
+    const reach = _armRootP.distanceTo(_armMidP) + _armMidP.distanceTo(_armEndP);
+    const distance = _armRootP.distanceTo(_armTarget.set(target.x, target.y, target.z));
+    const error = solveTwoBoneTarget(root, forearm, hand, target, 1);
+    return { error, reached: Number.isFinite(error) && error <= 0.025 && distance <= reach + 0.12 };
+  }
+
+  /* Attention selection: a valid visible target from dialogue partner, the
+     visitor, the desk screen/keyboard or a nearby colleague. Sight-line and
+     neck range are checked here; the face rig then drives both eyes from the
+     smoothed gaze while the head and shoulders follow with longer delays. */
+  _selectAttention(ch) {
+    const head = ch.bones && (ch.bones.Head || ch.bones.Bip01_Head);
+    const headY = (ch.renderY || 0) + (ch.height || 1.7) * 0.9;
+    const make = (kind, x, z, y, key, visible = true) => {
+      const desiredYaw = faceYawTo(ch.x, ch.z, x, z) + Math.PI;
+      const rel = angleTo(ch.yaw, desiredYaw);
+      const dx = x - ch.x, dz = z - ch.z;
+      const dist = Math.max(0.05, Math.hypot(dx, dz));
+      const pitch = Math.max(-0.5, Math.min(0.5, Math.atan2((y || headY) - headY, dist)));
+      return {
+        kind, targetKey: key, visible, x, z, y: y || headY,
+        yaw: Math.max(-0.85, Math.min(0.85, rel)), rawYaw: rel, pitch, distance: dist
+      };
+    };
+    if (ch.dialogueActive && ch.dialogueLook) {
+      const d = ch.dialogueLook;
+      const los = this._hasLineOfSightPoint(ch, d.x, headY - 0.12, d.z);
+      return make('dialogue', d.x, d.z, headY - 0.12, 'visitor:' + ch.dialogueLook.x.toFixed(1), los || Math.hypot(d.x - ch.x, d.z - ch.z) < 2.4);
+    }
+    const p = this.player;
+    if (p && ch.playerVisible && ch.playerDistance !== undefined && ch.playerDistance < 4.4) {
+      const rel = angleTo(ch.yaw, faceYawTo(ch.x, ch.z, p.x, p.z) + Math.PI);
+      if (Math.abs(rel) < 1.15) {
+        return make('visitor', p.x, p.z, (p.renderY || 0) + 1.55, 'player', true);
+      }
+    }
+    // A conversation partner / colleague being consulted takes precedence over
+    // the desk screen when in sight.
+    let partner = null;
+    if (ch.consultingWith) partner = this.byId.get(ch.consultingWith);
+    if (!partner && ch.partner) partner = ch.partner;
+    if (partner && partner !== ch) {
+      const dx = partner.x - ch.x, dz = partner.z - ch.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 3.8 && this._hasLineOfSight(ch, partner)) {
+        return make('partner', partner.x, partner.z, (partner.renderY || 0) + (partner.height || 1.7) * 0.92, 'char:' + partner.id, true);
+      }
+    }
+    const seated = !!ch.seat;
+    if (seated) {
+      // Working at a real desk: attention alternates between the monitor and the
+      // keyboard, and breaks to a colleague in view. Pelvis stays locked; all
+      // of this is head/neck and eyes.
+      const ws = ch.workstation;
+      const screen = ws && ws.screen;
+      if (screen) {
+        const cycle = ((this.time * 0.19 + (ch.seed || 1) * 0.37) % 1 + 1) % 1;
+        if (cycle > 0.58 && cycle < 0.72) {
+          const kb = ws.keyboard ? (ws.keyboard.center || ws.keyboard.left) : null;
+          if (kb) return make('keyboard', kb.x, kb.z, kb.y, 'keyboard:' + ws.id, true);
+        }
+        const vis = this._hasLineOfSightPoint(ch, screen.x, screen.y, screen.z) || Math.abs(angleTo(ch.yaw, faceYawTo(ch.x, ch.z, screen.x, screen.z) + Math.PI)) < 0.9;
+        return make('screen', screen.x, screen.z, screen.y, 'screen:' + ws.id, vis);
+      }
+      // A sitter with no desk looks toward their own facing / room life.
+      const cyc = ((this.time * 0.17 + (ch.seed || 1) * 0.37) % 1 + 1) % 1;
+      if (cyc > 0.48 && cyc < 0.62) {
+        const lookYaw = ch.yaw + 0.26 * Math.sin(this.time * 0.31 + ch.id);
+        const x = ch.x + Math.sin(lookYaw - Math.PI) * 2, z = ch.z + Math.cos(lookYaw - Math.PI) * 2;
+        if (this._hasLineOfSightPoint(ch, x, headY - 0.05, z)) return make('room', x, z, headY - 0.05, 'room', true);
+      }
+      return make('front', ch.x + Math.sin(ch.yaw) * 1.5, ch.z + Math.cos(ch.yaw) * 1.5, headY - 0.05, 'front', true);
+    }
+    // Standing/walking: glance at a visible colleague in front, otherwise a
+    // small deterministic micro-glance (never a full head turn at a wall).
+    let peer = null, bestD = 4.2;
+    for (const o of this.list) {
+      if (o === ch || o.isPlayer) continue;
+      const dx = o.x - ch.x, dz = o.z - ch.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.8 || d >= bestD) continue;
+      if (!this._hasLineOfSight(ch, o)) continue;
+      const rel = angleTo(ch.yaw, faceYawTo(ch.x, ch.z, o.x, o.z) + Math.PI);
+      if (Math.abs(rel) > 0.7) continue;
+      bestD = d; peer = o;
+    }
+    if (peer) return make('peer', peer.x, peer.z, (peer.renderY || 0) + (peer.height || 1.7) * 0.9, 'char:' + peer.id, true);
+    const t = this.time + (ch.id % 7) * 0.9;
+    const driftYaw = Math.sin(t * 0.37) * 0.055 + Math.sin(t * 1.13 + 1.7) * 0.02;
+    const driftPitch = Math.sin(t * 0.27 + 1.3) * 0.03;
+    return { kind: 'idle', targetKey: 'idle', visible: false, x: ch.x, z: ch.z, y: headY, yaw: driftYaw, pitch: driftPitch, distance: 0 };
   }
 
   _applyGaze(ch, dt) {
-    const head = ch.bones && ch.bones.Head;
+    const head = ch.bones && (ch.bones.Head || ch.bones.Bip01_Head);
     if (!head) return;
-    const t = this.time + (ch.id % 7) * 0.9;
-    const seated = ch.seat && ['atStation', 'observe'].includes(ch.sm ? ch.sm.currentName : '');
-    const amount = ch.responding ? 0.02 : seated ? 0.035 : 0.05;
-    const yaw = Math.sin(t * 0.31) * amount + (ch.responding ? angleTo(ch.yaw, ch.wantYaw) * 0.25 : 0);
-    const pitch = Math.sin(t * 0.23 + 1.3) * amount * 0.5;
-    _headAxis.set(0, 1, 0); _headYaw.setFromAxisAngle(_headAxis, yaw);
-    head.quaternion.multiply(_headYaw);
-    _headAxis.set(1, 0, 0); _headYaw.setFromAxisAngle(_headAxis, pitch);
-    head.quaternion.multiply(_headYaw);
+    const desired = this._selectAttention(ch);
+    const step = Math.max(0.001, Math.min(0.25, dt || 0.016));
+    const prev = ch.attention || { targetKey: null, kind: 'idle', lastSeen: -1, confidence: 0 };
+    const visible = !!desired.visible && desired.kind !== 'idle';
+    ch.attention = {
+      targetKey: desired.targetKey,
+      kind: desired.kind,
+      visible,
+      lastSeen: visible ? this.time : prev.lastSeen,
+      lostFor: visible ? 0 : Math.max(0, this.time - (prev.lastSeen ?? this.time)),
+      confidence: desired.kind === 'idle' ? 0 : (visible ? 1 : 0),
+      distance: desired.distance || 0
+    };
+    // Eyes lead (fast), head follows (slower), shoulders only for a real turn.
+    const kEye = 1 - Math.exp(-16 * step);
+    const kHead = 1 - Math.exp(-5.2 * step);
+    const kShoulder = 1 - Math.exp(-2.4 * step);
+    const targetYaw = desired.kind === 'idle' ? desired.yaw : desired.yaw;
+    ch.gazeEye.yaw += (targetYaw - ch.gazeEye.yaw) * kEye;
+    ch.gazeEye.pitch += (desired.pitch - ch.gazeEye.pitch) * kEye;
+    ch.gazeHead.yaw += (targetYaw - ch.gazeHead.yaw) * kHead;
+    ch.gazeHead.pitch += (desired.pitch - ch.gazeHead.pitch) * kHead;
+    const shoulderTarget = Math.max(-0.24, Math.min(0.24, ch.gazeHead.yaw * 0.3));
+    ch.gazeShoulder += (shoulderTarget - ch.gazeShoulder) * kShoulder;
+    ch.gazeTarget = {
+      yaw: ch.gazeEye.yaw, pitch: ch.gazeEye.pitch,
+      headYaw: ch.gazeHead.yaw, headPitch: ch.gazeHead.pitch, shoulder: ch.gazeShoulder,
+      visible: visible, target: desired.kind, targetKey: desired.targetKey,
+      confidence: ch.attention.confidence, lostFor: ch.attention.lostFor,
+      world: visible ? { x: desired.x, y: desired.y, z: desired.z } : null
+    };
+    // Head: local world axes, clamped to neck range; the seated pelvis is never
+    // touched here, so a seated person cannot swivel on the cushion.
+    const yaw = Math.max(-0.72, Math.min(0.72, ch.gazeHead.yaw));
+    const pitch = Math.max(-0.42, Math.min(0.42, ch.gazeHead.pitch));
+    head.getWorldQuaternion(_headQ);
+    _headAxis.set(0, 1, 0).applyQuaternion(_headQ).normalize();
+    rotateBoneWorld(head, _headAxis, yaw);
+    head.getWorldQuaternion(_headQ);
+    _headAxis.set(1, 0, 0).applyQuaternion(_headQ).normalize();
+    rotateBoneWorld(head, _headAxis, pitch);
+    const spine = ch.bones && (ch.bones.Bip01_Spine2 || ch.bones.Bip01_Spine1 || ch.bones.Spine);
+    if (spine && Math.abs(ch.gazeShoulder) > 0.015) {
+      spine.getWorldQuaternion(_headQ);
+      _headAxis.set(0, 1, 0).applyQuaternion(_headQ).normalize();
+      rotateBoneWorld(spine, _headAxis, ch.gazeShoulder);
+    }
+  }
+
+  /* Standing idle life: three deterministic weightings, each a slow weight
+     shift and breath through the spine/head, never a constant jitter. The idle
+     clip keeps playing underneath so a running-but-still mixer is visible. */
+  _applyIdlePosture(ch, dt) {
+    const cur = ch.anim ? ch.anim.current : '';
+    if (!['Idle', 'Listen', 'Talk', 'Present'].includes(cur) || ch.seat) {
+      ch.idlePosture = { weight: 0, phase: 0 };
+      return;
+    }
+    const variant = ((ch.id * 37 + (ch.seed || 1) * 13) % 3);
+    const weight = 0.012 + variant * 0.007;
+    const t = this.time + (ch.id || 1) * 1.37;
+    const roll = Math.sin(t * 0.23) * weight + Math.sin(t * 0.61 + 1.1) * weight * 0.32;
+    const breath = Math.sin(t * 0.41 + 0.7) * weight * 0.45;
+    const spine = ch.bones && (ch.bones.Bip01_Spine1 || ch.bones.Bip01_Spine);
+    const head = ch.bones && (ch.bones.Head || ch.bones.Bip01_Head);
+    if (spine) {
+      const fx = Math.sin(ch.yaw || 0), fz = Math.cos(ch.yaw || 0);
+      rotateBoneWorld(spine, _footAxis.set(fx, 0, fz), roll * 0.5);
+      rotateBoneWorld(spine, _footAxis.set(fz, 0, -fx), breath * 0.45);
+    }
+    if (head) {
+      head.getWorldQuaternion(_headQ);
+      _headAxis.set(0, 1, 0).applyQuaternion(_headQ).normalize();
+      rotateBoneWorld(head, _headAxis, Math.sin(t * 0.17 + 2.1) * weight * 0.55);
+    }
+    ch.idlePosture = { weight: +weight.toFixed(4), phase: +((t * 0.23) % (Math.PI * 2)).toFixed(2), variant, roll: +roll.toFixed(4) };
   }
 
   /* How far the clip has folded into the seated pose right now: the
@@ -1043,13 +2222,83 @@ export class CharacterRuntime {
     return cur === 'Sit' ? e : 1 - e;
   }
 
-  /* Keep a seated Rocketbox character's soles on the floor. The leg is a
-     two-bone chain (thigh -> calf -> foot: each child sits along its parent's
-     +X); the thigh and calf are re-solved by two-bone IK so the ankle reaches
-     the floor at its own horizontal position, bending in the plane the clip
-     already bends it in, and the foot keeps the flat world orientation the
-     clip gave it. A chair higher than the clip's ~0.5 m seat therefore
-     extends the legs to the floor instead of leaving the feet in the air. */
+  /* Solve one leg (thigh -> calf -> foot) onto an ankle target. The knee keeps
+     the bend plane the clip already uses; the result is blended by `weight`
+     so entering or releasing a contact never snaps the pose. Returns the
+     remaining distance from the resolved ankle to the target. */
+  _solveLegTo(ch, side, target, footWorldQuat = null, weight = 1) {
+    const B = ch.bones;
+    if (!B) return Infinity;
+    const thigh = B['Bip01_' + side + '_Thigh'], calf = B['Bip01_' + side + '_Calf'], foot = B['Bip01_' + side + '_Foot'];
+    if (!thigh || !calf || !foot) return Infinity;
+    const w = Math.max(0, Math.min(1, weight));
+    if (w <= 0) return Infinity;
+    _ftHip.setFromMatrixPosition(thigh.matrixWorld);
+    _ftKnee.setFromMatrixPosition(calf.matrixWorld);
+    _ftAnkle.setFromMatrixPosition(foot.matrixWorld);
+    _ftQOrig.copy(thigh.quaternion); _ftQOrig2.copy(calf.quaternion); _ftQOrig3.copy(foot.quaternion);
+    _ftV1.copy(_ftAnkle); // hold the original ankle for reach/pole diagnostics
+    _ftTarget.set(target.x, target.y, target.z);
+    const l1 = _ftHip.distanceTo(_ftKnee), l2 = _ftKnee.distanceTo(_ftAnkle);
+    if (l1 < 1e-4 || l2 < 1e-4) return Infinity;
+    _ftDir.subVectors(_ftTarget, _ftHip);
+    let d = _ftDir.length();
+    if (d < 1e-4) return _ftAnkle.distanceTo(_ftTarget);
+    _ftDir.divideScalar(d);
+    const maxReach = l1 + l2 - 0.004;
+    const clamped = Math.min(maxReach, Math.max(Math.abs(l1 - l2) + 0.004, d));
+    _ftTarget.copy(_ftHip).addScaledVector(_ftDir, clamped);
+    _ftPole.subVectors(_ftKnee, _ftHip);
+    _ftPole.addScaledVector(_ftDir, -_ftPole.dot(_ftDir));
+    if (_ftPole.lengthSq() < 1e-8) {
+      _ftPole.set(Math.sin(ch.yaw || 0), 0, Math.cos(ch.yaw || 0));
+      _ftPole.addScaledVector(_ftDir, -_ftPole.dot(_ftDir));
+      if (_ftPole.lengthSq() < 1e-8) _ftPole.set(0, 0, 1).addScaledVector(_ftDir, -_ftDir.z);
+    }
+    _ftPole.normalize();
+    const along = (l1 * l1 - l2 * l2 + clamped * clamped) / (2 * clamped);
+    const sideLen = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+    _ftNewKnee.copy(_ftHip).addScaledVector(_ftDir, along).addScaledVector(_ftPole, sideLen);
+    // Thigh: swing the knee onto the solved point, then blend from the clip.
+    _ftQOrig.copy(thigh.quaternion);
+    _ftV1.subVectors(_ftKnee, _ftHip).normalize();
+    _ftV2.subVectors(_ftNewKnee, _ftHip).normalize();
+    _ftQDes.setFromUnitVectors(_ftV1, _ftV2);
+    thigh.getWorldQuaternion(_ftQTemp);
+    _ftQDes.multiply(_ftQTemp);
+    thigh.parent.getWorldQuaternion(_ftQParent);
+    _ftQDes.premultiply(_ftQParent.invert());
+    thigh.quaternion.copy(_ftQOrig).slerp(_ftQDes, w);
+    thigh.updateWorldMatrix(false, true);
+    // Calf: swing the ankle to the target.
+    _ftQOrig2.copy(calf.quaternion);
+    _ftKnee.setFromMatrixPosition(calf.matrixWorld);
+    _ftAnkle.setFromMatrixPosition(foot.matrixWorld);
+    _ftV1.subVectors(_ftAnkle, _ftKnee).normalize();
+    _ftV2.subVectors(_ftTarget, _ftKnee).normalize();
+    _ftQDes.setFromUnitVectors(_ftV1, _ftV2);
+    calf.getWorldQuaternion(_ftQTemp);
+    _ftQDes.multiply(_ftQTemp);
+    thigh.getWorldQuaternion(_ftQParent);
+    _ftQDes.premultiply(_ftQParent.invert());
+    calf.quaternion.copy(_ftQOrig2).slerp(_ftQDes, w);
+    calf.updateWorldMatrix(false, true);
+    // Foot orientation: flat / locked world orientation while bearing weight.
+    if (footWorldQuat) {
+      _ftQOrig3.copy(foot.quaternion);
+      calf.getWorldQuaternion(_ftQParent);
+      _ftQDes.copy(_ftQParent.invert()).multiply(footWorldQuat);
+      foot.quaternion.copy(_ftQOrig3).slerp(_ftQDes, w);
+    } else if (w < 1) {
+      _ftQOrig3.copy(foot.quaternion);
+      foot.quaternion.copy(_ftQOrig3);
+    }
+    foot.updateWorldMatrix(false, true);
+    _ftAnkle.setFromMatrixPosition(foot.matrixWorld);
+    return _ftAnkle.distanceTo(_ftTarget);
+  }
+
+  /* Keep a seated Rocketbox character's soles on the floor. */
   _plantFeet(ch, ankleY) {
     const B = ch.bones, group = ch.group;
     if (!B || !B.Bip01_L_Thigh || !group) return;
@@ -1057,62 +2306,222 @@ export class CharacterRuntime {
     for (const s of ['L', 'R']) {
       const thigh = B['Bip01_' + s + '_Thigh'], calf = B['Bip01_' + s + '_Calf'], foot = B['Bip01_' + s + '_Foot'];
       if (!thigh || !calf || !foot) continue;
-      _ikH.setFromMatrixPosition(thigh.matrixWorld);
-      _ikK.setFromMatrixPosition(calf.matrixWorld);
-      _ikA.setFromMatrixPosition(foot.matrixWorld);
-      if (Math.abs(_ikA.y - ankleY) < 0.003) continue;
-      _ikT.set(_ikA.x, ankleY, _ikA.z);
-      const l1 = _ikH.distanceTo(_ikK), l2 = _ikK.distanceTo(_ikA);
-      if (l1 < 1e-4 || l2 < 1e-4) continue;
-      _ikDir.subVectors(_ikT, _ikH);
-      let d = _ikDir.length();
-      if (d < 1e-4) continue;
-      _ikDir.divideScalar(d);
-      d = Math.min(l1 + l2 - 0.002, Math.max(Math.abs(l1 - l2) + 0.002, d));
-      _ikT.copy(_ikH).addScaledVector(_ikDir, d);
-      _ikPole.subVectors(_ikK, _ikH);
-      _ikPole.addScaledVector(_ikDir, -_ikPole.dot(_ikDir));
-      if (_ikPole.lengthSq() < 1e-8) {
-        _ikPole.set(Math.sin(group.rotation.y), 0, Math.cos(group.rotation.y));
-        _ikPole.addScaledVector(_ikDir, -_ikPole.dot(_ikDir));
-        if (_ikPole.lengthSq() < 1e-8) continue;
-      }
-      _ikPole.normalize();
-      const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
-      const lift = Math.sqrt(Math.max(0, l1 * l1 - a * a));
-      _ikK2.copy(_ikH).addScaledVector(_ikDir, a).addScaledVector(_ikPole, lift);
-      // remember the clip's flat foot orientation before the leg moves
-      _ikQF.setFromRotationMatrix(_ikM.extractRotation(foot.matrixWorld));
-      // thigh: swing the knee onto the solved point
-      _ikQ1.setFromUnitVectors(_ikV1.subVectors(_ikK, _ikH).normalize(), _ikV2.subVectors(_ikK2, _ikH).normalize());
-      _ikQP.setFromRotationMatrix(_ikM.extractRotation(thigh.parent.matrixWorld));
-      _ikQ.setFromRotationMatrix(_ikM.extractRotation(thigh.matrixWorld)).premultiply(_ikQ1);
-      thigh.quaternion.copy(_ikQP.invert()).multiply(_ikQ);
-      thigh.updateWorldMatrix(false, true);
-      // calf: swing the ankle onto the floor target
-      _ikK.setFromMatrixPosition(calf.matrixWorld);
-      _ikA.setFromMatrixPosition(foot.matrixWorld);
-      _ikQ2.setFromUnitVectors(_ikV1.subVectors(_ikA, _ikK).normalize(), _ikV2.subVectors(_ikT, _ikK).normalize());
-      _ikQP.setFromRotationMatrix(_ikM.extractRotation(thigh.matrixWorld));
-      _ikQ.setFromRotationMatrix(_ikM.extractRotation(calf.matrixWorld)).premultiply(_ikQ2);
-      calf.quaternion.copy(_ikQP.invert()).multiply(_ikQ);
-      calf.updateWorldMatrix(false, true);
-      // foot: keep its flat world orientation
-      _ikQP.setFromRotationMatrix(_ikM.extractRotation(calf.matrixWorld));
-      foot.quaternion.copy(_ikQP.invert()).multiply(_ikQF);
-      foot.updateWorldMatrix(false, true);
+      _ftAnkle.setFromMatrixPosition(foot.matrixWorld);
+      if (Math.abs(_ftAnkle.y - ankleY) < 0.003) continue;
+      _ftQFoot.setFromRotationMatrix(_ftMatrix.extractRotation(foot.matrixWorld));
+      this._solveLegTo(ch, s, { x: _ftAnkle.x, y: ankleY, z: _ftAnkle.z }, _ftQFoot, 1);
     }
   }
 
+  _completeFootContact(ch, c) {
+    if (!c || !c.locked || !ch.footMetrics) return;
+    const maxSlip = Math.max(c.maxSlip || 0, c.lastSlip || 0);
+    ch.footMetrics.contacts = (ch.footMetrics.contacts || 0) + 1;
+    ch.footMetrics.maxSlip = Math.max(ch.footMetrics.maxSlip || 0, maxSlip);
+    if (ch.footMetrics.slips.length < 180) ch.footMetrics.slips.push(+maxSlip.toFixed(4));
+    ch.footMetrics.releases = (ch.footMetrics.releases || 0) + 1;
+    if (this.footSlipSamples.length < 2400) this.footSlipSamples.push(maxSlip);
+    c.locked = false;
+  }
+
+  /* -------- walking / turning foot contacts -------- */
+  _releaseFootContacts(ch, reason = 'released') {
+    if (!ch || !ch.footContacts) return;
+    for (const side of ['L', 'R']) {
+      const c = ch.footContacts[side];
+      if (!c) continue;
+      this._completeFootContact(ch, c);
+      ch.footContacts[side] = null;
+    }
+    ch.footReleaseReason = reason;
+    ch.footPlantContact = null;
+  }
+
+  /* Foot contact solve for locomotion. Heel and toe points come from the real
+     foot/toe bones. The weight-bearing foot is locked in world space while the
+     capsule moves under it; after mid-stance the foot rolls about the locked
+     toe point. The solver is applied to every locomotion frame near the camera,
+     releases cleanly on turns/stops, and reports measured slip instead of
+     assuming zero. */
+  _plantWalkFeet(ch, baseY) {
+    const B = ch.bones, group = ch.group;
+    if (!B || !group || !B.Bip01_L_Thigh || !B.Bip01_R_Thigh) return;
+    const cur = ch.anim ? ch.anim.current : '';
+    const active = ['Walk', 'Run', 'StartWalk', 'StopWalk', 'Turn'].includes(cur);
+    if (!active || (ch.lodDiv || 1) > 2) {
+      this._releaseFootContacts(ch, 'inactive');
+      return;
+    }
+    ch.footReleaseReason = null;
+    group.updateMatrixWorld(true);
+    const sc = ch.scale || 1;
+    const groundY = Number.isFinite(baseY) ? baseY : (ch.renderY || 0);
+    const sidePts = {};
+    let lowestSide = null, lowestY = Infinity;
+    for (const s of ['L', 'R']) {
+      const foot = B['Bip01_' + s + '_Foot'];
+      const toeBone = B['Bip01_' + s + '_Toe0'] || B['Bip01_' + s + '_Toe1'] || B['LeftToe_End'] || B['RightToe_End'];
+      if (!foot) continue;
+      _ftAnkle.setFromMatrixPosition(foot.matrixWorld);
+      if (toeBone) _ftToe.setFromMatrixPosition(toeBone.matrixWorld);
+      else {
+        // Fallback: the foot's local forward is +Z; keep the point modest so it
+        // can never invent an absurd foot length.
+        _ftToe.copy(_ftAnkle).add(new THREE.Vector3(Math.sin(ch.yaw || 0), 0, Math.cos(ch.yaw || 0)).multiplyScalar(0.12 * sc));
+      }
+      const fwd = new THREE.Vector3(_ftToe.x - _ftAnkle.x, 0, _ftToe.z - _ftAnkle.z);
+      if (fwd.lengthSq() < 1e-6) fwd.set(Math.sin(ch.yaw || 0), 0, Math.cos(ch.yaw || 0));
+      fwd.normalize();
+      const heel = new THREE.Vector3(_ftAnkle.x - fwd.x * 0.075 * sc, _ftAnkle.y, _ftAnkle.z - fwd.z * 0.075 * sc);
+      const rollY = ch.anim && ch.anim.footRollWeight ? ch.anim.footRollWeight() : 1;
+      const cornerY = Math.min(_ftAnkle.y, _ftToe.y) + (ch.renderY || 0) - rollY * 0.04 * sc;
+      sidePts[s] = { ankle: _ftAnkle.clone(), toe: _ftToe.clone(), heel, fwd: fwd.clone(), y: cornerY };
+      if (cornerY < lowestY) { lowestY = cornerY; lowestSide = s; }
+    }
+    if (!lowestSide) return;
+    // Decide whether the lowest foot is bearing weight. The clip's lower sole
+    // is the candidate; the other foot releases once it lifts clearly above it.
+    const contactThreshold = 0.055 * sc;
+    for (const s of ['L', 'R']) {
+      const c = ch.footContacts[s];
+      if (!c) continue;
+      // The foot that is not the current lowest/weight-bearing one is released
+      // (after a short fade window). It is never left pinned while swinging.
+      if (s !== lowestSide) {
+        if (!c.releasing) { c.releasing = true; c.releaseAt = this.time; }
+        if (this.time - c.releaseAt > 0.075) {
+          this._completeFootContact(ch, c);
+          ch.footContacts[s] = null;
+        }
+      }
+    }
+    const activeSide = lowestSide;
+    const p = sidePts[activeSide];
+    if (!p) return;
+    let c = ch.footContacts[activeSide];
+    // A still-releasing contact or one whose anchor is no longer near the
+    // actual ankle is stale: land a fresh contact at the current foot rather
+    // than snapping the leg back to an old world point.
+    if (c) {
+      const stale = c.releasing || Math.hypot(p.ankle.x - c.anchor.x, p.ankle.z - c.anchor.z) > 0.11;
+      if (stale) { this._completeFootContact(ch, c); ch.footContacts[activeSide] = null; c = null; }
+    }
+    if (!c) {
+      // Land: lock the heel-to-ankle offset and toe world point. The foot's
+      // current world orientation is kept so no authored foot roll is lost.
+      const foot = B['Bip01_' + activeSide + '_Foot'];
+      const q = new THREE.Quaternion();
+      if (foot) q.setFromRotationMatrix(_ftMatrix.extractRotation(foot.matrixWorld));
+      const ankleY = Math.max(groundY + 0.06 * sc, Math.min(groundY + 0.15 * sc, p.ankle.y));
+      c = ch.footContacts[activeSide] = {
+        side: activeSide, locked: true, since: this.time, landing: { x: p.ankle.x, y: p.ankle.y, z: p.ankle.z },
+        ankleTarget: { x: p.ankle.x, y: ankleY, z: p.ankle.z },
+        heelPos: { x: p.heel.x, y: p.heel.y, z: p.heel.z },
+        toePos: { x: p.toe.x, y: p.toe.y, z: p.toe.z },
+        heelOffset: { x: p.heel.x - p.ankle.x, y: p.heel.y - p.ankle.y, z: p.heel.z - p.ankle.z },
+        toeOffset: { x: p.toe.x - p.ankle.x, y: p.toe.y - p.ankle.y, z: p.toe.z - p.ankle.z },
+        footQuat: q.clone(), mode: 'heel', maxSlip: 0, lastSlip: 0, cornerYAtLanding: p.y,
+        target: { x: p.ankle.x, y: groundY + 0.105 * sc, z: p.ankle.z }
+      };
+      c.footQuatInv = q.clone().invert();
+      c.anchor = { x: p.ankle.x, z: p.ankle.z };
+    }
+    // Turn / obstacle: only the bearing foot is locked; others release and the
+    // clip may swing freely. The foot target moves from heel to toe pivot as
+    // stance time passes, keeping the pivot itself fixed.
+    const age = Math.max(0, this.time - c.since);
+    const stance = cur === 'Run' ? 0.34 : 0.52;
+    const u = Math.max(0, Math.min(1, age / stance));
+    const ankleWorld = p.ankle;
+    c.ankleTarget = { x: c.anchor.x, y: c.ankleTarget.y, z: c.anchor.z };
+    let target = { x: c.ankleTarget.x, y: c.ankleTarget.y, z: c.ankleTarget.z };
+    _ftQFoot.copy(c.footQuat);
+    if (u > 0.55) {
+      // Roll over the toe: rotate the foot about its right axis while pinning
+      // the toe anchor in world space.
+      const r = Math.min(1, (u - 0.55) / 0.35);
+      const roll = r * r * (3 - 2 * r) * 0.52;
+      const right = new THREE.Vector3(Math.cos(ch.yaw || 0), 0, -Math.sin(ch.yaw || 0));
+      const qRoll = new THREE.Quaternion().setFromAxisAngle(right, roll);
+      _ftQFoot.premultiply(qRoll);
+      const off = new THREE.Vector3(c.toeOffset.x, c.toeOffset.y, c.toeOffset.z).applyQuaternion(qRoll);
+      target = {
+        x: c.toePos.x - off.x,
+        y: Math.max(groundY + 0.045 * sc, Math.min(groundY + 0.19 * sc, c.toePos.y - off.y)),
+        z: c.toePos.z - off.z
+      };
+      c.mode = 'toe';
+    } else if (u < 0.25) c.mode = 'heel'; else c.mode = 'flat';
+    c.target = target;
+    // Unreachable target: apply a bounded visual pelvis correction before IK
+    // instead of stretching the calf or flipping the knee.
+    const thigh = B['Bip01_' + activeSide + '_Thigh'];
+    if (thigh) {
+      _ftHip.setFromMatrixPosition(thigh.matrixWorld);
+      _ftKnee.setFromMatrixPosition(B['Bip01_' + activeSide + '_Calf'].matrixWorld);
+      _ftAnkle.setFromMatrixPosition(B['Bip01_' + activeSide + '_Foot'].matrixWorld);
+      const reach = _ftHip.distanceTo(_ftKnee) + _ftKnee.distanceTo(_ftAnkle);
+      ch._legReach = reach;
+      const dist = Math.hypot(target.x - _ftHip.x, target.y - _ftHip.y, target.z - _ftHip.z);
+      if (reach && dist > reach - 0.01) {
+        const need = Math.min(0.04, dist - (reach - 0.01));
+        const dx = (target.x - _ftHip.x) / (dist || 1), dz = (target.z - _ftHip.z) / (dist || 1);
+        if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, z: 0 };
+        ch.pelvisOffset.x = Math.max(-0.075, Math.min(0.075, ch.pelvisOffset.x + dx * need * 0.8));
+        ch.pelvisOffset.z = Math.max(-0.075, Math.min(0.075, ch.pelvisOffset.z + dz * need * 0.8));
+        ch.group.position.x = (ch.renderX ?? ch.x) + ch.pelvisOffset.x;
+        ch.group.position.z = (ch.renderZ ?? ch.z) + ch.pelvisOffset.z;
+        ch.group.updateMatrixWorld(true);
+        ch.rootCorrection = { x: +ch.pelvisOffset.x.toFixed(4), z: +ch.pelvisOffset.z.toFixed(4) };
+      }
+    }
+    const weight = c.releasing ? Math.max(0, 1 - (this.time - c.releaseAt) / 0.075) : 1;
+    const err = this._solveLegTo(ch, activeSide, target, _ftQFoot, weight);
+    // Slip is measured from the resolved ankle against the locked target only
+    // while the foot bears weight; release frames are free swing, not slip.
+    _ftAnkle.setFromMatrixPosition(B['Bip01_' + activeSide + '_Foot'].matrixWorld);
+    const slip = c.releasing ? (c.lastSlip || 0) : Math.hypot(_ftAnkle.x - target.x, _ftAnkle.z - target.z);
+    c.lastSlip = Math.max(c.lastSlip || 0, slip);
+    c.maxSlip = Math.max(c.maxSlip || 0, slip);
+    c.reachError = Number.isFinite(err) ? +err.toFixed(4) : null;
+    c.weight = +weight.toFixed(3);
+    c.age = +age.toFixed(3);
+    ch.footContacts[activeSide] = c;
+    ch.footPlantContact = { side: activeSide, mode: c.mode, target, slip: +slip.toFixed(4), reachError: c.reachError };
+    // The other foot stays free (no lock) during swing, so a turn or sidestep
+    // never pins it to the floor.
+  }
+
   _fixedStep(h) {
+    for (const ch of this.list) {
+      if (!ch.previousPosition) ch.previousPosition = { x: ch.x, z: ch.z };
+      ch.previousPosition.x = ch.x; ch.previousPosition.z = ch.z;
+      ch.previousYaw = ch.yaw;
+      if (ch.actor) ch.previousBodyY = this.physics.position(ch.actor).y;
+    }
     this.time += h; this.stepIndex++;
     if (this.work) this.work.setTime(this.time);
     const p = this.player;
+    // One clock for every person: animation phase and one-shot completion
+    // advance by the same fixed simulation step regardless of render cadence,
+    // LOD divisor or whether fast-forward simulation is running.
+    for (const ch of this.list) {
+      ch.animationAccum = (ch.animationAccum || 0) + h;
+      if (ch.anim) ch.anim.tickOneShot(h);
+      if (ch.pendingDialogue && !ch.dialogueActive && ch.anim && !ch.anim.busy()) {
+        const d = ch.pendingDialogue;
+        this._enterDialogueNow(ch, d.faceX, d.faceZ);
+      }
+    }
     for (const ch of this.list) {
       if (ch.isPlayer || !ch.sm || ch.dialogueActive) continue;
-      // LOD for distant NPCs: their AI runs less often when far from the player.
-      if (ch.lodDiv > 1 && (this.stepIndex % ch.lodDiv) !== (ch.lodTick % ch.lodDiv)) continue;
-      ch.sm.update(h);
+      ch.aiAccum = (ch.aiAccum || 0) + h;
+      const interval = h * Math.max(1, ch.lodDiv || 1);
+      if (ch.aiAccum + 1e-9 < interval) continue;
+      const elapsed = ch.aiAccum;
+      ch.aiAccum = 0;
+      ch.sm.update(elapsed);
+      if (ch.motionStats) ch.motionStats.aiUpdates++;
     }
     if (p) this._movePlayer(h);
     if (this.crowd) this.crowd.update(h);
@@ -1124,6 +2533,7 @@ export class CharacterRuntime {
     this._tickBrains(h);
     this._updatePerception();
     this._updateInteractions();
+    this.motionDiagnostics.recordStep(this.time, this.list);
   }
 
   /* Brains drift their needs and, when a planner is configured, may revise high
@@ -1157,11 +2567,14 @@ export class CharacterRuntime {
       const fwdX = -Math.sin(inp.yaw), fwdZ = -Math.cos(inp.yaw);
       const rightX = Math.cos(inp.yaw), rightZ = -Math.sin(inp.yaw);
       let mx = fwdX * inp.f + rightX * inp.s; let mz = fwdZ * inp.f + rightZ * inp.s;
+      const rawMag = Math.min(1, Math.hypot(inp.f, inp.s));
       const ml = Math.hypot(mx, mz);
-      if (ml > 1) { mx /= ml; mz /= ml; }
+      // Apply the analog magnitude exactly once: direction is normalised and
+      // the (curved) pressure scales speed. Previously a sub-unit stick vector
+      // was normalised by the vector length and then multiplied by mag again.
+      if (ml > 1e-5) { mx /= ml; mz /= ml; }
       const speed = inp.sprint ? PHYS.player.runSpeed : PHYS.player.walkSpeed;
-      const mag = Math.min(1, Math.hypot(inp.f, inp.s));
-      tvx = mx * speed * mag; tvz = mz * speed * mag;
+      tvx = mx * speed * rawMag; tvz = mz * speed * rawMag;
     }
     const accel = 1 - Math.exp(-(inp.canMove ? PHYS.player.accel : PHYS.player.decel) * h);
     p.vx = (p.vx || 0) + (tvx - (p.vx || 0)) * accel;
@@ -1187,53 +2600,193 @@ export class CharacterRuntime {
     p.yaw += diff * Math.min(1, h * 6.5);
     if (p.anim) {
       const sp = p.speed;
+      const remainingTurn = angleTo(p.yaw, p.wantYaw);
+      const turnNeeded = sp < 0.12 && Math.abs(remainingTurn) > 0.22;
       const want = sp > 2.2 ? 'Run' : sp > 0.14 ? 'Walk' : 'Idle';
-      // Natural gait transitions: a first step out of idle, a last step into a
-      // stop, and turning in place when the body rotates with no speed.
-      const turning = sp < 0.35 && Math.abs(angleTo(p.yaw, p.wantYaw)) > 0.2;
-      if (want !== p.gait) {
-        if (want === 'Walk' && (p.gait === 'Idle' || !p.gait)) p.anim.play('StartWalk', 0.08);
-        else if (want === 'Idle' && (p.gait === 'Walk' || p.gait === 'Run')) p.anim.play('StopWalk', 0.08);
-        else p.anim.play(want, 0.2);
-        p.gait = want;
+      if (turnNeeded && (p.anim.current !== 'Turn' || p.anim.finishedOneShot())) {
+        p.turnDirection = remainingTurn < 0 ? 'left' : 'right';
+        p.anim.play('Turn', 0.16);
+        p.gait = 'Turn';
+      } else if (p.anim.current === 'Turn' && !p.anim.finishedOneShot()) {
+        // Let the authored turn finish; yaw remains owned by the bounded body turn.
+      } else if (p.anim.current === 'StartWalk' || p.anim.current === 'StopWalk') {
+        if (p.anim.finishedOneShot()) {
+          const nextGait = p.gaitTarget || want;
+          p.anim.play(nextGait, nextGait === 'Idle' ? 0.2 : 0.16);
+          p.gait = nextGait; p.gaitTarget = null;
+        }
+      } else if (want !== p.gait || p.anim.current !== want) {
+        if (want !== 'Idle' && (p.gait === 'Idle' || p.anim.current === 'Idle')) {
+          p.anim.play('StartWalk', 0.12);
+          p.gait = 'StartWalk'; p.gaitTarget = want;
+        } else if (want === 'Idle' && sp < 0.22 && (p.gait === 'Walk' || p.gait === 'Run')) {
+          p.anim.play('StopWalk', 0.12);
+          p.gait = 'StopWalk'; p.gaitTarget = 'Idle';
+        } else {
+          p.anim.play(want, want === 'Idle' ? 0.24 : 0.18);
+          p.gait = want;
+        }
       }
-      const cur = p.anim.current;
-      if (cur === 'StartWalk' && p.anim.finishedOneShot()) p.anim.play(want, 0.14);
-      else if (cur === 'StopWalk' && p.anim.finishedOneShot()) p.anim.play(turning ? 'Turn' : 'Idle', 0.14);
-      else if (cur === 'Turn' && !turning) p.anim.play(want, 0.2);
-      else if (turning && (cur === 'Idle' || cur === 'StopWalk')) p.anim.play('Turn', 0.2);
-      else if (cur !== 'StartWalk' && cur !== 'StopWalk' && cur !== 'Turn') p.anim.play(want, 0.2);
       p.anim.setSpeed(sp);
     }
+  }
+
+  /* Central gait selector after physics: behaviours only state intent, this
+     controller owns the visible base clip, StartWalk / StopWalk transitions and
+     the actual-speed time scale. Actual speed beats desired speed when the body
+     is slowed by an obstacle or a yield. */
+  _updateLocomotionClip(ch, want, h) {
+    if (!ch.anim) return;
+    const cur = ch.anim.current;
+    if (['StartWalk', 'StopWalk', 'Turn'].includes(cur)) {
+      if (want) ch.gaitTarget = want;
+      if (!ch.anim.finishedOneShot()) { ch.anim.setSpeed(ch.speed); return; }
+      const next = ch.gaitTarget || want || 'Idle';
+      ch.gaitTarget = null;
+      ch.anim.play(next, next === 'Idle' ? 0.2 : 0.14);
+      ch.gait = next; ch.anim.setSpeed(ch.speed);
+      return;
+    }
+    if (want === cur) { ch.gait = want; ch.anim.setSpeed(ch.speed); return; }
+    // Start/Stop weight shifts are for the player, employees and seated cast;
+    // background patrol walkers keep their loop (their route has no stops to
+    // gather from) and existing patrol checks still read Walk throughout.
+    const useWeightedStartStop = ch.isPlayer || ch.employee || (ch.role !== 'walker' && ch.spec && ch.spec.activity !== 'walk');
+    if (useWeightedStartStop && (want === 'Walk' || want === 'Run') && cur === 'Idle') {
+      ch.gaitTarget = want;
+      ch.anim.play('StartWalk', 0.1);
+      ch.gait = 'StartWalk';
+      return;
+    }
+    if (useWeightedStartStop && want === 'Idle' && (cur === 'Walk' || cur === 'Run')) {
+      ch.gaitTarget = 'Idle';
+      ch.anim.play('StopWalk', 0.1);
+      ch.gait = 'StopWalk';
+      return;
+    }
+    ch.anim.play(want, want === 'Idle' ? 0.22 : 0.16);
+    ch.gait = want;
+    ch.anim.setSpeed(ch.speed);
+  }
+
+  /* Held bodies (turning to a seat, waiting) still use the authored Turn clip
+     when the facing error is real, while the capsule owns the yaw itself. */
+  _updateHeldTurnClip(ch, h, diff) {
+    if (!ch.anim) return;
+    const cur = ch.anim.current;
+    if (cur === 'Turn') {
+      if (ch.anim.finishedOneShot()) { ch.anim.play('Idle', 0.16); ch.gait = 'Idle'; }
+      ch.anim.setSpeed(0);
+      return;
+    }
+    const state = ch.sm ? ch.sm.currentName : '';
+    const freeForTurn = ['Idle'].includes(cur) && state !== 'observe' && state !== 'atStation';
+    if (freeForTurn && Math.abs(diff) > 0.28) {
+      ch.turnDirection = diff < 0 ? 'left' : 'right';
+      ch.anim.play('Turn', 0.14);
+      ch.gait = 'Turn';
+    } else if (cur === 'Idle' && ch.anim.setSpeed) {
+      ch.anim.setSpeed(0);
+      // Slow breathing / gaze lives in the presentation layer; the base clip
+      // remains Idle rather than being replaced by a looped Walk.
+    } else if (!['Sit', 'StandUp', 'SitIdle', 'SitType', 'SitIdleTable', 'Type', 'Talk', 'Listen', 'Present', 'Interact'].includes(cur)) {
+      ch.anim.setSpeed(0);
+    }
+  }
+
+  /* Personal-space and right-of-way steering in front of the physics step.
+     Everyone keeps to their own right for an oncoming body, the chosen side
+     is committed while that body is still ahead (hysteresis, so a narrow
+     doorway never flips left-right-left), carried items and shoulder width add
+     to the clearance, and a blocked body slows or waits visibly. */
+  _yieldSteer(ch, h, dx, dz) {
+    const len = Math.hypot(dx, dz);
+    const fx = len > 1e-6 ? dx / len : Math.sin(ch.yaw || 0);
+    const fz = len > 1e-6 ? dz / len : Math.cos(ch.yaw || 0);
+    const rx = fz, rz = -fx; // right vector when facing (fx, fz)
+    let best = null, bestUrgency = 0, bestSide = 1, bestAhead = 0, bestClearance = 0;
+    const others = this.list;
+    for (const other of others) {
+      if (other === ch) continue;
+      const ox = other.x - ch.x, oz = other.z - ch.z;
+      const d = Math.hypot(ox, oz);
+      if (d < 1e-4 || d > 1.55) continue;
+      const ahead = ox * fx + oz * fz;
+      if (ahead < -0.05) continue;
+      const lateral = ox * rx + oz * rz;
+      const clearance = (ch.radius || 0.29) + (other.radius || 0.3) + 0.24 + (ch.carryRadius || 0) + (other.carryRadius || 0) * 0.4;
+      if (Math.abs(lateral) > clearance + 0.35) continue;
+      const blockedBySeat = other.seat && other.speed < 0.05;
+      // A person already seated or standing still gets a wider berth.
+      const seatPad = blockedBySeat ? 0.14 : 0;
+      const near = 1 - Math.max(0, d - (clearance - 0.05 + seatPad)) / 0.8;
+      const cone = 1 - Math.max(0, Math.abs(lateral) - 0.1) / (clearance + 0.4);
+      let urgency = Math.max(0, Math.min(1, near)) * Math.max(0, Math.min(1, cone));
+      if (other.isPlayer) urgency *= 1.12;
+      if (urgency > bestUrgency) {
+        const commit = ch.yieldInfo && ch.yieldInfo.blocking === other.id ? ch.yieldInfo.side : null;
+        // Head-on / centred: keep right. If the other body is already to our
+        // right, pass on their left; this single decision is then held.
+        const side = commit !== null ? commit : (Math.abs(lateral) > 0.08 ? (lateral > 0 ? -1 : 1) : 1);
+        best = other; bestUrgency = urgency; bestSide = side; bestAhead = ahead;
+        bestClearance = clearance + seatPad;
+      }
+    }
+    if (!best) {
+      if (ch.yieldInfo && ch.yieldInfo.action !== 'clear') {
+        ch.yieldInfo = { blocking: null, side: 0, action: 'clear', since: this.time };
+      }
+      return { dx, dz, factor: 1 };
+    }
+    const dBest = Math.hypot(best.x - ch.x, best.z - ch.z);
+    const close = Math.max(0, Math.min(1, (bestClearance - dBest) / 0.45));
+    const factor = close > 0.75 && bestAhead < bestClearance * 0.6 ? 0.18 : (close > 0.3 ? 0.55 : 1);
+    const maxStep = ch.goal ? ch.goal.speed * h * 1.8 + 0.02 : len;
+    const steerStep = maxStep * 0.55 * bestUrgency;
+    let nx = dx * factor + rx * bestSide * steerStep;
+    let nz = dz * factor + rz * bestSide * steerStep;
+    const nl = Math.hypot(nx, nz);
+    if (nl > maxStep) { nx = nx / nl * maxStep; nz = nz / nl * maxStep; }
+    ch.yieldInfo = {
+      blocking: best.id || (best.isPlayer ? 'player' : null), side: bestSide,
+      action: factor < 0.35 ? 'wait' : 'side-step', since: ch.yieldInfo && ch.yieldInfo.blocking === (best.id || 'player') ? (ch.yieldInfo.since || this.time) : this.time
+    };
+    return { dx: nx, dz: nz, factor };
   }
 
   _applyCrowdMovement(ch, h) {
     if (ch.warpStep) { ch.warpStep = false; return; }
     if (!ch.agent || ch.hold || !ch.goal) {
       if (ch.hold) {
-        const res = this.physics.moveCharacter(ch.actor, 0, -0.06, 0);
-        ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
+        // A held body stays exactly where its behaviour put it. This includes a
+        // sitter whose seat anchor lies inside the chair's collision box: running
+        // the character controller here would treat that box as an obstacle and
+        // shove the person out through the armrest every step. The actor body is
+        // already placed by glideChar/teleportChar, so only facing and animation
+        // run while held.
+        ch.grounded = true;
         ch.speed = 0; ch.pvx = 0; ch.pvz = 0;
         // A held character still turns toward its wanted facing, at a limited
         // rate (turning in place: glancing around, turning to a chair).
         const diff = angleTo(ch.yaw, ch.wantYaw);
         if (Math.abs(diff) > 0.006) ch.yaw += diff * Math.min(1, h * 4.2);
-        if (ch.anim && ch.anim.current && !['Sit', 'StandUp', 'SitIdle', 'Turn', 'Interact', 'StartWalk', 'StopWalk'].includes(ch.anim.current)) ch.anim.setSpeed(0);
+        this._updateHeldTurnClip(ch, h, diff);
       }
       return;
     }
     const ap = ch.agent.position();
     let dx = ap.x - ch.x, dz = ap.z - ch.z;
     const d = Math.hypot(dx, dz);
-    if (d > 0.6) {
-      // The crowd jumped (teleport): follow the body, keeping clear of others.
-      const free = this._resolveOverlap(ch, ap.x, ap.z);
-      ch.x = free.x; ch.z = free.z;
-      this.physics.teleportCharacter(ch.actor, ch.x, PHYS.groundOffset + 0.002, ch.z);
-      if (ch.group) ch.group.position.set(ch.x, 0, ch.z);
-      return;
+    // The crowd can jump on a tile rebuild; the body never follows in one frame.
+    // Distance is clamped to a bounded step and the agent is re-seated on the
+    // physics body, so there is no in-frame teleport in ordinary play.
+    const maxStep = ch.goal.speed * h * 1.8 + 0.02;
+    if (d > maxStep) {
+      dx = d > 1e-6 ? dx / d * maxStep : 0;
+      dz = d > 1e-6 ? dz / d * maxStep : 0;
     }
-    if (d > ch.goal.speed * h * 1.6 + 0.02) { dx = (dx / d) * (ch.goal.speed * h * 1.6 + 0.02); dz = (dz / d) * (ch.goal.speed * h * 1.6 + 0.02); }
+    const steered = this._yieldSteer(ch, h, dx, dz);
+    dx = steered.dx; dz = steered.dz;
     const prevX = ch.x, prevZ = ch.z;
     const res = this.physics.moveCharacter(ch.actor, dx, -0.06, dz);
     ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
@@ -1248,24 +2801,23 @@ export class CharacterRuntime {
     if (ch.anim) {
       // A walking state keeps its Walk clip through a stop-start (the crowd
       // agent braking at a waypoint or accelerating out of a pause) for a
-      // short grace; only a body that stays stopped is Idle, and Run is for
-      // goals that really ask for a run speed.
+      // short grace; only a body that stays stopped is Idle, and Run is for a
+      // body actually moving at run speed.
       if (ch.speed < 0.05) ch.slowTime = (ch.slowTime || 0) + h; else ch.slowTime = 0;
       const cur = ch.anim.current;
       let want;
-      if (ch.goal && ch.goal.speed > 2.2) want = 'Run';
+      if (ch.speed > 2.2) want = 'Run';
       else if (ch.speed > 0.05) want = 'Walk';
       else if ((cur === 'Walk' || cur === 'Run') && (ch.slowTime || 0) < 0.35) want = cur;
       else want = 'Idle';
-      ch.anim.play(want, 0.2);
-      ch.anim.setSpeed(ch.speed);
+      this._updateLocomotionClip(ch, want, h);
     }
   }
 
   _postStep(ch, h) {
-    // Stuck detection: a character with a goal that makes no progress stops,
-    // verifies, and is re-planned onto a reachable point; a third failure
-    // recovers it to the nearest NavMesh point.
+    // Stuck detection tries a deterministic nearby reachable waypoint and keeps
+    // the character visible in place when no safe replan is available. The
+    // recovery is a bounded step, never a teleport; the reason names the blocker.
     if (!ch.goal || ch.hold) {
       ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
       return;
@@ -1273,26 +2825,91 @@ export class CharacterRuntime {
     const d = Math.hypot(ch.x - ch.lastX, ch.z - ch.lastZ);
     if (d > 0.012) { ch.lastX = ch.x; ch.lastZ = ch.z; ch.stuckTime = 0; ch.recovered = false; return; }
     ch.stuckTime += h;
-    if (ch.stuckTime < 1.6) return;
+    if (ch.stuckTime < 1.2) return;
+    const yieldBlock = ch.yieldInfo && ch.yieldInfo.blocking ? ch.yieldInfo.blocking : null;
+    if (yieldBlock && ch.stuckTime < 2.0) {
+      ch.yieldInfo.action = 'wait-for-clearance';
+      return;
+    }
     ch.recoverCount = (ch.recoverCount || 0) + 1;
-    const teleported = ch.recoverCount > 2;
-    this.recoveries.push({ id: ch.id, role: ch.role, time: +this.time.toFixed(2), count: ch.recoverCount, teleported });
-    if (this.recoveries.length > 60) this.recoveries.shift();
-    if (teleported) {
-      const n = this.nav.nearestPoint(ch.x, ch.z);
-      const tx = n.success ? n.point.x : ch.home.x;
-      const tz = n.success ? n.point.z : ch.home.z;
-      this.teleportChar(ch, tx, tz);
-      ch.recoverCount = 0;
-    } else {
-      const alt = this.nav.randomNear(ch.goal.x, ch.goal.z, 1.2);
-      if (alt.success && Math.hypot(alt.randomPoint.x - ch.x, alt.randomPoint.z - ch.z) > 0.35 && ch.agent) {
-        ch.goal.x = alt.randomPoint.x; ch.goal.z = alt.randomPoint.z;
-        ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+    const count = ch.recoverCount;
+    let waypoint = null;
+    let action = null;
+    const blocker = yieldBlock ? this.byId.get(Number(yieldBlock)) || (this.player && this.player.id === yieldBlock ? this.player : null) : null;
+    if (blocker) {
+      // Blocked by a person: first take a visible step back away from them on
+      // the NavMesh (never through a wall), then fall back to the ring search.
+      const ax = ch.x - blocker.x, az = ch.z - blocker.z;
+      const al = Math.hypot(ax, az) || 1;
+      const bx = ch.x + (ax / al) * 0.52, bz = ch.z + (az / al) * 0.52;
+      const n = this.nav.nearestPoint(bx, bz);
+      if (n.success) {
+        const d = Math.hypot(n.point.x - ch.x, n.point.z - ch.z);
+        if (d > 0.28 && d < 0.85) {
+          waypoint = { x: n.point.x, z: n.point.z };
+          action = 'step-back';
+        }
       }
+    }
+    for (let i = 0; i < 12 && !waypoint; i++) {
+      const angle = (ch.id * 2.399963229728653) + i * Math.PI / 6;
+      const radius = 0.42 + (i % 3) * 0.27;
+      const n = this.nav.nearestPoint(ch.x + Math.cos(angle) * radius, ch.z + Math.sin(angle) * radius);
+      if (!n.success || Math.hypot(n.point.x - ch.x, n.point.z - ch.z) < 0.30) continue;
+      waypoint = { x: n.point.x, z: n.point.z };
+      action = action || 'deterministic-replan';
+    }
+    if (!action) action = 'wait-for-clearance';
+    this.recoveries.push({
+      id: ch.id, role: ch.role, time: +this.time.toFixed(2), count,
+      teleported: false, action, reason: yieldBlock ? 'blocked-by-person' : 'blocked-by-static',
+      blocking: yieldBlock || null
+    });
+    if (this.recoveries.length > 60) this.recoveries.shift();
+    if (waypoint && ch.agent) {
+      ch.goal.x = waypoint.x; ch.goal.z = waypoint.z;
+      ch.agent.requestMoveTarget({ x: waypoint.x, y: 0, z: waypoint.z });
     }
     ch.recovered = true;
     ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
+  }
+
+  _hasLineOfSight(a, b) {
+    const fromY = (a.renderY || 0) + (a.height || 1.65) * 0.88;
+    const toY = (b.renderY || 0) + (b.height || 1.65) * 0.88;
+    for (const collider of this.physics.statics || []) {
+      if (segmentHitsCollider(a.x, a.z, fromY, b.x, b.z, toY, collider)) return false;
+    }
+    return true;
+  }
+
+  _hasLineOfSightPoint(a, x, y, z, opts = {}) {
+    const fromY = opts.fromY !== undefined ? opts.fromY : (a.renderY || 0) + (a.height || 1.65) * 0.88;
+    const skipNear = opts.skipNear ?? 0.7;
+    for (const raw of this.physics.statics || []) {
+      const collider = raw;
+      if (!collider || collider.tag === 'floor') continue;
+      // Furniture is a full-height character blocker in Rapier; for sight lines
+      // only its real furniture height (roughly waist height) may block a torso
+      // ray. A chair or desk the eye is standing at is ignored.
+      if (collider.tag === 'furniture') {
+        const near = Math.hypot(collider.x - a.x, collider.z - a.z);
+        if (near < skipNear) continue;
+        if (segmentHitsCollider(a.x, a.z, fromY, x, z, y, { ...collider, y: 0.72, hh: 0.72 })) return false;
+        continue;
+      }
+      if (segmentHitsCollider(a.x, a.z, fromY, x, z, y, collider)) return false;
+    }
+    return true;
+  }
+
+  _hasLineOfSight(a, b) {
+    const fromY = (a.renderY || 0) + (a.height || 1.65) * 0.88;
+    const toY = (b.renderY || 0) + (b.height || 1.65) * 0.88;
+    for (const collider of this.physics.statics || []) {
+      if (segmentHitsCollider(a.x, a.z, fromY, b.x, b.z, toY, collider)) return false;
+    }
+    return true;
   }
 
   _updatePerception() {
@@ -1303,10 +2920,31 @@ export class CharacterRuntime {
       const d = Math.hypot(dx, dz);
       const fx = Math.sin(ch.yaw), fz = Math.cos(ch.yaw);
       const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 0;
-      ch.seesPlayer = d < 2.6 && dot > 0.25;
       ch.playerDistance = d;
-      // LOD: AI runs at 1/3 rate for characters far from the player.
-      ch.lodDiv = d > 15 ? 3 : d > 8 ? 2 : 1;
+      ch.playerVisible = d < 8 && this._hasLineOfSight(ch, p);
+      ch.seesPlayer = ch.playerVisible && d < 2.6 && dot > 0.25;
+      const state = ch.sm ? ch.sm.currentName : '';
+      const contactTransition = ['sitDown', 'standUp', 'Turn', 'turnToSeat'].includes(state);
+      const planted = !!(ch.footContacts && ((ch.footContacts.L && ch.footContacts.L.locked) || (ch.footContacts.R && ch.footContacts.R.locked)));
+      // Keep conversational, seated-transition and contact work at full rate;
+      // far-field scheduling accumulates elapsed time rather than using a frame
+      // or step-index remainder. Camera distance and screen centrality are part
+      // of the priority, so a close shot of a distant person stays at full rate.
+      const view = this.viewContext;
+      let cameraDist = Infinity, onScreen = false;
+      if (view) {
+        const vx = ch.x - view.x, vz = ch.z - view.z;
+        cameraDist = Math.hypot(vx, vz);
+        const len = cameraDist || 1;
+        const dot = (vx * view.fx + vz * view.fz) / len;
+        const angular = (ch.height || 1.78) / Math.max(0.6, cameraDist);
+        onScreen = dot > 0.55 && angular > 0.10;
+      }
+      ch.cameraDistance = cameraDist;
+      const near = ch.dialogueActive || contactTransition || planted || ch.pendingDialogue ||
+        d <= 8 || cameraDist <= 6 || (onScreen && cameraDist <= 9);
+      const far = d > 15 && cameraDist > 12;
+      ch.lodDiv = near ? 1 : (far ? 3 : 2);
     }
   }
 
@@ -1340,24 +2978,150 @@ export class CharacterRuntime {
      above the floor (see PHYS.groundOffset), so the model is lowered by that
      gap to stand its soles on the floor. A seated character is lifted onto
      the real seat surface (see reserveSeat). */
-  _syncVisuals() {
+  _syncVisuals(interpolate = true) {
+    const alpha = interpolate ? Math.max(0, Math.min(1, this.accum / PHYS.fixedDt)) : 1;
     for (const ch of this.list) {
       if (!ch.group) continue;
-      let y = 0;
-      if (ch.actor) y = Math.max(0, this.physics.position(ch.actor).y - PHYS.groundOffset);
+      ch.rootCorrection = null;
+      const prev = ch.previousPosition || ch;
+      const renderX = prev.x + (ch.x - prev.x) * alpha;
+      const renderZ = prev.z + (ch.z - prev.z) * alpha;
+      let baseY = 0;
+      if (ch.actor) {
+        const bodyY = this.physics.position(ch.actor).y;
+        baseY = Math.max(0, (ch.previousBodyY || bodyY) + (bodyY - (ch.previousBodyY || bodyY)) * alpha - PHYS.groundOffset);
+      }
       const factor = ch.seat ? this._seatFactor(ch) : 0;
       const lift = (ch.seat && ch.seatLift) ? ch.seatLift * factor : 0;
-      y += lift;
+      let y = baseY + lift;
+      ch.renderX = renderX; ch.renderZ = renderZ;
+      const prevYaw = Number.isFinite(ch.previousYaw) ? ch.previousYaw : ch.yaw;
+      const renderYaw = prevYaw + angleTo(prevYaw, ch.yaw) * alpha;
+      ch.renderYaw = renderYaw;
+      // Bounded, slowly decaying visual pelvis offset from the contact solver.
+      const curAnim = ch.anim ? ch.anim.current : '';
+      if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, z: 0 };
+      if (ch.seat) { ch.pelvisOffset.x = 0; ch.pelvisOffset.z = 0; }
+      else if (['Walk', 'Run', 'StartWalk', 'StopWalk', 'Turn'].includes(curAnim)) {
+        ch.pelvisOffset.x *= 0.62; ch.pelvisOffset.z *= 0.62;
+      } else {
+        ch.pelvisOffset.x *= 0.45; ch.pelvisOffset.z *= 0.45;
+        if (Math.abs(ch.pelvisOffset.x) < 0.0004) ch.pelvisOffset.x = 0;
+        if (Math.abs(ch.pelvisOffset.z) < 0.0004) ch.pelvisOffset.z = 0;
+      }
+      ch.group.position.set(renderX + ch.pelvisOffset.x, y, renderZ + ch.pelvisOffset.z);
+      ch.group.rotation.y = renderYaw;
+      // Fully seated: snap the pelvis joint itself onto the seat anchor and
+      // cushion top. Different seated clips (chair idle, table breathe, seated
+      // work) and model scales carry slightly different root heights; measuring
+      // the actual pelvis guarantees the body rests on the real chair surface
+      // instead of sinking into or hovering above it.
+      if (ch.seat && factor > 0.001 && ch.bones) {
+        const hip = ch.bones.Hips || ch.bones.Bip01_Pelvis;
+        if (hip) {
+          const s = ch.scale || 1;
+          ch.group.updateMatrixWorld(true);
+          hip.getWorldPosition(_hipV);
+          const dx = Math.max(-0.18, Math.min(0.18, ch.seat.x - _hipV.x)) * factor;
+          const dz = Math.max(-0.18, Math.min(0.18, ch.seat.z - _hipV.z)) * factor;
+          const dy = Math.max(-0.16, Math.min(0.16, (ch.seat.y + SEAT_POSE.hipAboveSeat * s) - _hipV.y)) * factor;
+          ch.group.position.x += dx; ch.group.position.z += dz; ch.group.position.y += dy;
+          y = ch.group.position.y;
+        }
+      }
       ch.renderY = y;
-      ch.group.position.set(ch.x, y, ch.z);
-      ch.group.rotation.y = ch.yaw;
-      // A carried tablet / clipboard is put away while its owner works at a
-      // keyboard, so it does not intersect the desk or the hands.
+      // Carried tablet/notebook: put it down on the real desk surface only once
+      // the left hand has actually reached the keyboard, and take it back into
+      // the hand before the body rises. It is never a visibility pop.
       const state = ch.sm ? ch.sm.currentName : '';
       const seated = !!ch.seat && ['sitDown', 'atStation', 'observe', 'standUp', 'seated'].includes(state);
-      if (ch.accessories) setCarriedVisible(ch.accessories, !seated);
+      this._updateCarriedProp(ch, seated, state);
       // Seated feet stay on the floor (a taller chair extends the legs).
-      if (ch.seat && factor > 0.001) this._plantFeet(ch, y - lift + 0.105 * (ch.scale || 1));
+      if (ch.seat && factor > 0.001) {
+        this._releaseFootContacts(ch, 'seated');
+        this._plantFeet(ch, baseY + 0.105 * (ch.scale || 1));
+      } else if (ch.anim) {
+        // Walking / turning contact solve (heel and toe locked in world space).
+        this._plantWalkFeet(ch, baseY);
+      }
+      if (ch.seat) {
+        const occ = ch.seat.occupiedBy === ch, res = ch.seat.reservedBy === ch;
+        ch.seat.phase = occ ? 'seated' : (res ? (state === 'sitDown' ? 'sitting' : state === 'standUp' ? 'standing' : 'reserved') : 'free');
+      }
+    }
+  }
+
+  /* Carried prop lifecycle tied to the hand and the real desk surface. */
+  _updateCarriedProp(ch, seated, state) {
+    if (!ch || !ch.accessories || !ch.accessories.byBone) return;
+    const ids = Array.isArray(ch.persona && ch.persona.accessories) ? ch.persona.accessories : [];
+    const placeable = ids.includes('tablet') || ids.includes('clipboard') || ids.includes('notebook');
+    const mesh = ch.accessories.byBone.Bip01_L_Hand;
+    const handBone = ch.bones && ch.bones.Bip01_L_Hand;
+    const ws = ch.workstation;
+    if (!placeable || !mesh || !handBone || !ws || !ws.keyboard || !Number.isFinite(ws.deskTopY)) {
+      const handReached = !!(ch.handReachError && ch.handReachError.left !== null && ch.handReachError.left <= 0.05);
+      if (!seated) ch.carriedHidden = false;
+      else if (state === 'standUp' || state === 'sitDown') ch.carriedHidden = false;
+      else if (state === 'atStation' || state === 'observe') ch.carriedHidden = handReached || !!ch.carriedHidden;
+      setCarriedVisible(ch.accessories, !ch.carriedHidden);
+      return;
+    }
+    // Restore to the hand before sitting down finishes or standing starts.
+    if ((!seated || state === 'sitDown' || state === 'standUp') && ch.propPlaced) {
+      const home = ch.propHome;
+      if (home && home.parent) {
+        if (mesh.parent) mesh.parent.remove(mesh);
+        home.parent.add(mesh);
+        mesh.position.copy(home.pos);
+        mesh.quaternion.copy(home.quat);
+        mesh.scale.copy(home.scale);
+        mesh.visible = true;
+      }
+      ch.propPlaced = false;
+      ch.carriedHidden = false;
+      mesh.visible = true;
+    }
+    const tipReached = !!(ch.fingertipError && ch.fingertipError.left !== null && ch.fingertipError.left <= 0.02);
+    const handReached = !!(ch.handReachError && ch.handReachError.left !== null && ch.handReachError.left <= 0.05) || tipReached;
+    if (seated && (state === 'atStation' || state === 'observe') && !ch.propPlaced && handReached && !ch.talking && !ch.responding) {
+      if (mesh.parent !== handBone || !ch.propHome) {
+        ch.propHome = {
+          parent: handBone, pos: mesh.position.clone(), quat: mesh.quaternion.clone(), scale: mesh.scale.clone()
+        };
+      }
+      // Choose the free desk corner opposite the mouse and convert that real
+      // workstation point into the character's local frame.
+      const deskRightX = Math.cos(ws.ry || 0), deskRightZ = -Math.sin(ws.ry || 0);
+      const deskFwdX = Math.sin(ws.ry || 0), deskFwdZ = Math.cos(ws.ry || 0);
+      const side = -1;
+      const px = ws.x + deskRightX * side * 0.36 + deskFwdX * 0.10;
+      const pz = ws.z + deskRightZ * side * 0.36 + deskFwdZ * 0.10;
+      const py = ws.deskTopY + 0.008;
+      ch.group.updateMatrixWorld(true);
+      _carryV.set(px, py, pz);
+      ch.group.worldToLocal(_carryV);
+      const angle = ids.includes('tablet') ? 0.95 : ids.includes('clipboard') ? 0.8 : 0.7;
+      _carryQ.setFromEuler(new THREE.Euler(angle, 0, 0));
+      if (mesh.parent) mesh.parent.remove(mesh);
+      ch.group.add(mesh);
+      // Geometry is authored in centimetres (100×) for bone attachment; in the
+      // metre-scaled group it needs the same 0.01 conversion.
+      mesh.position.set(_carryV.x, _carryV.y, _carryV.z - 0.105);
+      mesh.quaternion.copy(_carryQ);
+      mesh.scale.setScalar(0.01);
+      mesh.visible = true;
+      mesh.updateMatrixWorld(true);
+      ch.propPlaced = true;
+      ch.carriedHidden = false;
+    } else if (ch.propPlaced) {
+      mesh.visible = true;
+    } else if (seated && (state === 'atStation' || state === 'observe')) {
+      // Keep the tablet in the hand until contact with the desk input exists.
+      ch.carriedHidden = ch.carriedHidden && handReached;
+      mesh.visible = !ch.carriedHidden;
+    } else {
+      mesh.visible = true;
     }
   }
 
@@ -1365,17 +3129,15 @@ export class CharacterRuntime {
   settle(seconds = 4) {
     if (!this.ready || !this.layoutReady) return null;
     const steps = Math.min(2400, Math.round(seconds / PHYS.fixedDt));
-    for (let i = 0; i < steps; i++) {
-      this._fixedStep(PHYS.fixedDt);
-      for (const ch of this.list) if (ch.anim) ch.anim.tickOneShot(PHYS.fixedDt);
-    }
+    for (let i = 0; i < steps; i++) this._fixedStep(PHYS.fixedDt);
     this.settleRuns++;
+    this._flushPresentation(true);
     // finish the animation in the pose the behaviour chose
     for (const ch of this.list) {
       if (!ch.anim) continue;
       if (['Walk', 'Idle', 'Type', 'Talk', 'Listen', 'Present'].includes(ch.anim.current)) ch.anim.play(ch.anim.current, 0);
     }
-    this._syncVisuals();
+    this._syncVisuals(false);
     return this.snapshot();
   }
 
@@ -1385,6 +3147,7 @@ export class CharacterRuntime {
     const steps = Math.round(seconds / h);
     const saveInput = Object.assign({}, this.input);
     if (opts.input) this.input = Object.assign({}, this.input, opts.input);
+    if (!this.motionCaptureReplay) this.motionDiagnostics.recordCommand(seconds, opts.input || this.input);
     const stats = {
       steps: 0, minNpcDistance: Infinity, minPlayerDistance: Infinity,
       penetrations: 0, obstacleOverlaps: 0, maxPenetration: 0, recoveries: 0,
@@ -1398,9 +3161,16 @@ export class CharacterRuntime {
     }
     const recBefore = this.recoveries.length;
     const violBefore = this.violations.length;
+    let nextPresentationFlush = this.time + 0.1;
     for (let i = 0; i < steps; i++) {
       this._fixedStep(h);
-      for (const ch of this.list) if (ch.anim) ch.anim.tickOneShot(h);
+      // Presentation is advanced in bounded batches on the same simulation
+      // clock. Removing the old animationAccum reset keeps gait/face phase
+      // identical to real-time playback instead of dropping elapsed time.
+      if (this.time + 1e-6 >= nextPresentationFlush) {
+        this._flushPresentation(false);
+        nextPresentationFlush = this.time + 0.1;
+      }
       stats.steps++;
       for (const ch of this.list) {
         if (!isFinite(ch.x) || !isFinite(ch.z)) stats.nan++;
@@ -1439,6 +3209,8 @@ export class CharacterRuntime {
       }
       for (const ch of this.list) prevPos.set(ch.id, { x: ch.x, z: ch.z });
     }
+    this._flushPresentation(true);
+    this._syncVisuals(false);
     this.input = saveInput;
     const snapshot = this.snapshot();
     stats.recoveries = this.recoveries.length - recBefore;
@@ -1514,8 +3286,16 @@ export class CharacterRuntime {
       const phys = ch.actor ? this.physics.position(ch.actor) : null;
       chars.push({
         id: ch.id, role: ch.role, isPlayer: !!ch.isPlayer, state: ch.sm ? ch.sm.currentName : 'player',
-        anim: ch.anim ? ch.anim.current : null, x: +ch.x.toFixed(2), z: +ch.z.toFixed(2),
-        yaw: +((ch.yaw - Math.PI)).toFixed(2), speed: +ch.speed.toFixed(2),
+        anim: ch.anim ? ch.anim.current : null,
+        realClip: ch.anim && ch.anim.clipName ? ch.anim.clipName() : null,
+        clipPhase: ch.anim && ch.anim.phase ? +ch.anim.phase().toFixed(3) : null,
+        gait: ch.gait || null, gaitIntent: ch.gaitIntent || null,
+        x: +ch.x.toFixed(2), z: +ch.z.toFixed(2),
+        renderX: Number.isFinite(ch.renderX) ? +ch.renderX.toFixed(3) : null,
+        renderZ: Number.isFinite(ch.renderZ) ? +ch.renderZ.toFixed(3) : null,
+        yaw: +((ch.yaw - Math.PI)).toFixed(2),
+        renderYaw: Number.isFinite(ch.renderYaw) ? +(ch.renderYaw - Math.PI).toFixed(3) : null,
+        speed: +ch.speed.toFixed(2),
         pvx: +((ch.pvx || 0)).toFixed(2), pvz: +((ch.pvz || 0)).toFixed(2),
         grounded: !!ch.grounded, collisions: ch.collisions,
         // where each layer actually is: the physics capsule, the rendered root,
@@ -1529,7 +3309,68 @@ export class CharacterRuntime {
         interaction: ch.interaction ? ch.interaction.kind : null,
         work: ch.interaction && ch.interaction.x !== undefined ? { x: +ch.interaction.x.toFixed(2), z: +ch.interaction.z.toFixed(2) } : null,
         seat: ch.seat ? ch.seat.id : null,
+        workstation: ch.workstation ? {
+          id: ch.workstation.id, x: +ch.workstation.x.toFixed(2), z: +ch.workstation.z.toFixed(2),
+          keyboard: ch.workstation.keyboard ? {
+            left: ch.workstation.keyboard.left, right: ch.workstation.keyboard.right, center: ch.workstation.keyboard.center
+          } : null,
+          mouse: ch.workstation.mouse || null, screen: ch.workstation.screen || null,
+          deskTopY: ch.workstation.deskTopY ?? null,
+          handTargets: ch.handTargets,
+          handReachError: ch.handReachError,
+          fingertipError: ch.fingertipError || null
+        } : null,
+        stateTime: ch.sm ? +ch.sm.time.toFixed(3) : 0,
+        clipTime: ch.anim && ch.anim.current && ch.anim.clip(ch.anim.current) ? +ch.anim.clip(ch.anim.current).time.toFixed(3) : 0,
         recoveries: ch.recoverCount || 0, replans: ch.replanCount || 0, seesPlayer: !!ch.seesPlayer,
+        playerVisible: !!ch.playerVisible, lodDiv: ch.lodDiv || 1,
+        cameraDistance: Number.isFinite(ch.cameraDistance) ? +ch.cameraDistance.toFixed(2) : null,
+        positionSource: ch.warpStep ? 'teleport' : (ch.rootCorrection ? 'contact-corrected' : 'physics'),
+        rootCorrection: ch.rootCorrection || null,
+        yield: ch.yieldInfo ? Object.assign({}, ch.yieldInfo) : null,
+        attention: ch.attention ? Object.assign({}, ch.attention) : null,
+        gaze: ch.gazeTarget ? {
+          yaw: +((ch.gazeTarget.yaw || 0).toFixed(3)), pitch: +((ch.gazeTarget.pitch || 0).toFixed(3)),
+          headYaw: +((ch.gazeTarget.headYaw || 0).toFixed(3)), headPitch: +((ch.gazeTarget.headPitch || 0).toFixed(3)),
+          shoulder: +((ch.gazeTarget.shoulder || 0).toFixed(3)),
+          visible: !!ch.gazeTarget.visible, target: ch.gazeTarget.target || null,
+          targetKey: ch.gazeTarget.targetKey || null, lostFor: +(ch.gazeTarget.lostFor || 0).toFixed(2)
+        } : null,
+        idlePosture: ch.idlePosture ? Object.assign({}, ch.idlePosture) : null,
+        carriedHidden: !!ch.carriedHidden,
+        carriedProp: {
+          placeable: !!(ch.persona && Array.isArray(ch.persona.accessories) && ch.persona.accessories.some(a => ['tablet', 'clipboard', 'notebook'].includes(a))),
+          placedOnDesk: !!ch.propPlaced,
+          handReached: !!(ch.handReachError && ch.handReachError.left !== null && ch.handReachError.left <= 0.05) ||
+            !!(ch.fingertipError && ch.fingertipError.left !== null && ch.fingertipError.left <= 0.02)
+        },
+        detailLevel: ch.detailLevel || 'base', detailTris: ch.detailTris || null,
+        dialogue: ch.dialogueActive ? { active: true, look: ch.dialogueLook ? Object.assign({}, ch.dialogueLook) : null, prevAnim: ch.dialoguePrevAnim || null, pending: !!ch.pendingDialogue } : { active: false, pending: !!ch.pendingDialogue },
+        taskProgress: ch.intent ? { elapsed: +(ch.taskElapsed || 0).toFixed(2), remaining: ch.intent.remaining ?? null, outcome: ch.lastTaskOutcome || null } : null,
+        motion: ch.motionStats ? {
+          aiUpdates: ch.motionStats.aiUpdates, animationUpdates: ch.motionStats.animationUpdates,
+          aiDebt: +((ch.aiAccum || 0).toFixed(3)), animationDebt: +((ch.animationAccum || 0).toFixed(3)),
+          feet: {
+            L: ch.footContacts.L ? {
+              locked: !!ch.footContacts.L.locked, mode: ch.footContacts.L.mode,
+              target: ch.footContacts.L.target, slip: +(ch.footContacts.L.lastSlip || 0).toFixed(4),
+              maxSlip: +(ch.footContacts.L.maxSlip || 0).toFixed(4), weight: ch.footContacts.L.weight,
+              age: ch.footContacts.L.age, reachError: ch.footContacts.L.reachError ?? null
+            } : null,
+            R: ch.footContacts.R ? {
+              locked: !!ch.footContacts.R.locked, mode: ch.footContacts.R.mode,
+              target: ch.footContacts.R.target, slip: +(ch.footContacts.R.lastSlip || 0).toFixed(4),
+              maxSlip: +(ch.footContacts.R.maxSlip || 0).toFixed(4), weight: ch.footContacts.R.weight,
+              age: ch.footContacts.R.age, reachError: ch.footContacts.R.reachError ?? null
+            } : null
+          },
+          footPlant: ch.footPlantContact || null,
+          releaseReason: ch.footReleaseReason || null,
+          contacts: ch.footMetrics ? {
+            count: ch.footMetrics.contacts || 0, releases: ch.footMetrics.releases || 0,
+            maxSlip: +(ch.footMetrics.maxSlip || 0).toFixed(4)
+          } : null
+        } : null,
         // workforce: who this person is, what their brain decided, and what
         // they are visibly doing right now
         employee: !!(ch.profile && !ch.profile.support),
@@ -1547,6 +3388,8 @@ export class CharacterRuntime {
         } : null,
         consulting: ch.consultingWith || null,
         responding: !!ch.responding,
+        typing: !!ch.typing,
+        speechTimeline: ch.speechTimeline ? { segments: ch.speechTimeline.segments.length, duration: ch.speechTimeline.duration, startedAt: +ch.speechTimeline.startedAt.toFixed(1), visemes: ch.speechTimeline.segments.slice(0, 6) } : null,
         castModel: ch.rbModel || null,
         castFormat: ch.pbr ? 'metahuman-glb' : 'rocketbox-fbx',
         face: ch.face ? ch.face.summary() : null,
@@ -1558,6 +3401,7 @@ export class CharacterRuntime {
     }
     return {
       time: +this.time.toFixed(2), fixedSteps: this.fixedSteps, ready: this.ready,
+      frame: { lastFixedSteps: this.lastFrameSteps, fixedDebt: +this.accum.toFixed(4), rawTiming: this.motionDiagnostics.report() },
       nav: {
         cached: this.nav.cached, buildMs: this.nav.cached ? 0 : +(this.nav.buildMs || 0).toFixed(1),
         rects: this.nav.rects ? this.nav.rects.length : 0,
@@ -1572,8 +3416,19 @@ export class CharacterRuntime {
         id: s.id, kind: s.kind, x: +s.x.toFixed(2), z: +s.z.toFixed(2), y: +s.y.toFixed(3), ry: +s.ry.toFixed(2),
         approach: { x: +s.approach.x.toFixed(2), z: +s.approach.z.toFixed(2) },
         exit: { x: +s.exit.x.toFixed(2), z: +s.exit.z.toFixed(2) },
-        occupiedBy: s.occupiedBy ? s.occupiedBy.id : null, reservedBy: s.reservedBy ? s.reservedBy.id : null
+        occupiedBy: s.occupiedBy ? s.occupiedBy.id : null, reservedBy: s.reservedBy ? s.reservedBy.id : null,
+        phase: s.phase || 'free', geometry: s.geometry || null
       })),
+      motion: {
+        capture: this.motionDiagnostics.report(),
+        foot: this.footMetric(),
+        replay: this.motionReplayInfo(),
+        debug: Object.assign({}, this.motionDebug),
+        view: this.viewContext ? {
+          x: +this.viewContext.x.toFixed(2), z: +this.viewContext.z.toFixed(2),
+          fov: this.viewContext.fov, aspect: +this.viewContext.aspect.toFixed(3)
+        } : null
+      },
       obstacles: this.obstacles.map(o => ({
         x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), hw: o.hw, hd: o.hd, h: o.h,
         hasNavObstacle: !!o.nav

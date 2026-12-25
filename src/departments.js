@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { getDept, IDENTITIES } from './data.js';
 import { applyStartupWorldFocusCast, applyStartupWorldPodCast } from './startup/rooms.js';
+import { roomCenter } from './startup/building.js';
+import { buildStartupInterior } from './startup/interior.js';
 
 const PI = Math.PI;
 
@@ -16,7 +18,7 @@ function rugColors(identity) {
 }
 
 function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
-  const colliders = [], screens = [], lights = [], characterSpecs = [], seats = [];
+  const colliders = [], screens = [], lights = [], characterSpecs = [], seats = [], workstations = [];
   /* Accent lights are authored per department, but in the `All` overview five to
      ten pods share one floor: unchained, they summed into a white blow-out. They
      are now scoped like the practical fixtures they represent — a local wash per
@@ -28,14 +30,21 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
     root: null,   // the group a builder's furniture hangs from (set before it runs)
     accent: dept.accent || identity.accent,
     style: dept.style || 'dark',
-    colliders, screens, lights, characterSpecs, seats,
+    colliders, screens, lights, characterSpecs, seats, workstations,
     ctx: { col(x, z, hw, hd, ry = 0) { colliders.push({ x, z, hw, hd, ry: ry || 0 }); } },
     /* A chair registers its seat so a sitter can find it: its anchor, the
-       direction the sitter faces (the chair's own facing), its kind and the
-       height of the surface the sitter's hips rest on. */
-    seat(x, z, ry = 0, kind = 'chair', y = 0.46) { seats.push({ x, z, ry: ry || 0, kind, y }); },
+       direction the sitter faces (the chair's own facing), its kind, the
+       height of the surface the sitter's hips rest on and the real local
+       cushion/back/arm geometry used by seating and camera checks. */
+    seat(x, z, ry = 0, kind = 'chair', y = 0.46, geometry = null) {
+      seats.push({ x, z, ry: ry || 0, kind, y, geometry: geometry || null });
+    },
     spec(overrides = {}) {
-      return Object.assign({ kind: dept.screenKind, title: dept.screenTitle, subtitle: dept.screenSub, accent: (overrides.accent || dept.accent || identity.accent), style: dept.style || 'dark', dept: dept.name }, overrides);
+      return Object.assign({
+        kind: dept.screenKind, title: dept.screenTitle, subtitle: dept.screenSub,
+        accent: (overrides.accent || dept.accent || identity.accent), style: dept.style || 'dark', dept: dept.name,
+        world: identity.id === 'startupworld', roomId: identity.id === 'startupworld' ? dept.id : null
+      }, overrides);
     },
     secondarySpec(overrides = {}) {
       const ex = dept.extra || {};
@@ -45,7 +54,11 @@ function makeCtx({ identity, dept, mode, mats, K, screenManager }) {
       return Object.assign({ title: dept.heroTitle, kicker: dept.name, description: dept.heroDesc, metrics: dept.metrics, onUse: () => 'The interface responds. Systems nominal.' }, overrides);
     },
     opt(extra = {}) {
-      return Object.assign({ screens, ctx: ctx.ctx, lights, seat: ctx.seat, accent: ctx.accent, style: ctx.style, deptName: dept.name, seed: 1 }, extra);
+      return Object.assign({
+        screens, ctx: ctx.ctx, lights, seat: ctx.seat, workstations, accent: ctx.accent, style: ctx.style, deptName: dept.name, seed: 1,
+        world: identity.id === 'startupworld', roomId: identity.id === 'startupworld' ? dept.id : null,
+        identityId: identity.id, deptId: dept.id
+      }, extra);
     },
     light(root, color, intensity, distance, x, y, z) {
       const pl = new THREE.PointLight(color, intensity * ACCENT_GAIN, Math.min(distance, ACCENT_REACH), 2);
@@ -699,18 +712,32 @@ function getAnchors(n) {
     ];
   }
   if (n >= 6) {
+    if (n > 6) return getAnchors(10).slice(0, n);
     return [
       { x: -5.5, z: -3.65 }, { x: 0, z: -3.65 }, { x: 5.5, z: -3.65 },
       { x: -5.5, z: 2.55 }, { x: 0, z: 2.55 }, { x: 5.5, z: 2.55 }
     ];
   }
-  return [{ x: -3.55, z: -3.4 }, { x: 3.55, z: -3.4 }, { x: -3.55, z: 2.55 }, { x: 3.55, z: 2.55 }];
+  if (n === 5) return getAnchors(6).slice(0, 5);
+  return [{ x: -3.55, z: -3.4 }, { x: 3.55, z: -3.4 }, { x: -3.55, z: 2.55 }, { x: 3.55, z: 2.55 }].slice(0, n);
 }
 
 function buildAll({ identity, mats, K, screenManager }) {
-  const depts = identity.depts; const anchors = getAnchors(depts.length);
+  const depts = identity.depts;
+  // Startup World: each pod sits at the centre of its real room in the building
+  // plan (src/startup/building.js), the same source of truth the QA room views
+  // and focusStartupRoom() read. Other identities keep the overview grid.
+  const grid = getAnchors(depts.length);
+  const anchors = identity.id === 'startupworld'
+    ? depts.map((d, i) => roomCenter(d.id) || grid[i])
+    : grid;
   const root = new THREE.Group(); root.name = 'AllDepartments';
-  const colliders = [], screens = [], lights = [], podChars = [], seats = [];
+  const colliders = [], screens = [], lights = [], podChars = [], seats = [], workstations = [];
+  // Startup World: open-front film-set shell (dropped ceilings, room dividers,
+  // fascia signs and linear LEDs) built from the building plan before the pods.
+  if (identity.id === 'startupworld') {
+    buildStartupInterior({ root, mats, colliders, rooms: depts });
+  }
   depts.forEach((dept, i) => {
     const a = anchors[i]; if (!a) return;
     const sub = makeCtx({ identity, dept, mode: 'pod', mats, K, screenManager });
@@ -721,7 +748,13 @@ function buildAll({ identity, mats, K, screenManager }) {
     // its remaining employees stand beside it; no generic supporting cast.
     if (identity.id === 'startupworld') applyStartupWorldPodCast(sub, dept);
     sub.colliders.forEach(c => colliders.push({ x: c.x + a.x, z: c.z + a.z, hw: c.hw, hd: c.hd, ry: c.ry }));
-    sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry, kind: s.kind, y: s.y }));
+    sub.seats.forEach(s => seats.push({ x: s.x + a.x, z: s.z + a.z, ry: s.ry, kind: s.kind, y: s.y, geometry: s.geometry || null }));
+    sub.workstations.forEach(w => workstations.push(Object.assign({}, w, {
+      x: w.x + a.x, z: w.z + a.z,
+      keyboard: w.keyboard ? Object.fromEntries(Object.entries(w.keyboard).map(([k, p]) => [k, Object.assign({}, p, { x: p.x + a.x, z: p.z + a.z })])) : null,
+      mouse: w.mouse ? Object.assign({}, w.mouse, { x: w.mouse.x + a.x, z: w.mouse.z + a.z }) : null,
+      screen: w.screen ? Object.assign({}, w.screen, { x: w.screen.x + a.x, z: w.screen.z + a.z }) : null
+    })));
     screens.push(...sub.screens); lights.push(...sub.lights);
     const cast = identity.id === 'startupworld' ? sub.characterSpecs.filter(cs => cs.worldRole) : sub.characterSpecs;
     cast.forEach(cs => podChars.push(Object.assign({}, cs, { x: cs.x + a.x, z: cs.z + a.z, seed: i * 10 + cs.seed })));
@@ -745,7 +778,8 @@ function buildAll({ identity, mats, K, screenManager }) {
     }
   }
   characters.push(...podChars);
-  return { root, colliders, screens, lights, characters, seats, mode: 'all', spawn: { x: 0, z: 2.75 }, anchorCount: depts.length };
+  return { root, colliders, screens, lights, characters, seats, workstations, mode: 'all',
+    spawn: identity.id === 'startupworld' ? { x: 0, z: 0.15 } : { x: 0, z: 2.75 }, anchorCount: depts.length };
 }
 
 function buildFocus({ identity, dept, mats, K, screenManager }) {
@@ -762,7 +796,7 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   const view = dept.builder === 'ceo' ? { yaw: 0.32, pitch: 0.36, dist: 7.4 } : null;
   if (identity.id === 'startupworld') {
     const characters = ctx.characterSpecs.filter(s => s.worldRole);
-    return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters, seats: ctx.seats, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
+    return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters, seats: ctx.seats, workstations: ctx.workstations, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
   }
   const characters = ctx.characterSpecs.slice();
   // One person sits in a focused room when it has a chair to sit on (a desk
@@ -770,7 +804,7 @@ function buildFocus({ identity, dept, mats, K, screenManager }) {
   // the registered seats with the chair's own anchor.
   const realSeat = ctx.seats.find(s => s.kind !== 'deskTask');
   if (realSeat) characters.push({ role: 'sitter', x: realSeat.x, z: realSeat.z, ry: realSeat.ry, activity: 'sit', suit: 2, height: 1.76, seed: 311 });
-  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters, seats: ctx.seats, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
+  return { root, colliders: ctx.colliders, screens: ctx.screens, lights: ctx.lights, characters, seats: ctx.seats, workstations: ctx.workstations, mode: 'focus', spawn: { x: 0, z: 3.7 }, view };
 }
 
 export function buildLayout({ identityId, deptId = 'all', mats, K, screenManager }) {

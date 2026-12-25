@@ -13,6 +13,7 @@
    analysts, associates and assistants who fill the rest of the room — are
    generated from the same shape by `supportProfile(seed)`.
    ========================================================= */
+import { applyCustomSkills } from './skills.js';
 
 const p = (o) => Object.assign({
   curiosity: 0.6, focus: 0.6, sociability: 0.5, pace: 0.6, diligence: 0.7,
@@ -381,7 +382,7 @@ function supportSchedule(index) {
 export function supportProfile(seed = 1) {
   const base = SUPPORT[Math.abs(seed) % SUPPORT.length];
   const n = (a, b, k = 0) => a + ((Math.abs(seed) * (k + 7) * 9301 + 49297) % 1000) / 1000 * (b - a);
-  return {
+  const profile = {
     id: base.id + '-' + (Math.abs(seed) % 97),
     support: true,
     name: base.name,
@@ -406,12 +407,13 @@ export function supportProfile(seed = 1) {
     relationships: [],
     performance: { quality: n(0.76, 0.92, 11), deliverables: 0, note: 'supporting the team' }
   };
+  return applyCustomSkills(profile);
 }
 
 /* Resolve the profile a character spec should carry. Employee specs carry
    `employee`; every other spec gets a deterministic supporting profile. */
 export function profileForSpec(spec, seed = 1) {
-  if (spec && spec.employee && EMPLOYEE_MAP[spec.employee]) return EMPLOYEE_MAP[spec.employee];
+  if (spec && spec.employee && EMPLOYEE_MAP[spec.employee]) return applyCustomSkills(EMPLOYEE_MAP[spec.employee]);
   return supportProfile((spec && spec.seed) || seed);
 }
 

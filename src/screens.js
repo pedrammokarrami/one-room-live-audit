@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { roomOutputs } from './startup/outputs.js';
+import { drawLiveBoard } from './live-boards.js';
 
 const W = 640, H = 360;
 let NEXT_ID = 1;
@@ -107,6 +109,15 @@ function frame(ctx, spec, T, time) {
   ctx.beginPath(); ctx.arc(W - 146, 23, 3, 0, Math.PI * 2); ctx.fillStyle = hexA(T.green, 0.5 + pulse * 0.5); ctx.fill();
   txt(ctx, 'LIVE', W - 138, 26, 8, T.dim, 700);
   txt(ctx, `VIEW 0${((spec._variant || 0) + 1)}`, W - 20, 26, 8, T.dim, 700, 'right');
+  // 05C: room output binding. Before real data exists the screen states
+  // «هنوز ثبت نشده» — never a fabricated metric.
+  const status = roomOutputs.screenStatus(spec);
+  if (status.roomId) {
+    const label = status.recorded ? String(status.text).slice(0, 30) : status.text;
+    const pillW = Math.min(238, 14 + label.length * 7.2);
+    pill(ctx, label, W - 286, 12, status.recorded ? hexA(T.green, 0.2) : hexA(T.amber, 0.18), status.recorded ? T.green : T.amber, 8);
+    void pillW;
+  }
 
   // bottom footer
   ctx.fillStyle = T.line; ctx.fillRect(20, H - 24, W - 40, 1);
@@ -675,30 +686,44 @@ function drawOps(ctx, T, spec, t, v) {
 }
 
 /* ---------------- Router ---------------- */
-function drawItem(item, time = 0) {
-  const { ctx, spec } = item;
-  const T = makeTheme(spec); T.acc = spec.accent || T.acc;
-  const v = item.variant || 0;
-  const localSpec = Object.assign({}, spec, { _variant: v });
-  frame(ctx, localSpec, T, time);
-  const fn = ({
-    strategy: drawStrategy, design: drawDesign, code: drawCode, neural: drawNeural, growth: drawGrowth,
-    crm: drawCrm, tickets: drawTickets, support: drawTickets, finance: drawFinance, ops: drawOps,
-    people: drawPeople, hr: drawPeople, meeting: drawMeeting, ceo: drawCeo, brand: drawBrand,
-    wellbeing: drawWellbeing, library: drawLibrary, research: drawNeural, sales: drawCrm
-  })[spec.kind] || drawStrategy;
-  ctx.save();
-  fn(ctx, T, localSpec, time, v);
-  ctx.restore();
-  if (item.flash > 0.01) {
-    ctx.fillStyle = `rgba(255,255,255,${item.flash * 0.18})`; ctx.fillRect(0, 0, W, H);
+/* Every screen is now drawn from the room's live state by src/live-boards.js.
+   The older static templates above stay as reference for the panel geometry
+   but no longer feed the boards. */
+function drawItem(item, time = 0, live = null) {
+  const data = live || item.liveData || null;
+  if (data) {
+    if (data.sig && item._lastSig && data.sig !== item._lastSig) item.flash = 1;
+    if (data.sig) item._lastSig = data.sig;
+    item.liveData = data;
   }
-  item.texture.needsUpdate = true;
+  drawLiveBoard(item.ctx, item, data, time);
+  item.lastDrawnAt = Date.now();
 }
 
 export class ScreenManager {
   constructor() {
     this.items = []; this.byId = new Map(); this.acc = 0; this.cursor = 0;
+    this.liveProvider = null;
+  }
+
+  setLiveProvider(fn) { this.liveProvider = typeof fn === 'function' ? fn : null; }
+  liveFor(item) {
+    if (!this.liveProvider || !item) return null;
+    try { return this.liveProvider(item.spec || {}, item) || null; } catch (e) { return null; }
+  }
+  redraw(id, time = 0) {
+    const it = this.byId.get(id); if (!it) return false;
+    drawItem(it, time + it.phase, this.liveFor(it));
+    return true;
+  }
+  itemForId(id) { return this.byId.get(id) || null; }
+  snapshot() {
+    return this.items.map((it) => ({
+      id: it.id, kind: it.spec && it.spec.kind, title: it.spec && it.spec.title,
+      roomId: it.spec && it.spec.roomId || null, world: !!(it.spec && it.spec.world),
+      identityId: it.spec && it.spec.identityId || null, active: it.active, variant: it.variant,
+      live: !!(it.liveData && it.liveData.ready), drawnAt: it.lastDrawnAt || null
+    }));
   }
 
   create(spec) {
@@ -708,9 +733,10 @@ export class ScreenManager {
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace; texture.anisotropy = 8; texture.generateMipmaps = true;
     texture.minFilter = THREE.LinearMipmapLinearFilter;
-    const item = { id, canvas, ctx, texture, spec: Object.assign({ accent: '#f09a63', style: 'dark', title: 'Dashboard' }, spec), variant: 0, flash: 0, active: false, phase: Math.random() * 5 };
+    const cleanSpec = Object.assign({ accent: '#f09a63', style: 'dark', title: 'Dashboard' }, spec, { screenId: id });
+    const item = { id, canvas, ctx, texture, spec: cleanSpec, variant: 0, flash: 0, active: false, phase: Math.random() * 5, liveData: null, lastDrawnAt: null };
     this.items.push(item); this.byId.set(id, item);
-    drawItem(item, 0);
+    drawItem(item, 0, this.liveFor(item));
     return item;
   }
 
@@ -734,13 +760,14 @@ export class ScreenManager {
     const count = Math.min(3, n);
     for (let k = 0; k < count; k++) {
       const it = this.items[this.cursor % n]; this.cursor++;
-      if (it.active) drawItem(it, time + it.phase);
+      if (it.active) drawItem(it, time + it.phase, this.liveFor(it));
     }
   }
 
   cycle(id) {
     const it = this.byId.get(id); if (!it) return false;
-    it.variant = (it.variant + 1) % 4; it.flash = 1; drawItem(it, 0);
+    it.variant = (it.variant + 1) % 4; it.flash = 1;
+    drawItem(it, 0, this.liveFor(it));
     return true;
   }
 }

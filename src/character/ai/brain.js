@@ -21,13 +21,16 @@ const TAU = Math.PI * 2;
    for the same seed, which keeps the tests reproducible. */
 export function mulberry32(seed) {
   let a = seed >>> 0;
-  return function () {
+  const next = function () {
     a = (a + 0x6D2B79F5) >>> 0;
     let t = a;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+  next.getState = () => a >>> 0;
+  next.setState = (state) => { a = state >>> 0; };
+  return next;
 }
 
 export function hashString(s) {
@@ -64,6 +67,8 @@ export class NpcBrain {
     this.currentTask = null;
     this.intentSerial = 0;
     this.intent = null;
+    this.interruptedIntent = null;
+    this.finishedIntentSerials = new Set();
     this.memory = [];
     this.decisions = 0;
     this.decisionLog = [];
@@ -175,7 +180,7 @@ export class NpcBrain {
       const s = this.scoreTask(task, Object.assign({}, ctx, { phase, host }));
       if (s > bestScore) { bestScore = s; best = task; }
     }
-    if (!best) best = list[0];
+    if (!best || bestScore <= 0) return null;
     const dur = best.duration || [30, 50];
     const span = Math.max(1, dur[1] - dur[0]);
     const duration = dur[0] + this.rng() * span;
@@ -191,7 +196,12 @@ export class NpcBrain {
       hostId: best.place === 'colleague' && host ? host.id : null,
       hostProfileId: best.place === 'colleague' && host ? (host.profile && host.profile.id) : null,
       phase: phase ? phase.label : 'Work',
-      chosenAt: ctx.time ?? 0
+      chosenAt: ctx.time ?? 0,
+      origin: 'utility-engine',
+      allowedPlaces: [best.place],
+      allowedPoses: [best.anim || 'Idle'],
+      reservationOwner: this.profile ? this.profile.id : null,
+      endReason: null
     };
     this.cooldowns[best.id] = (ctx.time ?? 0) + Math.max(4, duration * 0.5);
     this.currentTask = intent;
@@ -203,6 +213,57 @@ export class NpcBrain {
     return intent;
   }
 
+  /* A canceled task is not successful work. Keep its intent for a later
+     decision point; transient dialogue pauses do not call this method at all. */
+  interruptTask(intent, ctx = {}) {
+    const task = intent || this.currentTask;
+    if (!task) return null;
+    this.interruptedIntent = Object.assign({}, task, {
+      interruptedAt: ctx.time ?? 0, interruptReason: ctx.reason || 'interrupted',
+      endReason: 'cancelled', outcome: 'cancelled', remaining: ctx.remaining ?? task.remaining ?? null
+    });
+    if (!intent || !this.currentTask || this.currentTask.serial === task.serial) this.currentTask = null;
+    this.workingAt = false;
+    this.intent = this.interruptedIntent;
+    this.performance.lastResult = 'Interrupted: ' + (task.label || task.taskId || 'task');
+    return this.interruptedIntent;
+  }
+
+  /* A failed task is not completed and not resumable: it is recorded with its
+     reason and leaves the temporary reservation released. */
+  failTask(intent, ctx = {}) {
+    const task = intent || this.currentTask;
+    if (!task) return null;
+    const failed = Object.assign({}, task, {
+      failedAt: ctx.time ?? 0, failReason: ctx.reason || 'failed', endReason: 'failed', outcome: 'failed'
+    });
+    if (!intent || !this.currentTask || this.currentTask.serial === task.serial) this.currentTask = null;
+    if (this.interruptedIntent && this.interruptedIntent.serial === task.serial) this.interruptedIntent = null;
+    this.finishedIntentSerials.add(task.serial);
+    if (this.finishedIntentSerials.size > 120) this.finishedIntentSerials.delete(this.finishedIntentSerials.values().next().value);
+    this.workingAt = false;
+    this.intent = null;
+    this.performance.lastResult = 'Failed: ' + (task.label || task.taskId || 'task');
+    this.memory.push({ taskId: task.taskId, label: task.label, at: ctx.time ?? 0, kind: task.kind, outcome: 'failed', reason: failed.failReason });
+    if (this.memory.length > 12) this.memory.shift();
+    return failed;
+  }
+
+  takeInterruptedTask(ctx = {}) {
+    const task = this.interruptedIntent;
+    if (!task) return null;
+    if (ctx.resolve && !ctx.resolve(task)) { this.interruptedIntent = null; return null; }
+    this.interruptedIntent = null;
+    const resumed = Object.assign({}, task, {
+      resumedAt: ctx.time ?? 0, endReason: null, outcome: null,
+      allowedPlaces: task.allowedPlaces || [task.place],
+      reservationOwner: task.reservationOwner || (this.profile ? this.profile.id : null)
+    });
+    this.currentTask = resumed;
+    this.intent = resumed;
+    return resumed;
+  }
+
   /* Called when the body reaches the task's place, and again when it finishes. */
   beginTask(intent) {
     if (!intent) return;
@@ -212,7 +273,12 @@ export class NpcBrain {
 
   completeTask(intent, ctx = {}) {
     const task = intent || this.currentTask;
-    if (!task) return;
+    if (!task) return false;
+    if (task.serial !== undefined && this.finishedIntentSerials.has(task.serial)) return false;
+    if (task.serial !== undefined) {
+      this.finishedIntentSerials.add(task.serial);
+      if (this.finishedIntentSerials.size > 120) this.finishedIntentSerials.delete(this.finishedIntentSerials.values().next().value);
+    }
     const eff = taskEffect(task);
     this.needs.focus = clamp01(this.needs.focus + (eff.focus || 0));
     this.needs.energy = clamp01(this.needs.energy + (eff.energy || 0));
@@ -236,6 +302,10 @@ export class NpcBrain {
     this.workingAt = false;
     this.intent = null;
     this.currentTask = null;
+    this.interruptedIntent = null;
+    const done = Object.assign({}, task, { endReason: 'completed', outcome: 'completed', completedAt: ctx.time ?? 0 });
+    this.lastCompleted = done;
+    return true;
   }
 
   remember(kind, data) {

@@ -12,13 +12,13 @@ import * as THREE from 'three';
 
 const WALK_CLIP_SPEED = 2.08;   // m/s the authored Walk cadence covers
 const RUN_CLIP_SPEED = 3.45;    // m/s the authored Run cadence covers
-const ONE_SHOT_CLIPS = ['Sit', 'StandUp', 'StartWalk', 'StopWalk', 'Interact'];
+const ONE_SHOT_CLIPS = ['Sit', 'StandUp', 'StartWalk', 'StopWalk', 'Turn', 'Interact'];
 // The Rocketbox Sit / StandUp clips include a long settle after the body is
 // already down (or up), the Interact clip is a 22 s presentation and the
 // walk clips have no short start/stop gesture: the one-shots are timed over
 // the part that moves (the same spans the old procedural clips covered).
-const ONE_SHOT_MAX = { Sit: 1.4, StandUp: 1.4, Interact: 2.4, StartWalk: 0.5, StopWalk: 0.5 };
-const LOOP_CLIPS = ['Idle', 'Walk', 'Run', 'Type', 'SitType', 'Talk', 'Listen', 'Present', 'Turn', 'SitIdle'];
+const ONE_SHOT_MAX = { Sit: 1.4, StandUp: 1.4, Interact: 2.4, StartWalk: 0.5, StopWalk: 0.5, Turn: 0.9 };
+const LOOP_CLIPS = ['Idle', 'Walk', 'Run', 'Type', 'SitType', 'Talk', 'Listen', 'Present', 'SitIdle'];
 // Seated clips exist in a variant per seat height (see SEAT_VARIANTS in
 // src/characters.js) or per seat kind (the Rocketbox 'Table' clips for the
 // desk seats): the character's `sitSuffix` selects it.
@@ -36,10 +36,11 @@ export class LocomotionController {
   clip(name) {
     const a = this.char.actions;
     const g = this.char.clipSet || '';
+    const logical = name === 'Turn' ? (this.char.turnDirection === 'right' ? 'TurnRight' : 'TurnLeft') : name;
     const seat = SEAT_CLIPS.includes(name) ? (this.char.sitSuffix || '') : '';
     const tries = seat
-      ? [name + seat + g, name + seat, name + g, name]
-      : [name + g, name];
+      ? [logical + seat + g, logical + seat, logical + g, logical]
+      : [logical + g, logical, name + g, name];
     for (const k of tries) if (a[k]) return a[k];
     return a['Idle' + g] || a.IdleM || a.IdleF || a.Idle || Object.values(a)[0] || null;
   }
@@ -61,8 +62,29 @@ export class LocomotionController {
     } else {
       next.setLoop(THREE.LoopRepeat, Infinity);
       next.clampWhenFinished = false;
+      // Every person starts a loop at their own phase and a slightly different
+      // cadence: a crowd no longer breathes, glances and types in lockstep.
+      // When changing directly between Walk and Run, carry the normalised gait
+      // phase instead of rolling a new random start, so the new gait begins on
+      // the same support foot.
+      const clip = next.getClip ? next.getClip() : null;
+      const id = this.char.id || (this.char.seed || 1);
+      const dur = clip && clip.duration ? clip.duration : 2;
+      const gaitSwap = (name === 'Walk' || name === 'Run') &&
+        (this.current === 'Walk' || this.current === 'Run') && prev;
+      if (gaitSwap) {
+        const prevClip = prev.getClip ? prev.getClip() : null;
+        const prevDur = prevClip && prevClip.duration ? prevClip.duration : dur;
+        const phase = ((prev.time || 0) / prevDur) % 1;
+        next.time = phase * dur;
+      } else {
+        next.time = (((id * 0.371 + (this.char.seed || 1) * 0.193 + name.length * 0.117) % 1) * dur);
+      }
+      const rate = name === 'Walk' || name === 'Run' || name === 'Type' || name === 'SitType'
+        ? 1
+        : 0.93 + (((id * 7 + this.char.seed * 3 + name.length) % 9) * 0.0175);
+      next.setEffectiveTimeScale(rate);
       next.fadeIn(fade).play();
-      if (name === 'Idle') next.setEffectiveTimeScale(1);
     }
     if (prev && prev !== next) prev.fadeOut(fade);
     this.current = name;
@@ -87,12 +109,9 @@ export class LocomotionController {
     const act = this.current ? this.clip(this.current) : null;
     if (!act) return;
     if (this.current === 'Walk') {
-      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.walkClipSpeed || WALK_CLIP_SPEED), 0.5, 1.35));
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.walkClipSpeed || WALK_CLIP_SPEED), 0.35, 1.35));
     } else if (this.current === 'Run') {
-      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.runClipSpeed || RUN_CLIP_SPEED), 0.65, 1.45));
-    } else if (this.current === 'Idle' || this.current === 'Type' || this.current === 'SitType' ||
-               this.current === 'Talk' || this.current === 'Listen' || this.current === 'Present') {
-      act.setEffectiveTimeScale(1);
+      act.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / (this.char.runClipSpeed || RUN_CLIP_SPEED), 0.55, 1.45));
     }
   }
 
@@ -107,14 +126,26 @@ export class LocomotionController {
   }
 
   update(dt) {
-    this.tickOneShot(dt);
-    const act = this.current ? this.clip(this.current) : null;
-    if (act && (this.current === 'Walk' || this.current === 'Run')) {
-      act.setEffectiveTimeScale(THREE.MathUtils.clamp(
-        this.speed / (this.current === 'Run' ? (this.char.runClipSpeed || RUN_CLIP_SPEED) : (this.char.walkClipSpeed || WALK_CLIP_SPEED)),
-        this.current === 'Run' ? 0.65 : 0.5, this.current === 'Run' ? 1.45 : 1.35));
-    }
+    // oneShotTime is advanced once per fixed simulation step by the runtime, so
+    // clip completion is independent of render sampling; this only advances
+    // the mixer.
     if (this.char.mixer) this.char.mixer.update(dt);
+  }
+
+  /* Normalised progress through the clip that is actually playing. */
+  phase() {
+    if (!this.current) return 0;
+    const act = this.clip(this.current);
+    const clip = act && act.getClip ? act.getClip() : null;
+    if (!act || !clip || !(clip.duration > 0)) return 0;
+    return (((act.time || 0) / clip.duration) % 1 + 1) % 1;
+  }
+
+  /* Real clip name (for the debug/capture overlay) against the logical state. */
+  clipName(logical = this.current) {
+    const act = logical ? this.clip(logical) : null;
+    const clip = act && act.getClip ? act.getClip() : null;
+    return clip ? clip.name : null;
   }
 
   dispose() {

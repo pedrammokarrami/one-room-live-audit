@@ -13,7 +13,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 
 export const PHYS = {
   fixedDt: 1 / 60,
-  maxSubSteps: 5,
+  maxSubSteps: 12,
   gravity: -9.81,
   bounds: { minX: -13.45, maxX: 13.45, minZ: -8.45, maxZ: 8.52 },
   // The gap the character controller keeps between a capsule and the floor:
@@ -52,7 +52,7 @@ export class PhysicsWorld {
       .setFriction(0.65)
       .setRestitution(0);
     const collider = this.world.createCollider(desc);
-    const entry = { collider, x, z, hw, hh, hd, ry: ry || 0, tag };
+    const entry = { collider, x, y, z, hw, hh, hd, ry: ry || 0, tag };
     this.statics.push(entry);
     return entry;
   }

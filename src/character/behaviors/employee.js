@@ -41,7 +41,8 @@ export function makeEmployeeBehavior(rt, ch) {
     const g = c.seatGlide; if (!g) return;
     const u = Math.min(1, g.t / g.dur);
     const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
-    rt2.glideChar(c, g.fromX + (g.toX - g.fromX) * e, g.fromZ + (g.toZ - g.fromZ) * e);
+    const p = rt2.glidePathPoint(g, e);
+    rt2.glideChar(c, p.x, p.z);
     g.t += dt;
   };
 
@@ -59,7 +60,8 @@ export function makeEmployeeBehavior(rt, ch) {
         return true;
       }
     };
-    const intent = brain.chooseActivity(ctx);
+    const resumed = brain.takeInterruptedTask(ctx);
+    const intent = resumed || brain.chooseActivity(ctx);
     if (intent) c.intent = intent;
     return intent;
   };
@@ -88,7 +90,8 @@ export function makeEmployeeBehavior(rt, ch) {
     if (!intent) { c.sm.go('atStation', true); return; }
     if (intent.place === 'desk') {
       c.workAnim = intent.anim || behavior.workAnim || 'SitType';
-      c.sessionSeconds = intent.duration || 45;
+      c.sessionSeconds = intent.remaining ?? intent.duration ?? 45;
+      c.taskElapsed = Math.max(0, (intent.duration || c.sessionSeconds) - c.sessionSeconds);
       c.workLabel = intent.label;
       rt2.setAnim(c, c.workAnim, 0.25);
       c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id };
@@ -96,14 +99,24 @@ export function makeEmployeeBehavior(rt, ch) {
       return;
     }
     c.place = placeFor(rt2, c, intent);
-    if (!c.place) { c.intent = null; c.place = null; c.sm.go('returnHome', true); return; }
+    if (!c.place) {
+      if (brain) brain.failTask(intent, { time: rt2.time, reason: 'no-valid-place' });
+      c.lastTaskOutcome = 'failed'; c.intent = null; c.place = null; c.sm.go('returnHome', true); return;
+    }
     c.sm.go('walkTo', true);
   };
 
-  const finishIntent = (rt2, c, ok = true) => {
-    if (brain && c.intent) brain.completeTask(c.intent, { time: rt2.time });
-    if (c.place && c.place.host && rt2.events) rt2.events.finish(c.place.host, rt2.time, ok ? 'resolved' : 'interrupted');
-    c.intent = null; c.place = null; c.workLabel = null;
+  const finishIntent = (rt2, c, outcome = 'completed') => {
+    const ok = outcome === true || outcome === 'completed';
+    const task = c.intent;
+    if (brain && task) {
+      if (ok) brain.completeTask(task, { time: rt2.time });
+      else if (outcome === 'failed') brain.failTask(task, { time: rt2.time, reason: 'behavior-failed' });
+      else brain.interruptTask(task, { time: rt2.time, reason: 'behavior-cancelled' });
+    }
+    c.lastTaskOutcome = ok ? 'completed' : (outcome === 'failed' ? 'failed' : 'cancelled');
+    if (c.place && c.place.host && rt2.events) rt2.events.finish(c.place.host, rt2.time, ok ? 'resolved' : (outcome === 'failed' ? 'failed' : 'cancelled'));
+    c.intent = null; c.place = null; c.workLabel = null; c.taskElapsed = 0;
   };
 
   return new StateMachine(rt, ch, {
@@ -124,22 +137,23 @@ export function makeEmployeeBehavior(rt, ch) {
       exit(rt2, c) { c.replanned = false; }
     },
     turnToSeat: {
-      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Turn', 0.25); c.seatGlide = null; },
+      enter(rt2, c) { rt2.hold(c); rt2.setAnim(c, 'Idle', 0.25); c.seatGlide = null; },
       update(rt2, c) { rt2.hold(c); rt2.faceYaw(c, seat.ry); },
       next(rt2, c) {
-        if (seat.occupiedBy && seat.occupiedBy !== c) return 'stepAside';
+        if ((seat.reservedBy && seat.reservedBy !== c) || (seat.occupiedBy && seat.occupiedBy !== c)) return 'stepAside';
         return Math.abs(angleTo(c.yaw, seat.ry)) < 0.1 ? 'sitDown' : null;
       }
     },
     sitDown: {
       enter(rt2, c) {
         rt2.hold(c);
-        c.seatTaken = !!(seat.occupiedBy && seat.occupiedBy !== c);
+        c.seatTaken = !!((seat.reservedBy && seat.reservedBy !== c) || (seat.occupiedBy && seat.occupiedBy !== c));
         if (c.seatTaken) return;
-        seat.occupiedBy = c;
-        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, t: 0, dur: SIT_TIME };
+        seat.phase = 'sitting';
         rt2.faceYaw(c, seat.ry, true);
         rt2.setAnim(c, 'Sit', 0.12);
+        const dur = Math.min(1.35, Math.max(0.7, c.anim.oneShotDuration || 1.0));
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: seat.x, toZ: seat.z, via: rt2.seatEntryVia(seat, c.x, c.z), t: 0, dur };
       },
       update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
       exit(rt2, c) { c.seatGlide = null; },
@@ -153,17 +167,23 @@ export function makeEmployeeBehavior(rt, ch) {
     atStation: {
       enter(rt2, c) {
         rt2.hold(c);
+        seat.occupiedBy = c; seat.phase = 'seated';
+        c.responding = false;
+        c.serveUntil = 0;
         if (c.intent && c.intent.place === 'desk') {
-          // A work block the brain already chose while seated.
+          // A work block the brain already chose while seated (including a
+          // resumed interrupted task: remaining time comes from the intent).
           c.workAnim = c.intent.anim || behavior.workAnim || 'SitType';
-          c.sessionSeconds = c.intent.duration || 45;
+          c.sessionSeconds = c.intent.remaining ?? c.intent.duration ?? 45;
+          c.taskElapsed = Math.max(0, (c.intent.duration || c.sessionSeconds) - c.sessionSeconds);
           c.workLabel = c.intent.label;
           brain && brain.beginTask(c.intent);
         } else {
           const first = decide(rt2, c);
           if (first && first.place === 'desk') {
             c.workAnim = first.anim || behavior.workAnim || 'SitType';
-            c.sessionSeconds = first.duration || 45;
+            c.sessionSeconds = first.remaining ?? first.duration ?? 45;
+            c.taskElapsed = 0;
             c.workLabel = first.label;
             brain && brain.beginTask(first);
           } else if (first) {
@@ -171,7 +191,7 @@ export function makeEmployeeBehavior(rt, ch) {
             // first anyway, then act on the intent.
             c.pendingIntent = first;
             c.workAnim = behavior.workAnim || 'SitType';
-            c.sessionSeconds = Math.min(24, first.duration || 24);
+            c.sessionSeconds = Math.min(24, first.remaining ?? first.duration ?? 24);
             c.workLabel = 'Settling in at the workstation';
           } else {
             c.workAnim = behavior.workAnim || 'SitType';
@@ -180,20 +200,23 @@ export function makeEmployeeBehavior(rt, ch) {
         }
         rt2.setAnim(c, c.workAnim || behavior.workAnim || 'SitType', 0.25);
         c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id };
-        c.responding = false;
-        c.serveUntil = 0;
       },
       update(rt2, c, dt) {
         rt2.hold(c);
+        if (c.intent && c.intent.place === 'desk' && !c.responding) c.taskElapsed = (c.taskElapsed || 0) + (dt || 0);
         // Real work drives the pose: while this employee is executing a task
         // step, the seated clip follows the step's actual activity (coding,
-        // research, review, ...) instead of a generic typing loop.
+        // research, review, ...) instead of a generic typing loop. Review and
+        // reporting stay in the seated upper-body clip; Present is only played
+        // after the body has actually stood up.
         const work = rt2.work && c.profile ? rt2.work.visualFor(c.profile.id) : null;
         if (work && !c.responding) {
-          if (c.workAnim !== work.anim) { c.workAnim = work.anim; rt2.setAnim(c, work.anim, 0.3); }
+          const seatedAnim = work.anim === 'Present' ? (behavior.workAnim || 'SitType')
+            : (work.anim === 'Talk' || work.anim === 'Listen' || work.anim === 'Type') ? 'SitIdle' : work.anim;
+          if (c.workAnim !== seatedAnim) { c.workAnim = seatedAnim; rt2.setAnim(c, seatedAnim, 0.3); }
           c.workLabel = work.label;
         }
-        // A colleague's consultation: turn from the screen, listen, answer.
+        // A colleague's consultation: accept, turn, listen, answer.
         const req = c.consultRequest;
         if (req) {
           const visitor = rt2.byId.get(req.from);
@@ -201,7 +224,9 @@ export function makeEmployeeBehavior(rt, ch) {
             if (!c.responding) {
               c.responding = true;
               c.serveUntil = rt2.time + 7.5;
-              rt2.setAnim(c, behavior.idleAnim || 'SitIdle', 0.35);
+              if (rt2.events && req.status === 'requested' && rt2.events.accept) rt2.events.accept(req, rt2.time);
+              c.workAnim = behavior.idleAnim || 'SitIdle';
+              rt2.setAnim(c, c.workAnim, 0.35);
               if (rt2.events) rt2.events.answer(c, rt2.time);
               if (brain) brain.serving = req;
             }
@@ -239,7 +264,11 @@ export function makeEmployeeBehavior(rt, ch) {
     observe: {
       enter(rt2, c) {
         rt2.hold(c);
-        if (c.intent && c.intent.place === 'desk' && brain) { brain.completeTask(c.intent, { time: rt2.time }); c.intent = null; }
+        if (c.intent && c.intent.place === 'desk' && brain) {
+          brain.completeTask(c.intent, { time: rt2.time });
+          c.lastTaskOutcome = 'completed';
+          c.intent = null;
+        }
         rt2.setAnim(c, behavior.idleAnim || 'SitIdle', 0.3);
         c.interaction = { kind: 'workstation', x: seat.x, z: seat.z, seat: seat.id };
         c.workCycles = (c.workCycles || 0) + 1;
@@ -259,13 +288,15 @@ export function makeEmployeeBehavior(rt, ch) {
     standUp: {
       enter(rt2, c) {
         rt2.hold(c);
-        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, t: 0, dur: STAND_TIME };
         rt2.setAnim(c, 'StandUp', 0.12);
+        const dur = Math.min(1.35, Math.max(0.65, c.anim.oneShotDuration || 1.0));
+        c.seatGlide = { fromX: c.x, fromZ: c.z, toX: appr.x, toZ: appr.z, via: rt2.seatEntryVia(seat, appr.x, appr.z), t: 0, dur };
       },
       update(rt2, c, dt) { rt2.hold(c); glide(rt2, c, dt); },
       exit(rt2, c) {
         c.seatGlide = null;
         if (seat.occupiedBy === c) seat.occupiedBy = null;
+        seat.phase = seat.reservedBy === c ? 'reserved' : 'free';
       },
       next(rt2, c) {
         return (c.anim.finishedOneShot() && (!c.seatGlide || c.seatGlide.t >= c.seatGlide.dur)) ? 'walkTo' : null;
@@ -325,7 +356,7 @@ export function makeEmployeeBehavior(rt, ch) {
       },
       next(rt2, c, t) {
         if (t > (c.performSeconds || 8)) {
-          finishIntent(rt2, c, true);
+          finishIntent(rt2, c, 'completed');
           return 'returnHome';
         }
         return null;
@@ -333,7 +364,13 @@ export function makeEmployeeBehavior(rt, ch) {
     },
     returnHome: {
       enter(rt2, c) {
-        if (c.intent && !c.performStart) finishIntent(rt2, c, false);
+        if (c.intent && !c.performStart) {
+          // A canceled walk is not successful work: keep the remaining span for
+          // a later safe resume and do not add it to memory/tasksDone.
+          const elapsed = Math.min(c.performSeconds || 0, c.taskElapsed || 0);
+          if (c.intent) c.intent.remaining = Math.max(0, (c.intent.duration || 0) - elapsed);
+          finishIntent(rt2, c, 'cancelled');
+        }
         c.place = null;
         rt2.setAnim(c, 'Walk');
         rt2.requestGoal(c, appr.x, appr.z, { tol: 0.2, speed: (behavior.walkSpeed || 1.2) * 0.95 });
@@ -342,8 +379,8 @@ export function makeEmployeeBehavior(rt, ch) {
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
       next(rt2, c, t) {
         if (rt2.arrived(c)) return 'turnToSeat';
-        if (c.recovered && t > 2) { rt2.teleportChar(c, appr.x, appr.z); return 'turnToSeat'; }
-        return t > 34 ? 'turnToSeat' : null;
+        if (c.recovered && t > 2) return 'replan';
+        return t > 34 ? 'replan' : null;
       }
     },
     stepAside: {
@@ -368,10 +405,11 @@ export function makeStageEmployeeBehavior(rt, ch) {
   const decide = (rt2, c) => {
     if (!brain) return null;
     const host = chooseConsultHost(rt2, c);
-    const intent = brain.chooseActivity({
+    const ctx = {
       time: rt2.time, host, hasSeat: false,
       resolve: (task) => task.place !== 'colleague' || !!host
-    });
+    };
+    const intent = brain.takeInterruptedTask(ctx) || brain.chooseActivity(ctx);
     if (intent) c.intent = intent;
     return intent;
   };
@@ -392,10 +430,17 @@ export function makeStageEmployeeBehavior(rt, ch) {
     return { kind: 'stand', point: wp.desk || fallback, face: home.ry };
   };
 
-  const finishIntent = (rt2, c, ok) => {
-    if (brain && c.intent) brain.completeTask(c.intent, { time: rt2.time });
-    if (c.place && c.place.host && rt2.events) rt2.events.finish(c.place.host, rt2.time, ok ? 'resolved' : 'interrupted');
-    c.intent = null; c.place = null;
+  const finishIntent = (rt2, c, outcome = 'completed') => {
+    const ok = outcome === true || outcome === 'completed';
+    const task = c.intent;
+    if (brain && task) {
+      if (ok) brain.completeTask(task, { time: rt2.time });
+      else if (outcome === 'failed') brain.failTask(task, { time: rt2.time, reason: 'behavior-failed' });
+      else brain.interruptTask(task, { time: rt2.time, reason: 'behavior-cancelled' });
+    }
+    c.lastTaskOutcome = ok ? 'completed' : (outcome === 'failed' ? 'failed' : 'cancelled');
+    if (c.place && c.place.host && rt2.events) rt2.events.finish(c.place.host, rt2.time, ok ? 'resolved' : (outcome === 'failed' ? 'failed' : 'cancelled'));
+    c.intent = null; c.place = null; c.taskElapsed = 0;
   };
 
   return new StateMachine(rt, ch, {
@@ -440,14 +485,14 @@ export function makeStageEmployeeBehavior(rt, ch) {
         if (req) {
           const visitor = rt2.byId.get(req.from);
           if (visitor && Math.hypot(visitor.x - c.x, visitor.z - c.z) < 2.6) {
-            if (!c.responding) { c.responding = true; rt2.setAnim(c, behavior.idleAnim || 'Idle', 0.3); if (rt2.events) rt2.events.answer(c, rt2.time); }
+            if (!c.responding) { c.responding = true; if (rt2.events && req.status === 'requested' && rt2.events.accept) rt2.events.accept(req, rt2.time); rt2.setAnim(c, behavior.idleAnim || 'Idle', 0.3); if (rt2.events) rt2.events.answer(c, rt2.time); if (brain) brain.serving = req; }
             rt2.faceYaw(c, faceYawTo(c.x, c.z, visitor.x, visitor.z) + Math.PI);
           } else if (!c.responding && rt2.time > req.time + 3.5) {
             if (rt2.events) rt2.events.finish(c, rt2.time, 'expired');
           }
         } else if (c.responding) { c.responding = false; rt2.faceYaw(c, home.ry); rt2.setAnim(c, behavior.gesture || 'Present', 0.3); }
       },
-      exit(rt2, c) { c.interaction = null; c.responding = false; },
+      exit(rt2, c) { c.interaction = null; c.responding = false; if (brain && brain.serving) brain.serving = null; },
       next(rt2, c, t) {
         if (c.responding || (rt2.events && c.consultRequest)) return null;
         return t > (c.sessionSeconds || 40) ? 'observe' : null;
@@ -456,6 +501,16 @@ export function makeStageEmployeeBehavior(rt, ch) {
     observe: {
       enter(rt2, c) {
         rt2.hold(c); rt2.setAnim(c, 'Idle', 0.3);
+        if (c.intent && c.intent.place === 'desk' && brain) {
+          brain.completeTask(c.intent, { time: rt2.time });
+          c.lastTaskOutcome = 'completed';
+          c.intent = null;
+        }
+        if (c.intent && c.intent.place === 'desk' && brain) {
+          brain.completeTask(c.intent, { time: rt2.time });
+          c.lastTaskOutcome = 'completed';
+          c.intent = null;
+        }
         c.interaction = { kind: 'stage', x: home.x, z: home.z };
         c.pauseSeconds = 1.6 + ((c.seed || 1) % 4) * 0.4;
         if (!c.pendingIntent) decide(rt2, c);
@@ -503,11 +558,14 @@ export function makeStageEmployeeBehavior(rt, ch) {
       },
       update(rt2, c) { rt2.hold(c); },
       exit(rt2, c) { c.interaction = null; c.consultingWith = null; },
-      next(rt2, c, t) { if (t > (c.performSeconds || 8)) { finishIntent(rt2, c, true); return 'returnHome'; } return null; }
+      next(rt2, c, t) { if (t > (c.performSeconds || 8)) { finishIntent(rt2, c, 'completed'); return 'returnHome'; } return null; }
     },
     returnHome: {
       enter(rt2, c) {
-        if (c.intent && !c.performStart) finishIntent(rt2, c, false);
+        if (c.intent && !c.performStart) {
+          if (c.intent) c.intent.remaining = Math.max(0, (c.intent.duration || 0) - Math.min(c.performSeconds || 0, c.taskElapsed || 0));
+          finishIntent(rt2, c, 'cancelled');
+        }
         c.place = null;
         rt2.setAnim(c, 'Walk');
         rt2.requestGoal(c, home.x, home.z, { tol: 0.24, speed: behavior.walkSpeed || 1.2 });
@@ -515,8 +573,8 @@ export function makeStageEmployeeBehavior(rt, ch) {
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
       next(rt2, c, t) {
         if (rt2.arrived(c)) return 'atStage';
-        if (c.recovered && t > 2) { rt2.teleportChar(c, home.x, home.z); return 'atStage'; }
-        return t > 34 ? 'atStage' : null;
+        if (c.recovered && t > 2) return 'replan';
+        return t > 34 ? 'replan' : null;
       }
     }
   }, 'commute');

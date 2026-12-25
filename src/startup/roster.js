@@ -223,8 +223,31 @@ const yuki = baseWorldProfile('3d-artist', {
   ]
 });
 
+/* 07A: the exact per-person signature prop and gesture from the room table.
+   Accessories are the carried/visible props; gestures drive the behaviour
+   gesture clip and the desk prop shown near the workstation. */
+const SIGNATURES = {
+  ceo: { prop: 'glasses', gesture: 'pause', accessories: ['glasses', 'badge'] },
+  'ai-researcher': { prop: 'tablet', gesture: 'note', accessories: ['tablet', 'notebook', 'badge'] },
+  'software-engineer': { prop: 'headphones', gesture: 'type', accessories: ['headphones', 'badge'] },
+  'project-manager': { prop: 'notebook', gesture: 'point', accessories: ['notebook', 'badge'], behaviourGesture: 'Present' },
+  'ux-designer': { prop: 'pen', gesture: 'sketch', accessories: ['pen', 'badge'] },
+  '3d-artist': { prop: 'swatch', gesture: 'compare', accessories: ['swatch', 'badge'] },
+  'marketing-lead': { prop: 'camera', gesture: 'present', accessories: ['camera', 'badge'], behaviourGesture: 'Present' },
+  'finance-lead': { prop: 'calculator', gesture: 'review', accessories: ['calculator', 'glasses', 'badge'] },
+  'customer-success-lead': { prop: 'headset', gesture: 'listen', accessories: ['headset', 'badge'] }
+};
+
 export const STARTUP_STAFF = [ceo, daniel, elias, yuki, noor, mateo, marketingLead, financeLead, customerSuccessLead];
 export const STARTUP_STAFF_MAP = Object.fromEntries(STARTUP_STAFF.map((s) => [s.id, s]));
+
+for (const p of STARTUP_STAFF) {
+  const sig = SIGNATURES[p.id];
+  if (!sig) continue;
+  p.signature = { prop: sig.prop, gesture: sig.gesture };
+  if (p.persona) p.persona.accessories = sig.accessories.slice();
+  if (p.behaviour && sig.behaviourGesture) p.behaviour = Object.assign({}, p.behaviour, { gesture: sig.behaviourGesture });
+}
 
 /* The dedicated leads of each room, in desk order. */
 export const STARTUP_ROOM_ROLES = {

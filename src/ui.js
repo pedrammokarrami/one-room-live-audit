@@ -16,7 +16,9 @@ export class UI {
   }
 
   _cache() {
-    const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'debugBtn', 'debugOverlay', 'debugStats', 'qualityBtn', 'qualityLabel', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError'];
+    const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'debugBtn', 'debugOverlay', 'debugStats', 'qualityBtn', 'qualityLabel', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError',
+      'sceneBtn', 'sceneClock', 'studioPanel', 'studioClose', 'timeRange', 'timeClock', 'timeQuick', 'volumeRange', 'audioState', 'muteBtn', 'presetName', 'presetSave', 'shareLink', 'presetList', 'helpTourBtn',
+      'tourHud', 'tourKicker', 'tourTitle', 'tourSub', 'tourPrev', 'tourNext', 'tourExit', 'tourDots'];
     for (const id of ids) this.el[id] = document.getElementById(id);
   }
 
@@ -30,6 +32,30 @@ export class UI {
     e.helpClose.addEventListener('click', () => this.closeHelp());
     e.helpDone.addEventListener('click', () => this.closeHelp());
     e.helpPanel.addEventListener('click', (ev) => { if (ev.target === e.helpPanel) this.closeHelp(); });
+    if (e.helpTourBtn) e.helpTourBtn.addEventListener('click', () => { this.closeHelp(); if (this.cb.onTour) this.cb.onTour(); });
+    if (e.sceneBtn) e.sceneBtn.addEventListener('click', () => this.toggleStudio());
+    if (e.studioClose) e.studioClose.addEventListener('click', () => this.closeStudio());
+    if (e.timeRange) e.timeRange.addEventListener('input', () => { if (this.cb.onTimeChange) this.cb.onTimeChange(parseFloat(e.timeRange.value)); });
+    if (e.timeQuick) e.timeQuick.addEventListener('click', (ev) => {
+      const b = ev.target && ev.target.closest ? ev.target.closest('button[data-hour]') : null;
+      if (b && this.cb.onTimeChange) this.cb.onTimeChange(parseFloat(b.dataset.hour));
+    });
+    if (e.volumeRange) e.volumeRange.addEventListener('input', () => { if (this.cb.onVolume) this.cb.onVolume(parseFloat(e.volumeRange.value)); });
+    if (e.muteBtn) e.muteBtn.addEventListener('click', () => { if (this.cb.onMuteToggle) this.cb.onMuteToggle(); });
+    if (e.presetSave) e.presetSave.addEventListener('click', () => { if (this.cb.onPresetSave) this.cb.onPresetSave(e.presetName ? e.presetName.value : ''); });
+    if (e.presetName) e.presetName.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && this.cb.onPresetSave) { ev.preventDefault(); this.cb.onPresetSave(e.presetName.value); } });
+    if (e.shareLink) e.shareLink.addEventListener('click', () => { if (this.cb.onShare) this.cb.onShare(); });
+    if (e.presetList) e.presetList.addEventListener('click', (ev) => {
+      const b = ev.target && ev.target.closest ? ev.target.closest('button[data-act]') : null;
+      if (!b) return;
+      const id = b.dataset.id;
+      if (b.dataset.act === 'load' && this.cb.onPresetLoad) this.cb.onPresetLoad(id);
+      else if (b.dataset.act === 'rename' && this.cb.onPresetRename) this.cb.onPresetRename(id);
+      else if (b.dataset.act === 'delete' && this.cb.onPresetDelete) this.cb.onPresetDelete(id);
+    });
+    if (e.tourPrev) e.tourPrev.addEventListener('click', () => { if (this.cb.onTourPrev) this.cb.onTourPrev(); });
+    if (e.tourNext) e.tourNext.addEventListener('click', () => { if (this.cb.onTourNext) this.cb.onTourNext(); });
+    if (e.tourExit) e.tourExit.addEventListener('click', () => { if (this.cb.onTourExit) this.cb.onTourExit(); });
     e.inspectorClose.addEventListener('click', () => this.closeInspector(true));
     e.inspectCloseBtn.addEventListener('click', () => this.closeInspector(true));
     e.engageBtn.addEventListener('click', () => { if (this.cb.onEngage && this.inspectorSpec) this.cb.onEngage(this.inspectorSpec); });
@@ -166,12 +192,94 @@ export class UI {
       e.chapterTitle.textContent = dept.name;
       e.chapterSub.textContent = dept.tagline;
     }
+    // Restart the editorial reveal: the title card is readable for a few
+    // seconds, then fades so the room hero framing stays unobstructed.
+    if (e.chapter) {
+      e.chapter.classList.remove('is-reveal');
+      void e.chapter.offsetWidth;
+      e.chapter.classList.add('is-reveal');
+    }
   }
 
   setNavBusy(busy) {
     this.el.identityNav.style.pointerEvents = busy ? 'none' : '';
     this.el.deptList.style.pointerEvents = busy ? 'none' : '';
     this.el.cinematicBtn.disabled = !!busy;
+  }
+
+  /* ---------- Scene controls: time, ambience, presets ---------- */
+  toggleStudio() { this.setStudioOpen(!this.studioOpen); }
+  setStudioOpen(open) {
+    this.studioOpen = !!open;
+    if (this.el.studioPanel) this.el.studioPanel.classList.toggle('is-hidden', !this.studioOpen);
+    if (this.el.sceneBtn) { this.el.sceneBtn.classList.toggle('is-on', this.studioOpen); this.el.sceneBtn.setAttribute('aria-expanded', this.studioOpen ? 'true' : 'false'); }
+  }
+  closeStudio() { this.setStudioOpen(false); }
+  setTimeUI(hour) {
+    const h = ((Number(hour) % 24) + 24) % 24;
+    const hh = Math.floor(h), mm = Math.round((h - hh) * 60);
+    const label = String(hh).padStart(2, '0') + ':' + String(mm === 60 ? 0 : mm).padStart(2, '0');
+    if (this.el.sceneClock) this.el.sceneClock.textContent = label;
+    if (this.el.timeClock) this.el.timeClock.textContent = label + this._timeWord(h);
+    if (this.el.timeRange) this.el.timeRange.value = String(h.toFixed(2));
+  }
+  _timeWord(h) {
+    if (h < 5) return ' · Night';
+    if (h < 8) return ' · Morning';
+    if (h < 11) return ' · Morning';
+    if (h < 15) return ' · Noon';
+    if (h < 18.5) return ' · Golden hour';
+    if (h < 20.5) return ' · Dusk';
+    return ' · Night';
+  }
+  setAudioUI(snap) {
+    if (!snap) return;
+    const pct = Math.round((snap.volume || 0) * 100);
+    if (this.el.audioState) this.el.audioState.textContent = snap.muted ? 'Muted' : ('On · ' + pct + '%');
+    if (this.el.volumeRange) this.el.volumeRange.value = String(snap.volume || 0);
+    if (this.el.muteBtn) { this.el.muteBtn.textContent = snap.muted ? 'Unmute ambience' : 'Mute ambience'; this.el.muteBtn.classList.toggle('is-on', !!snap.muted); }
+  }
+  setPresetList(list) {
+    const box = this.el.presetList; if (!box) return;
+    box.innerHTML = '';
+    if (!list || !list.length) {
+      const d = document.createElement('div'); d.className = 'preset-empty'; d.textContent = 'No saved rooms yet.'; box.appendChild(d); return;
+    }
+    list.forEach((p) => {
+      const row = document.createElement('div'); row.className = 'preset-row';
+      const name = document.createElement('span'); name.textContent = p.name; row.appendChild(name);
+      const mk = (act, text) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.act = act; b.dataset.id = p.id; b.textContent = text; row.appendChild(b); };
+      mk('load', 'Load'); mk('rename', 'Rename'); mk('delete', 'Del');
+      box.appendChild(row);
+    });
+  }
+
+  /* ---------- Guided tour HUD ---------- */
+  setTourOpen(open) {
+    this.tourOpen = !!open;
+    if (this.el.tourHud) this.el.tourHud.classList.toggle('is-hidden', !this.tourOpen);
+    document.body.classList.toggle('is-tour', this.tourOpen);
+    if (this.el.cinematicBtn) {
+      this.el.cinematicBtn.classList.toggle('is-on', this.tourOpen);
+      const sp = this.el.cinematicBtn.querySelector('span'); if (sp) sp.textContent = this.tourOpen ? 'Exit Tour' : 'Cinematic';
+    }
+  }
+  setTourStop(stop, index, total) {
+    if (!stop) return;
+    if (this.el.tourKicker) this.el.tourKicker.textContent = stop.kicker || 'GUIDED TOUR';
+    if (this.el.tourTitle) this.el.tourTitle.textContent = stop.title || '';
+    if (this.el.tourSub) this.el.tourSub.textContent = stop.sub || '';
+    const dots = this.el.tourDots;
+    if (dots) {
+      if (dots.children.length !== total) {
+        dots.innerHTML = '';
+        for (let i = 0; i < total; i++) { const d = document.createElement('span'); d.className = 'tour-dot'; dots.appendChild(d); }
+      }
+      Array.from(dots.children).forEach((d, i) => {
+        d.classList.toggle('is-active', i === index);
+        d.classList.toggle('is-done', i < index);
+      });
+    }
   }
 
   /* ---------- Prompt / inspector / toast ---------- */

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PetCare Hub — نمونه تعاملی آزمایشی</title>
+  <link rel="stylesheet" href="petcare.css">
+</head>
+<body>
+  <header class="pc-header">
+    <div class="pc-brand">PetCare Hub</div>
+    <div class="pc-badge" id="pcBadge">آزمایشی</div>
+  </header>
+  <main class="pc-main">
+    <section class="pc-hero">
+      <h1>مراقبت مطمئن از حیوان خانگی، در سه قدم</h1>
+      <p>نمونه تعاملی ایزوله در همان محصول — بدون پرداخت، بدون ارسال بیرونی، داده نمونه. برچسب «آزمایشی» همیشه نمایش داده می‌شود.</p>
+    </section>
+
+    <section class="pc-panel" aria-label="جستجوی خدمت">
+      <div class="pc-grid">
+        <label>خدمت
+          <select id="pcService">
+            <option value="vet">دامپزشک</option>
+            <option value="groomer">آرایشگر</option>
+            <option value="sitter">پرستار حیوان</option>
+          </select>
+        </label>
+        <label>کد پستی / محله
+          <input id="pcArea" type="text" value="تهران، ونک" placeholder="محله یا کد پستی">
+        </label>
+        <button type="button" id="pcSearch" class="pc-btn primary">جستجوی خدمت</button>
+      </div>
+      <div id="pcProviders" class="pc-providers" aria-live="polite"></div>
+    </section>
+
+    <section class="pc-panel" aria-label="رزروها">
+      <h2>رزروهای من</h2>
+      <div id="pcBookings" class="pc-bookings" aria-live="polite"></div>
+    </section>
+  </main>
+  <footer class="pc-footer">PetCare Hub · نمونه آزمایشی — هر عدد و ارائه‌دهنده داده نمونه است.</footer>
+  <div id="pcToast" class="pc-toast" role="status"></div>
+  <script src="petcare.js"></script>
+</body>
+</html>

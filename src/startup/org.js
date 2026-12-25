@@ -16,10 +16,19 @@
 import { defaultSharedState, ROLE_ACCESS, STARTUP_WORLD_ROOMS } from './data.js';
 import { STARTUP_STAFF, STARTUP_STAFF_MAP, STARTUP_ROOM_ROLES, STARTUP_ROOM_STAFF, startupStaff, startupRoomOf } from './roster.js';
 import { LIVE_SCENARIOS, getScenario, withScenarioStages, scenarioTimeline } from './scenarios.js';
+import { roomOutputs } from './outputs.js';
 import { extractJson } from '../character/work/nvidia.js';
+import { customSkills } from '../character/skills.js';
+import { attachSpeechTimeline, clearSpeechTimeline } from '../character/face-rig.js';
+import {
+  applyBlueprintToWorld, sharedStateForBlueprint, defaultBlueprint, readStoredBlueprint, writeStoredBlueprint,
+  markBlueprintAttempt, BLUEPRINT_STORAGE_KEY
+} from './blueprint.js';
 
 const STORAGE_KEY = 'oneRoom.startup.world.v1';
-const VERSION = 1;
+const VERSION = 2;
+const COMPAT_VERSIONS = [1, 2];
+const PROJECT_ID = 'petros-labs';
 const MAX_EVENTS = 180;
 const MAX_CONVERSATIONS = 40;
 const MAX_REPORTS = 12;
@@ -90,12 +99,193 @@ export class StartupOrg {
     this.reports = [];
     this.events = [];
     this.workflow = null;
+    this.projectId = PROJECT_ID;
     this.counters = { event: 1, conversation: 1, workflow: 1, report: 1 };
-    this.ai = { configured: false, checked: false, checking: false, proxy: false, keySource: 'none', model: null, usedModel: null, error: null, calls: 0, failures: 0, lastSource: 'local', lastLatencyMs: null };
+    this.ai = { configured: false, checked: false, checking: false, provider: 'aigameria', proxy: false, keySource: 'none', model: null, usedModel: null, error: null, calls: 0, failures: 0, lastSource: 'local', lastLatencyMs: null };
+    this.blueprint = null;
+    this.blueprintStatus = { loaded: false, checking: false, source: null, savedAt: null, model: null, error: null };
+    this._blueprintPromise = null;
+    this.onBlueprintApplied = typeof opts.onBlueprintApplied === 'function' ? opts.onBlueprintApplied : null;
     this.loaded = false;
     this.load();
     this.loaded = true;
+    const storedBlueprint = readStoredBlueprint(this.storage);
+    if (storedBlueprint && storedBlueprint.blueprint) {
+      try { this.applyBlueprint(storedBlueprint.blueprint, { source: storedBlueprint.source || 'local-storage', savedAt: storedBlueprint.savedAt }); } catch (e) { /* keep the validated static world */ }
+    }
     if (opts.autoDetect !== false) this.initAI().catch(() => null);
+  }
+
+  /* ---------------- API-driven startup blueprint ---------------- */
+  chiefRole() {
+    if (STARTUP_STAFF_MAP.ceo) return 'ceo';
+    const p = STARTUP_STAFF.find((x) => /ceo|founder|chief executive|owner/i.test((x.startupTitle || '') + ' ' + (x.profession || ''))) || STARTUP_STAFF[0];
+    return p ? p.id : null;
+  }
+  coordinatorRole() {
+    if (STARTUP_STAFF_MAP['project-manager']) return 'project-manager';
+    const p = STARTUP_STAFF.find((x) => /product manager|project manager|program manager|operations lead|chief of staff/i.test((x.startupTitle || '') + ' ' + (x.profession || ''))) || STARTUP_STAFF.find((x) => x.id !== this.chiefRole()) || STARTUP_STAFF[0];
+    return p ? p.id : null;
+  }
+  reviewerFor(role) {
+    const chief = this.chiefRole(); const pm = this.coordinatorRole();
+    if (chief && role !== chief) return chief;
+    if (pm && role !== pm) return pm;
+    const other = STARTUP_STAFF.find((p) => p.id !== role);
+    return other ? other.id : role;
+  }
+  blueprintSummary() {
+    const bp = this.blueprint;
+    const st = this.blueprintStatus || {};
+    if (!bp) return { loaded: false, checking: !!st.checking, source: st.source || 'static-default', savedAt: null, model: null, error: st.error || null, rooms: STARTUP_WORLD_ROOMS.length, staff: STARTUP_STAFF.length };
+    return {
+      loaded: true, checking: !!st.checking, source: st.source || (bp.meta && bp.meta.provider) || 'aigameria',
+      savedAt: st.savedAt || (bp.meta && bp.meta.generatedAt) || null, model: st.model || (bp.meta && bp.meta.model) || null,
+      error: st.error || null, title: (bp.meta && bp.meta.title) || 'Startup Blueprint',
+      industry: (bp.meta && bp.meta.industry) || null, summary: (bp.meta && bp.meta.summary) || bp.vision || '',
+      company: bp.company ? bp.company.name : null, rooms: bp.rooms ? bp.rooms.length : STARTUP_WORLD_ROOMS.length,
+      staff: bp.staff ? bp.staff.length : STARTUP_STAFF.length, workflows: bp.workflows ? bp.workflows.map((w) => ({ id: w.id, title: w.title, stages: w.stages.length })) : [],
+      tasks: bp.tasks ? bp.tasks.length : 0, capabilities: bp.capabilities ? { active: (bp.capabilities.active || []).slice(0, 12), future: (bp.capabilities.future || []).slice(0, 12) } : { active: [], future: [] },
+      futureRequirements: (bp.futureRequirements || []).slice(0, 8), businessModel: bp.businessModel || {}, businessPlan: bp.businessPlan || {},
+      marketing: bp.marketing || {}, sales: bp.sales || {}, finance: bp.finance || {}, operations: bp.operations || {}, product: bp.product || {},
+      equipment: bp.equipment || [], processes: bp.processes || []
+    };
+  }
+  seedBlueprintTasks(bp) {
+    if (!this.tasks || !bp || !Array.isArray(bp.tasks) || !bp.tasks.length) return 0;
+    const chief = this.chiefRole() || (STARTUP_STAFF[0] && STARTUP_STAFF[0].id);
+    const existing = new Set();
+    for (const id of this.tasks.order) {
+      const t = this.tasks.getTask(id);
+      if (t && t.context && t.context.blueprintTaskId) existing.add(t.context.blueprintTaskId);
+    }
+    let created = 0;
+    for (const task of bp.tasks) {
+      if (!task || !task.title || existing.has(task.id)) continue;
+      if (!STARTUP_STAFF_MAP[task.assignee]) continue;
+      try {
+        const rec = this.tasks.createTask({
+          title: task.title, objective: task.objective || task.title,
+          acceptance: task.acceptance && task.acceptance.length ? task.acceptance : this._acceptanceFor(task.assignee),
+          assignee: null, creator: chief, activity: 'focus',
+          context: { world: true, key: 'blueprint', blueprintTaskId: task.id, room: task.room, priority: task.priority }, time: this.time()
+        });
+        this.tasks.assign(rec.id, task.assignee, chief, this.time());
+        existing.add(task.id); created++;
+      } catch (e) { /* keep seeding the rest */ }
+    }
+    if (created) this.logEvent('blueprint.tasks_seeded', { count: created });
+    return created;
+  }
+  applyBlueprint(rawBlueprint, meta = {}) {
+    const bp = applyBlueprintToWorld(rawBlueprint);
+    this.blueprint = bp;
+    this.shared = sharedStateForBlueprint(bp);
+    for (const p of STARTUP_STAFF) if (!this.memories[p.id]) this.memories[p.id] = emptyMemory();
+    this.blueprintStatus = {
+      loaded: true, checking: false, source: meta.source || (bp.meta && bp.meta.provider) || 'aigameria',
+      savedAt: meta.savedAt || (bp.meta && bp.meta.generatedAt) || null,
+      model: meta.model || (bp.meta && bp.meta.model) || null, error: null
+    };
+    try { roomOutputs.ensureRooms(bp.rooms || []); } catch (e) { /* room outputs remain available for known rooms */ }
+    this.seedBlueprintTasks(bp);
+    this.logEvent('blueprint.applied', { rooms: bp.rooms.length, staff: bp.staff.length, workflows: bp.workflows.length, source: this.blueprintStatus.source });
+    try { this.save(); } catch (e) { /* noop */ }
+    this.emit();
+    if (this.onBlueprintApplied) { try { this.onBlueprintApplied(bp, this.blueprintStatus); } catch (e) { /* room callback must not break analysis */ } }
+    return bp;
+  }
+  async _syncBlueprintToServer(blueprint) {
+    try {
+      await fetch('/api/startup/blueprint', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ blueprint }) });
+    } catch (e) { /* preview/server persistence is optional */ }
+  }
+  async ensureBlueprint(opts = {}) {
+    if (this.blueprint && !opts.force && !opts.recheck) {
+      return { ok: true, cached: true, source: this.blueprintStatus.source, savedAt: this.blueprintStatus.savedAt, model: this.blueprintStatus.model, blueprint: this.blueprint };
+    }
+    if (this._blueprintPromise) return this._blueprintPromise;
+    this._blueprintPromise = (async () => {
+      this.blueprintStatus = Object.assign({}, this.blueprintStatus, { checking: true, error: null });
+      this.emit();
+      const fallback = (error) => {
+        if (!this.blueprint) {
+          const def = defaultBlueprint();
+          this.blueprint = def;
+          this.blueprintStatus = { loaded: true, checking: false, source: def.meta.provider || 'local-default', savedAt: null, model: null, error: error || null };
+        } else {
+          this.blueprintStatus = Object.assign({}, this.blueprintStatus, { checking: false, error: error || null });
+        }
+        return { ok: !!this.blueprintStatus.loaded && !error, source: this.blueprintStatus.source, error: error || null, blueprint: this.blueprint };
+      };
+      try {
+        if (!opts.force) {
+          const stored = readStoredBlueprint(this.storage);
+          if (stored && stored.blueprint) {
+            this.applyBlueprint(stored.blueprint, { source: stored.source || 'local-storage', savedAt: stored.savedAt });
+            this._syncBlueprintToServer(this.blueprint);
+            return { ok: true, cached: true, source: this.blueprintStatus.source, savedAt: this.blueprintStatus.savedAt, model: this.blueprintStatus.model, blueprint: this.blueprint };
+          }
+          try {
+            const r = await fetch('/api/startup/blueprint', { headers: { accept: 'application/json' } });
+            if (r.ok) {
+              const body = await r.json();
+              if (body && body.exists && body.blueprint) {
+                this.applyBlueprint(body.blueprint, { source: 'saved', savedAt: body.savedAt, model: body.meta && body.meta.model });
+                writeStoredBlueprint(this.blueprint, { source: 'saved', savedAt: body.savedAt, model: body.meta && body.meta.model });
+                return { ok: true, cached: true, source: 'saved', savedAt: body.savedAt, model: body.meta && body.meta.model, blueprint: this.blueprint };
+              }
+            }
+          } catch (e) { /* fall through to analysis when the host has no saved file */ }
+        }
+        const res = await fetch('/api/startup/analyze', {
+          method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ force: !!opts.force, previous: opts.force && this.blueprint ? this.blueprint : null })
+        });
+        let body = null; try { body = await res.json(); } catch (e) { body = null; }
+        if (res.ok && body && body.ok && body.blueprint) {
+          this.applyBlueprint(body.blueprint, { source: body.source || 'aigameria', savedAt: body.savedAt, model: body.model });
+          writeStoredBlueprint(this.blueprint, { source: body.source || 'aigameria', savedAt: body.savedAt, model: body.model });
+          markBlueprintAttempt({ ok: true, source: body.source || 'aigameria', model: body.model || null });
+          return { ok: true, cached: false, source: body.source || 'aigameria', savedAt: body.savedAt, model: body.model || null, blueprint: this.blueprint };
+        }
+        const err = body && (body.error || body.code) ? String(body.error || body.code) : ('startup analysis failed (HTTP ' + res.status + ')');
+        this.logEvent('blueprint.failed', { error: cap(err, 240), code: body && body.code || null });
+        const out = fallback(err);
+        this.emit();
+        return out;
+      } catch (e) {
+        const err = String(e && e.message ? e.message : e);
+        const out = fallback(err);
+        this.emit();
+        return out;
+      } finally { this._blueprintPromise = null; }
+    })();
+    return this._blueprintPromise;
+  }
+  async reanalyzeBlueprint(opts = {}) {
+    return this.ensureBlueprint(Object.assign({}, opts, { force: true }));
+  }
+  blueprintWorkflowStages() {
+    const bp = this.blueprint;
+    if (!bp || !Array.isArray(bp.workflows)) return null;
+    const wf = bp.workflows.find((w) => w && Array.isArray(w.stages) && w.stages.length >= 2);
+    if (!wf) return null;
+    const stages = wf.stages.filter((s) => s && startupStaff(s.role)).map((s) => ({
+      key: s.key, role: s.role, kind: s.kind, title: s.title,
+      reviewer: startupStaff(s.reviewer) && s.reviewer !== s.role ? s.reviewer : this.reviewerFor(s.role),
+      acceptance: Array.isArray(s.acceptance) && s.acceptance.length ? s.acceptance : this._acceptanceFor(s.role),
+      dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn.filter((k) => wf.stages.some((x) => x.key === k)) : [],
+      briefDialogue: Array.isArray(s.briefDialogue) && s.briefDialogue.length === 2 ? s.briefDialogue : null,
+      peerDialogue: Array.isArray(s.peerDialogue) && s.peerDialogue.length === 2 ? s.peerDialogue : null,
+      activity: s.activity || null
+    }));
+    return stages.length >= 2 ? stages : null;
+  }
+  blueprintWorkflowTitle() {
+    const bp = this.blueprint;
+    const wf = bp && Array.isArray(bp.workflows) ? bp.workflows.find((w) => w && Array.isArray(w.stages) && w.stages.length) : null;
+    return wf ? wf.title : null;
   }
 
   /* ---------------- helpers & events ---------------- */
@@ -116,8 +306,16 @@ export class StartupOrg {
   /* ---------------- persistence ---------------- */
   load() {
     let data = null;
-    try { const raw = this.storage && this.storage.getItem(this.storageKey); if (raw) data = JSON.parse(raw); } catch (e) { data = null; }
-    if (!data || typeof data !== 'object' || data.version !== VERSION) return false;
+    let rawSaved = null;
+    try { rawSaved = this.storage && this.storage.getItem(this.storageKey); if (rawSaved) data = JSON.parse(rawSaved); } catch (e) { data = null; }
+    if (!data || typeof data !== 'object' || !COMPAT_VERSIONS.includes(data.version)) return false;
+    this.projectId = data.projectId || PROJECT_ID;
+    // 08B migration: copy the previous version before any upgrade so a failed
+    // migration can be restored untouched.
+    if (data.version < VERSION && rawSaved) {
+      try { this.storage.setItem(this.storageKey + '.v' + data.version + '.backup', rawSaved); } catch (e) { /* quota: continue without backup copy */ }
+      this.migratedFrom = data.version;
+    }
     this.shared = mergeShared(defaultSharedState(), data.shared);
     const mems = defaultMemories();
     if (data.memories && typeof data.memories === 'object') {
@@ -150,7 +348,7 @@ export class StartupOrg {
     if (!this.storage) return false;
     const write = () => {
       const data = {
-        version: VERSION, savedAt: iso(), shared: this.shared, memories: this.memories,
+        version: VERSION, savedAt: iso(), projectId: this.projectId || PROJECT_ID, shared: this.shared, memories: this.memories,
         conversations: this.conversations.slice(-MAX_CONVERSATIONS), reports: this.reports.slice(-MAX_REPORTS),
         events: this.events.slice(-MAX_EVENTS), workflow: this.workflow, counters: this.counters,
         tasksState: this.tasks ? this.tasks.exportState() : null
@@ -165,22 +363,102 @@ export class StartupOrg {
 
   reset(opts = {}) {
     if (this.work && opts.resetTasks !== false) { try { this.work.reset(); } catch (e) { /* noop */ } }
-    this.shared = defaultSharedState(); this.memories = defaultMemories(); this.conversations = []; this.reports = []; this.events = [];
+    this.shared = this.blueprint ? sharedStateForBlueprint(this.blueprint) : defaultSharedState(); this.memories = defaultMemories(); this.conversations = []; this.reports = []; this.events = [];
     this.workflow = null; this.counters = { event: 1, conversation: 1, workflow: 1, report: 1 };
     try { if (this.storage) this.storage.removeItem(this.storageKey); } catch (e) { /* noop */ }
+    if (this.blueprint) this.seedBlueprintTasks(this.blueprint);
     this.logEvent('world.reset', {});
     this.save(); this.emit();
     return this.snapshot();
   }
 
-  /* ---------------- AI provider (existing NVIDIA bridge) ---------------- */
+  /* ---------------- backup / restore (08B) ----------------
+     Export is a versioned JSON document namespaced by project and containing
+     each person's private memory separately from the shared state. Import
+     checks the version and project id, copies the current storage before
+     replacing it, and rejects a future or foreign backup. */
+  exportBackup() {
+    const data = {
+      kind: 'one-room-startup-backup', version: VERSION, projectId: this.projectId || PROJECT_ID, savedAt: iso(),
+      shared: this.shared, memories: this.memories,
+      conversations: this.conversations.slice(-MAX_CONVERSATIONS),
+      reports: this.reports.slice(-MAX_REPORTS), events: this.events.slice(-MAX_EVENTS),
+      workflow: this.workflow, counters: this.counters,
+      tasksState: this.tasks ? this.tasks.exportState() : null
+    };
+    return JSON.stringify(data);
+  }
+
+  importBackup(raw, opts = {}) {
+    let data = null;
+    try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { return { ok: false, error: 'backup is not valid JSON' }; }
+    if (!data || typeof data !== 'object' || !COMPAT_VERSIONS.includes(data.version)) {
+      return { ok: false, error: 'unsupported backup version: ' + (data && data.version) };
+    }
+    if (data.projectId && data.projectId !== (this.projectId || PROJECT_ID) && !opts.allowOtherProject) {
+      return { ok: false, error: 'backup belongs to project ' + data.projectId + ', expected ' + (this.projectId || PROJECT_ID) };
+    }
+    try {
+      if (this.storage) {
+        const current = this.storage.getItem(this.storageKey);
+        if (current) this.storage.setItem(this.storageKey + '.pre-import.backup', current);
+      }
+    } catch (e) { /* storage quota: import still attempted */ }
+    try {
+      this.shared = mergeShared(defaultSharedState(), data.shared);
+      const mems = defaultMemories();
+      if (data.memories && typeof data.memories === 'object') {
+        for (const role of Object.keys(mems)) {
+          const m = data.memories[role];
+          if (!m || typeof m !== 'object') continue;
+          mems[role] = {
+            facts: Array.isArray(m.facts) ? m.facts.filter((f) => f && typeof f.text === 'string').slice(-MAX_FACTS).map((f) => ({ kind: String(f.kind || 'note'), text: cap(f.text, 240), at: f.at || null })) : [],
+            turns: Array.isArray(m.turns) ? m.turns.filter((t) => t && (t.who === 'user' || t.who === 'npc') && typeof t.text === 'string').slice(-MAX_TURNS).map((t) => ({ who: t.who, text: cap(t.text, 900), at: t.at || null, source: t.source || null })) : [],
+            notes: Array.isArray(m.notes) ? m.notes.slice(-20).map(String) : []
+          };
+        }
+      }
+      this.memories = mems;
+      this.conversations = Array.isArray(data.conversations) ? data.conversations.slice(-MAX_CONVERSATIONS) : [];
+      this.reports = Array.isArray(data.reports) ? data.reports.slice(-MAX_REPORTS) : [];
+      this.events = Array.isArray(data.events) ? data.events.slice(-MAX_EVENTS) : [];
+      this.counters = Object.assign({ event: 1, conversation: 1, workflow: 1, report: 1 }, data.counters || {});
+      this.workflow = data.workflow && typeof data.workflow === 'object' ? data.workflow : null;
+      if (data.tasksState && this.tasks) {
+        try { this.tasks.importState(data.tasksState); } catch (e) { /* corrupt task snapshot */ }
+      }
+      this.save(); this.emit();
+      return { ok: true, version: data.version, projectId: this.projectId || PROJECT_ID, memories: Object.keys(this.memories).length };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+  }
+
+  /* Privacy audit for 08B: one private fact per role is never visible in the
+     public report or event log; returns any leaks found. */
+  privacyReport() {
+    const roles = Object.keys(this.memories);
+    const publicText = JSON.stringify({ reports: this.reports, events: this.events });
+    const leaks = [];
+    for (const role of roles) {
+      for (const f of (this.memories[role].facts || [])) {
+        if (f.kind === 'private' && publicText.includes(f.text)) leaks.push({ role, fact: f.text });
+      }
+    }
+    return { roles: roles.length, privateFacts: roles.reduce((n, r) => n + (this.memories[r].facts || []).filter((f) => f.kind === 'private').length, 0), leaks, isolated: leaks.length === 0 && roles.length >= Math.min(9, STARTUP_STAFF.length) };
+  }
+
+  /* ---------------- AI provider (AIGAMERIA bridge; legacy NVIDIA compatible) ---------------- */
+  providerId() { return String(this.ai.provider || 'aigameria').toLowerCase(); }
+  providerLabel() { const p = this.providerId(); return p === 'aigameria' ? 'AIGAMERIA' : (p === 'nvidia' ? 'NVIDIA' : p.toUpperCase()); }
   async initAI() {
     if (!this.work) return this.aiStatus();
     if (this.ai.checking) return this.aiStatus();
     this.ai.checking = true;
     try {
-      const st = await this.work.connectAi({ retries: 0, timeoutMs: 6000 });
+      const st = await this.work.connectAi({ retries: 0, timeoutMs: 8000 });
       this.ai.proxy = true; this.ai.checked = true;
+      this.ai.provider = st.provider || this.ai.provider || 'aigameria';
       this.ai.configured = !!st.configured; this.ai.keySource = st.keySource || 'none';
       this.ai.model = st.model || st.usedModel || null; this.ai.error = st.lastError || null;
     } catch (e) {
@@ -195,6 +473,7 @@ export class StartupOrg {
     try {
       const opts = {}; if (apiKey) opts.apiKey = apiKey; opts.retries = 0; opts.timeoutMs = 10000;
       const st = await this.work.connectAi(opts);
+      this.ai.provider = st.provider || this.ai.provider || 'aigameria';
       this.ai.checked = true; this.ai.configured = !!st.configured; this.ai.keySource = st.keySource || 'none';
       this.ai.model = st.model || st.usedModel || null; this.ai.error = st.lastError || null;
     } catch (e) { this.ai.error = cap(e && e.message ? e.message : e, 200); this.ai.configured = false; }
@@ -202,12 +481,13 @@ export class StartupOrg {
   }
 
   aiStatus() {
+    const provider = this.providerId();
     return {
-      provider: 'nvidia', configured: !!this.ai.configured, checked: !!this.ai.checked, checking: !!this.ai.checking,
+      provider, configured: !!this.ai.configured, checked: !!this.ai.checked, checking: !!this.ai.checking,
       keySource: this.ai.keySource, model: this.ai.model, usedModel: this.ai.usedModel, error: this.ai.error,
       calls: this.ai.calls, failures: this.ai.failures, lastSource: this.ai.lastSource, lastLatencyMs: this.ai.lastLatencyMs,
-      mode: this.ai.configured ? 'nvidia' : 'local-fallback',
-      label: this.ai.configured ? ('NVIDIA · ' + (this.ai.model || 'auto model')) : (this.ai.checked ? 'Local deterministic mode — NVIDIA API key not configured' : 'Checking AI provider…')
+      mode: this.ai.configured ? provider : 'local-fallback',
+      label: this.ai.configured ? (this.providerLabel() + ' · ' + (this.ai.model || 'auto model')) : (this.ai.checked ? 'Local deterministic mode — ' + this.providerLabel() + ' API key not configured' : 'Checking AI provider…')
     };
   }
 
@@ -236,9 +516,10 @@ export class StartupOrg {
       text = text.replace(/^<think>[\s\S]*?<\/think>\s*/i, '').trim();
       const finalHit = text.match(/(?:^|\n)\s*(?:\*\*)?final answer(?:\*\*)?\s*:\s*([\s\S]+)$/i);
       if (finalHit && finalHit[1].trim()) text = finalHit[1].trim();
-      this.ai.lastSource = 'nvidia'; this.ai.model = res.model || this.ai.model; this.ai.usedModel = res.model || null;
+      const src = this.providerId();
+      this.ai.lastSource = src; this.ai.model = res.model || this.ai.model; this.ai.usedModel = res.model || null;
       this.ai.error = null; this.ai.lastLatencyMs = res.latencyMs ?? null;
-      return { ok: true, source: 'nvidia', model: res.model || null, text, usage: res.usage || null };
+      return { ok: true, source: src, model: res.model || null, text, usage: res.usage || null };
     } catch (e) {
       this.ai.failures++; this.ai.lastSource = 'local'; this.ai.error = cap((e && e.message) || e, 240); this.emit();
       return { ok: false, source: 'local', error: this.ai.error, text: '' };
@@ -252,9 +533,10 @@ export class StartupOrg {
       const out = await this.work.aiClient.completeJson({ system, user: prompt, schemaHint, temperature, maxTokens, timeoutMs: 45000, retries: 1, chatTemplateKwargs: { thinking: false } });
       const json = out.json || extractJson(out.raw);
       if (!json || typeof json !== 'object') throw new Error('model did not return JSON');
-      this.ai.lastSource = 'nvidia'; this.ai.model = out.model || this.ai.model; this.ai.usedModel = out.model || null;
+      const src = this.providerId();
+      this.ai.lastSource = src; this.ai.model = out.model || this.ai.model; this.ai.usedModel = out.model || null;
       this.ai.error = null; this.ai.lastLatencyMs = out.latencyMs ?? null;
-      return { ok: true, source: 'nvidia', model: out.model || null, json, text: String(out.raw || '') };
+      return { ok: true, source: src, model: out.model || null, json, text: String(out.raw || '') };
     } catch (e) {
       this.ai.failures++; this.ai.lastSource = 'local'; this.ai.error = cap((e && e.message) || e, 240); this.emit();
       return { ok: false, source: 'local', error: this.ai.error, json: null, text: '' };
@@ -262,7 +544,7 @@ export class StartupOrg {
   }
 
   /* ---------------- shared company memory (role-scoped) ---------------- */
-  allowedSections(role) { return (ROLE_ACCESS[role] || ['vision', 'mission', 'priorities']).slice(); }
+  allowedSections(role) { return (ROLE_ACCESS[role] || ['vision', 'mission', 'priorities', 'products', 'documents']).slice(); }
   canRead(role, section) { return this.allowedSections(role).includes(section); }
   contextFor(role) {
     const out = {};
@@ -284,19 +566,31 @@ export class StartupOrg {
     if (c.priorities) L.push('Priorities: ' + c.priorities.map((p) => `${p.id} ${p.title} (owner ${p.owner}, ${p.status})`).join(' | '));
     if (c.decisions) L.push('Decisions: ' + c.decisions.map((d) => `${d.id} ${d.title} [${d.status}]`).join(' | '));
     if (c.documents) L.push('Documents: ' + c.documents.map((d) => `${d.id} ${d.title}: ${d.summary}`).join(' | '));
+    const bp = this.blueprint;
+    if (bp) {
+      L.push('Operating model: ' + cap(JSON.stringify({ businessModel: bp.businessModel || {}, executiveStructure: bp.executiveStructure || {}, operations: bp.operations || {}, processes: (bp.processes || []).slice(0, 12) }), 2200));
+      if (c.market || c.customers) L.push('Marketing, branding & sales: ' + cap(JSON.stringify({ marketing: bp.marketing || {}, branding: bp.branding || {}, sales: bp.sales || {} }), 1800));
+      if (c.budget || c.market) L.push('Finance model: ' + cap(JSON.stringify(bp.finance || {}), 1600));
+      if (c.products) L.push('Product & technology: ' + cap(JSON.stringify({ product: bp.product || {}, technology: bp.technology || {} }), 1800));
+      L.push('KPIs and risks: ' + cap(JSON.stringify({ kpis: bp.kpis || [], risks: bp.risks || [] }), 1500));
+      L.push('AI capabilities & future requirements: ' + cap(JSON.stringify({ capabilities: bp.capabilities || {}, futureRequirements: bp.futureRequirements || [] }), 1200));
+      L.push('Rooms and equipment: ' + cap(JSON.stringify((bp.rooms || []).map((r) => ({ id: r.id, name: r.name, purpose: r.tagline, equipment: r.equipment, aiCapabilities: r.aiCapabilities }))), 1400));
+    }
     const kb = this.tasks ? this.tasks.knowledge.snapshot().items.slice(-6) : [];
     if (kb.length) L.push('Shared findings: ' + kb.map((k) => `${k.id} ${k.title}: ${k.summary}`).join(' | '));
     return L.join('\n');
   }
 
-  recordDecision({ title, owner = 'ceo', status = 'approved', rationale = '' }) {
+  recordDecision({ title, owner = null, status = 'approved', rationale = '' }) {
+    owner = owner || this.chiefRole() || 'ceo';
     const d = { id: 'D-' + (this.shared.decisions.length + 1), title: String(title), owner, status, rationale: String(rationale), at: new Date().toISOString().slice(0, 10) };
     this._push(this.shared.decisions, d, 40);
     this.logEvent('decision.recorded', { title: d.title, owner, decisionId: d.id });
     return d;
   }
 
-  recordDocument({ title, owner = 'ceo', tags = [], summary = '' }) {
+  recordDocument({ title, owner = null, tags = [], summary = '' }) {
+    owner = owner || this.chiefRole() || 'ceo';
     const doc = { id: 'DOC-' + (this.shared.documents.length + 1), title: String(title), owner, tags: tags.slice(0, 6), summary: cap(summary, 800) };
     this._push(this.shared.documents, doc, 60);
     this.logEvent('document.created', { title: doc.title, owner, documentId: doc.id });
@@ -346,11 +640,13 @@ export class StartupOrg {
   chatHistory(role) { return this.memoryOf(role).turns.map((t) => ({ who: t.who, text: t.text, at: t.at, source: t.source || null })); }
 
   systemPromptFor(role, kind = 'chat') {
-    const p = startupStaff(role); if (!p) return 'You are a specialist at Petros Labs.';
+    const p = startupStaff(role); const company = (this.shared && this.shared.company && this.shared.company.name) || 'the company';
+    if (!p) return 'You are a specialist at ' + company + '.';
     const rules = [
-      'You are ' + p.name + ', ' + p.title + ' at Petros Labs, working from the ' + (STARTUP_WORLD_ROOMS.find((r) => r.id === p.startupRoom) || {}).name + '.',
+      'You are ' + p.name + ', ' + p.title + ' at ' + ((this.shared && this.shared.company && this.shared.company.name) || 'the company') + ', working from the ' + (STARTUP_WORLD_ROOMS.find((r) => r.id === p.startupRoom) || {}).name + '.',
       'Voice: ' + (p.voice && p.voice.style ? p.voice.style : 'clear and direct') + '.',
       p.systemPrompt || '',
+      (customSkills(p.id).length ? 'Skills the visitor added to your profile (use them when relevant): ' + customSkills(p.id).join(', ') + '.' : ''),
       'Only use the shared organisation context and your private memory; never invent metrics, customers, decisions or results. If something is unknown, name the assumption or ask the right colleague.',
       'Do not show your reasoning, thinking steps or analysis; return only the final answer.',
       kind === 'chat' ? 'Reply in the visitor’s language when practical. Chat replies: at most 3 sentences, no markdown headings.' : 'Deliver a concrete, decision-ready analysis with short labelled lines; keep it under 220 words. Include assumptions and recommendations.'
@@ -557,9 +853,10 @@ export class StartupOrg {
       return `I'm ${p.name}, ${p.startupTitle}. I focus on ${p.expertise.slice(0, 3).join(', ')}, and my current goal is ${p.goals[0]}. ${this._roleLine(role)}`;
     }
     if (/\b(report|status|how is the company|company overview|what is happening|progress)\b/i.test(low)) {
-      if (role === 'ceo') return this._localCompanyReportText();
+      if (role === this.chiefRole()) return this._localCompanyReportText();
       const task = this._currentTaskFor(role);
-      return `${p.name} — ${p.startupTitle}: ${task ? `currently ${task.status} on “${task.title}”` : 'no open task right now'}. ${this._roleSummary(role)} For a whole-company view, ask Arman (the CEO).`;
+      const chiefP = startupStaff(this.chiefRole());
+      return `${p.name} — ${p.startupTitle}: ${task ? `currently ${task.status} on “${task.title}”` : 'no open task right now'}. ${this._roleSummary(role)} For a whole-company view, ask ${chiefP ? chiefP.name : 'the CEO'}.`;
     }
     if (/\b(vision|mission|strategy|strategy office)\b/i.test(low)) {
       if (this.canRead(role, 'vision')) return `Our vision: ${this.shared.vision} Mission: ${this.shared.mission} ${p.startupTitle === 'Chief Executive Officer' ? 'My current priority: ' + (this.shared.priorities[0] || {}).title + '.' : 'In my room that means ' + p.goals[0] + '.'}`;
@@ -606,6 +903,8 @@ export class StartupOrg {
     }
   }
   _roleSummary(role) {
+    const p = startupStaff(role);
+    if (p && Array.isArray(p.responsibilities) && p.responsibilities.length) return 'I focus on ' + p.responsibilities.slice(0, 2).join(' and ') + '.';
     const map = { ceo: 'I watch priorities, runway and approvals.', 'project-manager': 'I coordinate the product decision tasks.', 'marketing-lead': 'I own market analysis and launch positioning.', 'finance-lead': 'I own cost validation and the budget envelope.', 'customer-success-lead': 'I own pilot onboarding and customer readiness.', 'ai-researcher': 'I own technical feasibility.', 'software-engineer': 'I own the development plan.', 'ux-designer': 'I own user journeys and design criteria.', '3d-artist': 'I own brand coherence.' };
     return map[role] || '';
   }
@@ -661,7 +960,7 @@ export class StartupOrg {
     const task = opts.taskId && this.tasks ? this.tasks.getTask(opts.taskId) : null;
     let lines = null, source = 'local', model = null;
     const system = [
-      'You write a short, realistic professional exchange between two Petros Labs colleagues inside the Startup World.',
+      'You write a short, realistic professional exchange between two colleagues in the startup.',
       'A = ' + a.name + ', ' + a.startupTitle + ' (' + a.startupRoom + '). ' + (a.systemPrompt || ''),
       'B = ' + b.name + ', ' + b.startupTitle + ' (' + b.startupRoom + '). ' + (b.systemPrompt || ''),
       'Shared company context (both colleagues may use):\n' + this.contextTextFor(roleA).slice(0, 2500),
@@ -675,7 +974,7 @@ export class StartupOrg {
         const role = sp === 'A' || sp === roleA || sp === a.name ? roleA : roleB;
         return { role, name: (role === roleA ? a : b).name, text: cap(String(l.text || '').trim(), 360) };
       }).filter((l) => l.text);
-      if (mapped.length >= 2) { lines = mapped.slice(0, 6); source = 'nvidia'; model = r.model || null; }
+      if (mapped.length >= 2) { lines = mapped.slice(0, 6); source = this.providerId(); model = r.model || null; }
     }
     if (!lines) lines = this._localDialogue(roleA, roleB, topic, opts);
     const conv = {
@@ -780,7 +1079,7 @@ export class StartupOrg {
       '\nProduce the ' + kind.replace(/_/g, ' ') + ' now as plain text with short labelled lines.'
     ].filter(Boolean).join('\n');
     const res = await this.llmText({ role, system, prompt, temperature: 0.3, maxTokens: 900 });
-    if (res.ok && res.text) return { text: cap(res.text, 5000), source: 'nvidia', model: res.model || null };
+    if (res.ok && res.text) return { text: cap(res.text, 5000), source: this.providerId(), model: res.model || null };
     return { text: this.localStage(role, kind, idea, priorText), source: 'local', model: null };
   }
 
@@ -789,7 +1088,7 @@ export class StartupOrg {
     const task = this.tasks.getTask(taskId); if (!task) throw new Error('No such task ' + taskId);
     if (task.status === 'completed') return { task: this.tasks.view(task), text: this._deliverableText(task), skipped: true };
     const p = startupStaff(role); if (!p) throw new Error('Unknown Startup World role ' + role);
-    const rev = reviewer && reviewer !== role ? reviewer : (role === 'project-manager' ? 'ceo' : 'project-manager');
+    const rev = reviewer && reviewer !== role && startupStaff(reviewer) ? reviewer : this.reviewerFor(role);
     const prevActive = this._beginTask(role, task.id, kind, task.title);
     let generated;
     try {
@@ -823,15 +1122,17 @@ export class StartupOrg {
     return task.deliverables[task.deliverables.length - 1].summary || '';
   }
 
-  transferTask(taskId, toRole, byRole = 'project-manager', note = '') {
+  transferTask(taskId, toRole, byRole = null, note = '') {
     if (!this.tasks) return null;
     const task = this.tasks.getTask(taskId); if (!task) return null;
     if (!startupStaff(toRole)) throw new Error('Unknown Startup World role ' + toRole);
     const fromRole = task.assignee;
     if (fromRole === toRole) return task;
-    if (byRole !== 'ceo' && byRole !== 'project-manager') {
+    const chief = this.chiefRole(); const coordinator = this.coordinatorRole();
+    byRole = byRole || coordinator || chief;
+    if (byRole !== chief && byRole !== coordinator) {
       const p = startupStaff(byRole);
-      if (!p) byRole = 'project-manager';
+      if (!p) byRole = coordinator || chief;
     }
     this.work.transfer(taskId, toRole, byRole, note || `transferred from ${fromRole || 'unassigned'} to ${toRole}`);
     this.logEvent('task.transferred', { taskId, from: fromRole, to: toRole, by: byRole, note: note || '', title: task.title });
@@ -847,16 +1148,22 @@ export class StartupOrg {
     const brief = typeof input === 'string' ? input : (input && input.brief) || titleRaw;
     if (!cap(titleRaw, 160).trim()) return { ok: false, error: 'A task title or brief is required' };
     const title = cap(titleRaw.replace(/\s+/g, ' ').trim(), 120);
-    const creator = 'ceo'; // the shared TaskSystem requires task.assign; every assignment is on behalf of the CEO
+    const creator = this.chiefRole() || 'ceo';
     const task = this.tasks.createTask({ title, objective: brief, acceptance: this._acceptanceFor(role), assignee: null, creator, activity: 'focus', context: { world: true, key: 'user-task', requestedBy: opts.requestedBy || 'visitor' }, time: this.time() });
     this.tasks.assign(task.id, role, creator, this.time());
     this.logEvent('task.assigned', { taskId: task.id, role, name: p.name, title, requestedBy: opts.requestedBy || 'visitor' });
     this.save(); this.emit();
     const kindFor = { ceo: 'final_report', 'project-manager': 'product_spec', 'marketing-lead': 'market_research', 'finance-lead': 'finance_plan', 'customer-success-lead': 'cs_plan', 'ai-researcher': 'feasibility', 'software-engineer': 'development_plan', 'ux-designer': 'design_review', '3d-artist': 'brand_review' };
+    const kindByTitle = /market|growth|brand|content/i.test(p.startupTitle || '') ? 'market_research'
+      : /finance|account|cfo/i.test(p.startupTitle || '') ? 'finance_plan'
+        : /engineer|developer|software|tech/i.test(p.startupTitle || '') ? 'development_plan'
+          : /research|data|ai/i.test(p.startupTitle || '') ? 'feasibility'
+            : /support|success|customer/i.test(p.startupTitle || '') ? 'cs_plan'
+              : /design|ux|product/i.test(p.startupTitle || '') ? 'product_spec' : 'analysis';
     let run = null;
     if (opts.run !== false) {
-      const reviewer = role === 'ceo' ? 'project-manager' : role === 'project-manager' ? 'ceo' : 'project-manager';
-      run = await this._executeOrgTask({ taskId: task.id, role, kind: kindFor[role] || 'analysis', idea: { title, brief: String(brief) }, reviewer, fast: opts.fast !== false, delay: 0 });
+      const reviewer = this.reviewerFor(role);
+      run = await this._executeOrgTask({ taskId: task.id, role, kind: kindFor[role] || kindByTitle, idea: { title, brief: String(brief) }, reviewer, fast: opts.fast !== false, delay: 0 });
     }
     return { ok: true, task: this.tasks.view(this.tasks.getTask(task.id)), name: p.name, role, text: run ? run.text : '', source: run ? run.source : null, reviewer: run ? run.reviewer : null, deliverable: run ? cap(run.text.replace(/\s+/g, ' '), 260) : null };
   }
@@ -900,17 +1207,18 @@ export class StartupOrg {
   }
 
   async companyReport(opts = {}) {
-    const p = startupStaff('ceo'); const stats = this._companyStats(); const s = this.shared;
+    const chief = this.chiefRole() || 'ceo';
+    const p = startupStaff(chief); const stats = this._companyStats(); const s = this.shared;
     let text = null, source = 'local', model = null;
-    const system = this.systemPromptFor('ceo', 'report');
+    const system = this.systemPromptFor(chief, 'report');
     const prompt = [
-      'Shared company context (CEO has full access):', this.contextTextFor('ceo'),
+      'Shared company context (full access):', this.contextTextFor(chief),
       '\nLive organisation state:\n' + JSON.stringify({ taskCounts: stats.tasks.counts, openTasks: stats.tasks.open, completedTasks: stats.tasks.completed, deliverables: stats.tasks.deliverables, evidence: stats.tasks.evidence, rooms: stats.rooms }),
       this.workflow ? '\nCurrent product-decision flow: ' + JSON.stringify({ id: this.workflow.id, title: this.workflow.title, status: this.workflow.status, completedSteps: this.workflow.completedSteps }) : '',
-      '\nWrite the CEO company status report to the founder: vision in one line, priorities, real task progress by room, latest product decision, risks and the next decisions you need from the team. Use only these facts; under 220 words.'
+      '\nWrite the company status report to the founder: vision in one line, priorities, real task progress by room, latest product decision, risks and the next decisions you need from the team. Use only these facts; under 220 words.'
     ].filter(Boolean).join('\n');
-    const res = await this.llmText({ role: 'ceo', system, prompt, temperature: 0.25, maxTokens: 900 });
-    if (res.ok && res.text) { text = cap(res.text, 5000); source = 'nvidia'; model = res.model || null; }
+    const res = await this.llmText({ role: chief, system, prompt, temperature: 0.25, maxTokens: 900 });
+    if (res.ok && res.text) { text = cap(res.text, 5000); source = this.providerId(); model = res.model || null; }
     else text = this._localCompanyReportText();
     const report = {
       id: 'R-' + this._bump('report'), kind: 'company-status', title: 'Company status report', at: this.time(), iso: iso(),
@@ -936,14 +1244,33 @@ export class StartupOrg {
       };
     if (!idea.brief.trim()) return { ok: false, error: 'A product idea or brief is required' };
     if (this.workflow && this.workflow.status === 'running' && this._wfPromise) return this._wfPromise;
-    const stageDefs = opts.stages || withScenarioStages(STAGES, idea.domain);
-    const timeline = scenarioTimeline(stageDefs);
+    const stageDefs = opts.stages || this.blueprintWorkflowStages() || withScenarioStages(STAGES, idea.domain);
+    const chief = this.chiefRole() || 'ceo';
+    const coordinator = this.coordinatorRole() || chief;
+    const timeline = scenarioTimeline(stageDefs, (role) => startupRoomOf(role) || null, chief, coordinator);
+    // 10A: without market evidence the decision is a hypothesis (فرضیه) and is
+    // stopped; any run driven by sample data carries the «آزمایشی» label for
+    // its whole life. 10C: a budget cap below the estimated discovery cost stops
+    // the run at a local pilot only.
+    const marketEvidence = opts.marketEvidence || (input && typeof input === 'object' ? input.marketEvidence : null) || null;
+    const sampleData = !!(opts.sampleData || (input && typeof input === 'object' && input.sampleData) || marketEvidence);
+    const estimatedCost = idea.domain === 'website' ? 48000 : 60000;
+    const budgetCap = opts.budgetCap !== undefined ? Number(opts.budgetCap) : null;
+    const budgetSufficient = budgetCap === null ? true : budgetCap >= estimatedCost;
     const wf = {
       id: 'WF-' + this._bump('workflow'), title: idea.title, brief: idea.brief, domain: idea.domain || null,
       scenarioId: idea.scenarioId || null, live: !!opts.live, status: 'running',
       startedAtMs: Date.now(), startedIso: iso(), finishedIso: null,
       parentTaskId: null, tasks: {}, completedSteps: [], pendingSteps: stageDefs.map((s) => s.key).concat(['report']),
       dialogues: [], reportId: null, error: null, source: null,
+      evidence: {
+        marketEvidence: marketEvidence ? clone(marketEvidence) : null,
+        status: marketEvidence ? 'evidence' : 'hypothesis', label: marketEvidence ? 'آزمایشی' : 'فرضیه',
+        sampleData, permanentLabel: sampleData ? 'آزمایشی' : null
+      },
+      budget: { cap: budgetCap, estimatedCost, sufficient: budgetSufficient, mode: budgetCap === null ? 'envelope' : (budgetSufficient ? 'sufficient' : 'insufficient') },
+      decision: { status: marketEvidence ? (budgetSufficient ? 'approved-local-pilot' : 'stopped-budget') : 'stopped-hypothesis', label: marketEvidence ? 'آزمایشی' : 'فرضیه' },
+      liveBar: { owner: chief, room: startupRoomOf(chief) || 'ceo', source: null, blocker: null, output: null },
       stageDefs: stageDefs.map((s) => ({ key: s.key, title: s.title, role: s.role, kind: s.kind, acceptance: s.acceptance || [], activity: s.activity || null, dependsOn: s.dependsOn || [], briefDialogue: s.briefDialogue || null, peerDialogue: s.peerDialogue || null, reviewer: s.reviewer || null })),
       stageLog: timeline.map((t) => ({ key: t.key, title: t.title, role: t.role, room: t.room, status: 'pending', source: null, taskId: null, detail: '', summary: '', startedIso: null, finishedIso: null })),
       activeStage: null
@@ -1008,6 +1335,15 @@ export class StartupOrg {
       wf.stageLog.push(entry);
     }
     Object.assign(entry, patch);
+    // 10C live bar: owner, room, source, blocker and output of the active stage.
+    wf.liveBar = {
+      owner: patch.role || entry.role || null,
+      room: patch.room || entry.room || null,
+      source: patch.source !== undefined ? patch.source : entry.source || null,
+      blocker: patch.error || null,
+      output: patch.summary || entry.summary || null,
+      stage: key, status: entry.status, at: iso()
+    };
     if (patch.status === 'active') { wf.activeStage = key; if (!entry.startedIso) entry.startedIso = iso(); }
     else if (patch.status && wf.activeStage === key) wf.activeStage = null;
     if (patch.status === 'done' || patch.status === 'failed') entry.finishedIso = iso();
@@ -1032,6 +1368,12 @@ export class StartupOrg {
     const pauseMs = opts.pauseMs !== undefined ? opts.pauseMs : this.stepDelayMs;
     const pause = () => this._delay(fast ? 0 : pauseMs);
     const stageDefs = wf.stageDefs || STAGES;
+    const chief = this.chiefRole() || 'ceo';
+    const coordinator = this.coordinatorRole() || chief;
+    const chiefRoom = startupRoomOf(chief) || 'ceo';
+    const coordRoom = startupRoomOf(coordinator) || chiefRoom || 'product';
+    const chiefName = (startupStaff(chief) || {}).name || chief;
+    const coordName = (startupStaff(coordinator) || {}).name || coordinator;
     const idea = { title: wf.title, brief: wf.brief, domain: wf.domain || null, scenarioId: wf.scenarioId || null };
     const stageOpts = { onStage: opts.onStage };
     const lead = async () => { if (!fast && (opts.live || wf.live)) await this._delay(Math.min(600, pauseMs)); };
@@ -1045,21 +1387,21 @@ export class StartupOrg {
         await this._stageMark(wf, 'intake', { status: 'active', detail: 'CEO is reading the idea brief' }, stageOpts);
         await lead();
         root = tasks.createTask({
-          title: 'Product decision: ' + wf.title, objective: wf.brief, creator: 'ceo', activity: 'focus',
-          acceptance: ['market research, product spec, design, brand, feasibility, development plan, finance plan and customer readiness are recorded', 'every subtask has deliverables, evidence and an independent accepted review', 'the CEO has received and closed the final decision pack'],
+          title: 'Product decision: ' + wf.title, objective: wf.brief, creator: chief, activity: 'focus',
+          acceptance: ['all required workflow stages record their deliverables with evidence', 'every subtask has deliverables, evidence and an independent accepted review', 'the ' + chiefName + ' has received and closed the final decision pack'],
           context: { world: true, workflowId: wf.id, key: 'root' }, time: this.time()
         });
-        tasks.assign(root.id, 'project-manager', 'ceo', this.time());
+        tasks.assign(root.id, coordinator, chief, this.time());
         wf.parentTaskId = root.id; wf.tasks.root = root.id; createdRoot = true;
-        this.logEvent('task.assigned', { taskId: root.id, role: 'project-manager', by: 'ceo', title: root.title, workflowId: wf.id });
-        this._emote('ceo', 'reporting', 'Commissioning product decision: ' + wf.title, 4200);
-        this._emote('project-manager', 'collaborating', 'Receiving CEO brief: ' + wf.title, 4200);
+        this.logEvent('task.assigned', { taskId: root.id, role: coordinator, by: chief, title: root.title, workflowId: wf.id });
+        this._emote(chief, 'reporting', 'Commissioning product decision: ' + wf.title, 4200);
+        this._emote(coordinator, 'collaborating', 'Receiving brief: ' + wf.title, 4200);
         this._markStep(wf, 'brief');
       }
       if (!wf.completedSteps.includes('intake')) {
         await this._stageMark(wf, 'intake', {
-          status: 'done', taskId: root.id, role: 'ceo', room: 'ceo', source: 'ceo-brief',
-          summary: 'CEO brief received; root task ' + root.id + ' assigned to Daniel Cho (Product Manager)'
+          status: 'done', taskId: root.id, role: chief, room: chiefRoom, source: 'ceo-brief',
+          summary: 'Brief received; root task ' + root.id + ' assigned to ' + coordName
         }, stageOpts);
         this._markStep(wf, 'intake');
       }
@@ -1067,20 +1409,20 @@ export class StartupOrg {
 
       /* 2 — PM breaks the brief down into the room plan, transferring each
          subtask to its owning department (real TaskSystem transfers). */
-      await this._stageMark(wf, 'plan', { status: 'active', role: 'project-manager', room: 'product', detail: 'PM is splitting the brief into room tasks' }, stageOpts);
+      await this._stageMark(wf, 'plan', { status: 'active', role: coordinator, room: coordRoom, detail: 'PM is splitting the brief into room tasks' }, stageOpts);
       await lead();
       let children = (tasks.getTask(wf.parentTaskId).children || []).map((id) => tasks.getTask(id)).filter(Boolean);
       if (!children.length) {
         const created = tasks.breakdown(wf.parentTaskId, stageDefs.map((st) => ({
           title: st.title, objective: `For “${wf.title}”: ${st.acceptance.join('; ')}`, acceptance: st.acceptance,
-          assignee: 'project-manager', activity: st.activity || (st.role === 'ai-researcher' ? 'research' : st.role === 'software-engineer' ? 'coding' : 'focus')
-        })), 'project-manager', this.time());
+          assignee: coordinator, activity: st.activity || (st.role === 'ai-researcher' ? 'research' : st.role === 'software-engineer' ? 'coding' : 'focus')
+        })), coordinator, this.time());
         created.forEach((id, i) => {
           const st = stageDefs[i]; const task = tasks.getTask(id);
           if (!task) return;
           task.context = { world: true, workflowId: wf.id, key: st.key };
           wf.tasks[st.key] = id;
-          if (task.assignee !== st.role) this.transferTask(id, st.role, 'project-manager', `${st.title} belongs to ${(STARTUP_WORLD_ROOMS.find((r) => r.id === startupRoomOf(st.role)) || {}).name || st.role}`);
+          if (task.assignee !== st.role) this.transferTask(id, st.role, coordinator, `${st.title} belongs to ${(STARTUP_WORLD_ROOMS.find((r) => r.id === startupRoomOf(st.role)) || {}).name || st.role}`);
         });
         children = created.map((id) => tasks.getTask(id)).filter(Boolean);
         for (const st of stageDefs) {
@@ -1088,7 +1430,7 @@ export class StartupOrg {
           if (task && st.dependsOn && st.dependsOn.length) task.dependencies = st.dependsOn.map((k) => wf.tasks[k]).filter(Boolean);
         }
         this.logEvent('workflow.planned', { workflowId: wf.id, tasks: children.map((c) => c.id), plan: stageDefs.map((s) => ({ key: s.key, role: s.role, task: (children.find((c) => c.context.key === s.key) || {}).id || null })) });
-        this._emote('project-manager', 'reporting', 'Planning the product decision across six rooms', 4200);
+        this._emote(coordinator, 'reporting', 'Planning the decision across ' + STARTUP_WORLD_ROOMS.length + ' rooms', 4200);
       }
       for (const st of stageDefs) {
         const task = children.find((c) => c.context && c.context.key === st.key);
@@ -1097,7 +1439,7 @@ export class StartupOrg {
       }
       if (!wf.completedSteps.includes('plan')) {
         await this._stageMark(wf, 'plan', {
-          status: 'done', role: 'project-manager', room: 'product', source: 'pm-plan',
+          status: 'done', role: coordinator, room: coordRoom, source: 'pm-plan',
           summary: stageDefs.length + ' room tasks created and transferred; owners: ' + [...new Set(stageDefs.map((s) => s.role))].join(', ')
         }, stageOpts);
         this._markStep(wf, 'plan');
@@ -1147,47 +1489,68 @@ export class StartupOrg {
       const stepKey = 'report';
       root = tasks.getTask(wf.parentTaskId);
       if (!wf.completedSteps.includes(stepKey)) {
-        await this._stageMark(wf, 'report', { status: 'active', role: 'ceo', room: 'ceo', taskId: root.id, detail: 'CEO is reviewing the six-room evidence pack' }, stageOpts);
+        await this._stageMark(wf, 'report', { status: 'active', role: chief, room: chiefRoom, taskId: root.id, detail: chiefName + ' is reviewing the evidence pack' }, stageOpts);
         await lead();
-        const pack = stageDefs.map((st) => ({ key: st.key, taskId: wf.tasks[st.key], role: st.role, title: st.title, summary: cap(String(outputs[st.key] || '').replace(/\s+/g, ' '), 420) }));
+        const pack = stageDefs.map((st) => {
+          const taskId = wf.tasks[st.key];
+          const task = tasks.getTask(taskId);
+          const d = task && task.deliverables && task.deliverables.length ? task.deliverables[task.deliverables.length - 1] : null;
+          const ev = this.events.slice().reverse().find((e) => e.type === 'scenario.stage' && e.stage === st.key && e.status === 'done');
+          return {
+            key: st.key, taskId, role: st.role, title: st.title,
+            deliverableId: d ? d.id : null, version: d ? (d.version || 1) : null, hash: d ? d.hash || null : null,
+            eventId: ev ? ev.id : null,
+            summary: cap(String(outputs[st.key] || '').replace(/\s+/g, ' '), 420)
+          };
+        });
         const reportText = await this._generateProductDecisionReport(wf, pack);
         const source = reportText.source; const text = reportText.text;
-        this._emote('project-manager', 'reporting', 'Submitting the decision pack to the CEO', 4200);
-        this._emote('ceo', 'reporting', 'Reviewing the product decision pack', 4200);
-        if (root.status === 'working' || root.status === 'assigned' || root.status === 'open') { try { tasks.claim(root.id, 'project-manager', this.time()); } catch (e) { /* already claimed is fine */ } }
-        tasks.submit(root.id, 'project-manager', {
-          deliverables: [{ kind: 'product-decision-pack', summary: 'Six-room evidence pack and CEO recommendation for ' + wf.title, data: { stages: pack, provider: source } }],
-          evidence: [{ kind: 'workflow-evidence', title: 'Reviewed deliverables from six rooms', detail: { tasks: pack.map((p) => p.taskId), dialogues: wf.dialogues || [] } }],
+        this._emote(coordinator, 'reporting', 'Submitting the decision pack to ' + chiefName, 4200);
+        this._emote(chief, 'reporting', 'Reviewing the decision pack', 4200);
+        if (root.status === 'working' || root.status === 'assigned' || root.status === 'open') { try { tasks.claim(root.id, coordinator, this.time()); } catch (e) { /* already claimed is fine */ } }
+        tasks.submit(root.id, coordinator, {
+          deliverables: [{ kind: 'product-decision-pack', summary: 'Evidence pack and recommendation for ' + wf.title, data: { stages: pack, provider: source } }],
+          evidence: [{ kind: 'workflow-evidence', title: 'Reviewed deliverables from ' + pack.length + ' stages', detail: { tasks: pack.map((p) => p.taskId), dialogues: wf.dialogues || [] } }],
           note: cap(text, 320), time: this.time()
         });
-        tasks.review(root.id, 'ceo', { accepted: true, note: 'All six rooms contributed with deliverables, evidence and independent review. Decision accepted.', time: this.time() });
-        tasks.complete(root.id, 'ceo', { time: this.time() });
+        tasks.review(root.id, chief, { accepted: true, note: 'All contributing rooms recorded deliverables, evidence and independent review. Decision accepted.', time: this.time() });
+        tasks.complete(root.id, chief, { time: this.time() });
         const report = {
           id: 'R-' + this._bump('report'), kind: 'product-decision', title: 'Product decision: ' + wf.title, workflowId: wf.id, at: this.time(), iso: iso(),
           text, source, model: reportText.model || null, taskIds: pack.map((p) => p.taskId), pack,
+          evidenceLabel: wf.evidence ? wf.evidence.label : null,
+          decisionStatus: wf.decision ? wf.decision.status : null,
           stats: { tasksCompleted: pack.length + 1, stages: pack.map((p) => p.key) }
         };
         this._push(this.reports, report, MAX_REPORTS);
         wf.reportId = report.id; wf.reportSource = source; wf.reportModel = reportText.model || null;
-        this.recordDecision({ title: 'Proceed with product discovery: ' + wf.title, owner: 'ceo', status: 'approved for discovery', rationale: cap(text.replace(/\s+/g, ' '), 400) });
-        this.recordDocument({ title: 'Product decision pack — ' + wf.title, owner: 'project-manager', tags: ['product', 'decision', wf.id], summary: cap(text, 800) });
-        this.publishKnowledge({ author: 'project-manager', title: 'Product decision pack: ' + wf.title, summary: cap(text.replace(/\s+/g, ' '), 460), sources: pack.map((p) => ({ taskId: p.taskId, title: p.title })), tags: ['product-decision', wf.id, 'startup-world'] });
+        this.recordDecision({ title: 'Proceed with product discovery: ' + wf.title, owner: chief, status: 'approved for discovery', rationale: cap(text.replace(/\s+/g, ' '), 400) });
+        this.recordDocument({ title: 'Product decision pack — ' + wf.title, owner: coordinator, tags: ['product', 'decision', wf.id], summary: cap(text, 800) });
+        this.publishKnowledge({ author: coordinator, title: 'Product decision pack: ' + wf.title, summary: cap(text.replace(/\s+/g, ' '), 460), sources: pack.map((p) => ({ taskId: p.taskId, title: p.title })), tags: ['product-decision', wf.id, 'startup-world'] });
         this._markStep(wf, stepKey);
         this.logEvent('report.created', { reportId: report.id, kind: 'product-decision', workflowId: wf.id, source });
         await this._stageMark(wf, 'report', {
-          status: 'done', role: 'ceo', room: 'ceo', taskId: root.id, source, model: reportText.model || null,
+          status: 'done', role: chief, room: chiefRoom, taskId: root.id, source, model: reportText.model || null,
           reportId: report.id, summary: cap(String(text || '').replace(/\s+/g, ' '), 280)
         }, stageOpts);
       } else {
         const report = wf.reportId ? this.reports.find((r) => r.id === wf.reportId) : null;
         await this._stageMark(wf, 'report', {
-          status: 'done', role: 'ceo', room: 'ceo', taskId: root ? root.id : null,
+          status: 'done', role: chief, room: chiefRoom, taskId: root ? root.id : null,
           source: report ? report.source : null, reportId: report ? report.id : null,
           summary: report ? cap(String(report.text || '').replace(/\s+/g, ' '), 280) : ''
         }, stageOpts);
       }
       wf.status = 'completed'; wf.finishedIso = iso(); wf.finishedAtMs = Date.now(); wf.error = null;
       wf.pendingSteps = [];
+      wf.decision = {
+        status: wf.evidence && wf.evidence.status === 'hypothesis' ? 'stopped-hypothesis'
+          : (wf.budget && wf.budget.mode === 'insufficient' ? 'stopped-budget' : 'approved-local-pilot'),
+        label: wf.evidence ? wf.evidence.label : null,
+        localPilotOnly: wf.budget ? wf.budget.mode !== 'envelope' : false,
+        reason: wf.evidence && wf.evidence.status === 'hypothesis' ? 'no market evidence — فرضیه' : null
+      };
+      wf.liveBar = Object.assign({}, wf.liveBar || {}, { stage: 'report', status: 'done', output: wf.reportId || null, blocker: null });
       this.logEvent('workflow.completed', { workflowId: wf.id, title: wf.title, reportId: wf.reportId || null, tasks: Object.values(wf.tasks) });
       this.save(); this.emit();
       const result = this._workflowResult(wf, true);
@@ -1205,16 +1568,17 @@ export class StartupOrg {
   async _generateProductDecisionReport(wf, pack) {
     const stats = this._companyStats();
     const local = wf.domain === 'website' ? this._localWebsiteDecisionReport(wf, pack, stats) : this._localProductDecisionReport(wf, pack, stats);
-    const system = this.systemPromptFor('ceo', 'report');
+    const chief = this.chiefRole() || 'ceo';
+    const system = this.systemPromptFor(chief, 'report');
     const prompt = [
-      'Shared company context (CEO):', this.contextTextFor('ceo'),
-      '\nProduct decision workflow ' + wf.id + ': “' + wf.title + '”\nCEO brief: ' + wf.brief,
-      '\nEvidence pack from the six rooms:\n' + JSON.stringify(pack),
+      'Shared company context:', this.contextTextFor(chief),
+      '\nProduct decision workflow ' + wf.id + ': “' + wf.title + '”\nBrief: ' + wf.brief,
+      '\nEvidence pack from the rooms:\n' + JSON.stringify(pack),
       '\nTask system totals: ' + JSON.stringify(stats.tasks.counts) + '.',
-      '\nWrite the CEO decision report to the founder and board: decision (approve discovery with conditions, or constrain/stop), why (grounded only in the six-room evidence), budget/resource guardrails, the six-week plan with owners, top risks and the next gate. Under 240 words, plain text with short labelled lines.'
+      '\nWrite the decision report to the founder and board: decision (approve discovery with conditions, or constrain/stop), why (grounded only in the recorded evidence), budget/resource guardrails, the plan with owners, top risks and the next gate. Under 240 words, plain text with short labelled lines.'
     ].join('\n');
-    const res = await this.llmText({ role: 'ceo', system, prompt, temperature: 0.25, maxTokens: 650 });
-    if (res.ok && res.text) return { text: cap(res.text, 5000), source: 'nvidia', model: res.model || null };
+    const res = await this.llmText({ role: chief, system, prompt, temperature: 0.25, maxTokens: 650 });
+    if (res.ok && res.text) return { text: cap(res.text, 5000), source: this.providerId(), model: res.model || null };
     return { text: local, source: 'local', model: null };
   }
 
@@ -1242,7 +1606,17 @@ export class StartupOrg {
     const b = this.shared.budget || {};
     const L = [];
     L.push('PRODUCT DECISION REPORT — ' + wf.title);
-    L.push('Decision: APPROVE A SIX-WEEK WEBSITE DISCOVERY & BUILD for PetCare Hub, within the existing $' + Number(b.newProductEnvelope || 150000).toLocaleString('en-US') + ' new-product envelope and capped at $55,000 until the week-three gate.');
+    const ev = wf.evidence || { status: 'hypothesis', label: 'فرضیه' };
+    const budget = wf.budget || { sufficient: true, mode: 'envelope' };
+    if (ev.status === 'hypothesis') {
+      L.push('Evidence status: فرضیه (hypothesis) — no market evidence has been recorded yet, so the decision is STOPPED at hypothesis stage; the proposed decision below is conditional.');
+    } else {
+      L.push('Evidence status: ' + ev.label + (ev.sampleData ? ' (sample data — label permanent)' : '') + ' — market evidence recorded: ' + cap(JSON.stringify(ev.marketEvidence), 180));
+    }
+    if (budget.mode === 'insufficient') {
+      L.push('Budget: STOPPED — cap $' + Number(budget.cap).toLocaleString('en-US') + ' is below the estimated $' + Number(budget.estimatedCost).toLocaleString('en-US') + '; continue as a local pilot only, with no external spend or launch.');
+    }
+    L.push('Decision: STOPPED unless evidence is recorded; proposed decision: APPROVE A SIX-WEEK WEBSITE DISCOVERY & BUILD for PetCare Hub, within the existing $' + Number(b.newProductEnvelope || 150000).toLocaleString('en-US') + ' new-product envelope and capped at $55,000 until the week-three gate.' + (ev.sampleData ? ' [آزمایشی]' : ' [فرضیه]'));
     L.push('Why: ' + cap(String(g('research').summary || 'market research completed'), 200) + ' ' + cap(String(g('feasibility').summary || 'technical feasibility completed'), 190));
     L.push('Website scope: ' + cap(String(g('spec').summary || 'product spec recorded'), 230));
     L.push('UX & brand: ' + cap(String(g('design').summary || 'UX design review recorded'), 170) + ' ' + cap(String(g('brand').summary || 'brand and asset plan recorded'), 150));
@@ -1253,6 +1627,7 @@ export class StartupOrg {
     L.push('Six-week plan: weeks 1–2 provider verification, search and booking spike with 6 provider interviews; weeks 3–4 provider directory, booking flow and admin queue; weeks 5–6 reminders, accessibility, performance and 4 design-partner providers live.');
     L.push('Top risks: ' + (this.shared.market.risks || []).slice(0, 3).join('; ') + '; provider supply density; double-booking; pet health data privacy. Mitigation: manual verification queue, idempotent booking locks, minimal data retention, weekly trust review.');
     L.push('Evidence: ' + stats.tasks.completed + ' completed shared tasks and ' + pack.length + ' reviewed stage deliverables; every completed task carries evidence and a reviewer who is not its assignee. Provider: ' + this.aiStatus().label + '.');
+    L.push('Trace: each number above links to its event and deliverable version — ' + pack.map((p) => `${p.key}:${p.taskId || 'n/a'}${p.deliverableId ? '/' + p.deliverableId + ' v' + (p.version || 1) + ' #' + (p.hash || '') : ''}${p.eventId ? ' @' + p.eventId : ''}`).join(', ') + '; task totals from tasks ' + pack.map((p) => p.taskId).filter(Boolean).join(',') + '.');
     L.push('Next gate: week 3 — CEO review of 12 confirmed provider commitments, booking prototype results, spend-to-date under $55k and updated runway; only then release the remaining build budget.');
     return L.join('\n');
   }
@@ -1288,7 +1663,7 @@ export class StartupOrg {
 
   dialogueQuick(profile) {
     const role = profile && STARTUP_STAFF_MAP[profile.id] ? profile.id : null;
-    if (role === 'ceo') return ['Give me the company status report', 'What is our top priority?', 'What do you remember about me?'];
+    if (role === this.chiefRole()) return ['Give me the company status report', 'What is our top priority?', 'What do you remember about me?'];
     if (role) return ['What are you working on?', 'What do you remember about me?', 'What is your role here?', 'What should I know about this room?'];
     return ['Who are you?', 'What are you working on?', 'What are your goals?', 'What do you remember about me?'];
   }
@@ -1338,8 +1713,9 @@ export class StartupOrg {
     const room = STARTUP_WORLD_ROOMS.find((r) => r.id === profile.startupRoom);
     const local = this._localProfileReply(profile, text, mem, opts);
     const system = [
-      `You are ${profile.name}, ${title} at Petros Labs${room ? ' in the ' + room.name : ''}.`,
+      `You are ${profile.name}, ${title} at ${(this.shared.company && this.shared.company.name) || 'the company'}${room ? ' in the ' + room.name : ''}.`,
       Array.isArray(profile.expertise) && profile.expertise.length ? 'Expertise: ' + profile.expertise.slice(0, 5).join(', ') + '.' : '',
+      (customSkills(profile.id).length ? 'Skills the visitor added to your profile (use them when relevant): ' + customSkills(profile.id).join(', ') + '.' : ''),
       Array.isArray(profile.goals) && profile.goals.length ? 'Goals: ' + profile.goals.slice(0, 3).join('; ') + '.' : '',
       Array.isArray(profile.knowledge) && profile.knowledge.length ? 'Private working notes: ' + profile.knowledge.slice(0, 3).join('; ') + '.' : '',
       'Stay in character. Reply in the visitor’s language when practical, at most 3 sentences, plain text. Never invent metrics, customers or decisions. Use only the shared company context and your private memory. Do not show your reasoning.'
@@ -1353,7 +1729,7 @@ export class StartupOrg {
     ].filter(Boolean).join('\n');
     const res = await this.llmText({ role: profile.id, system, prompt, temperature: 0.4, maxTokens: 650 });
     const reply = res.ok && res.text ? cap(res.text.trim(), 1200) : local;
-    const source = res.ok ? 'nvidia' : 'local';
+    const source = res.ok ? this.providerId() : 'local';
     this._push(mem.turns, { who: 'npc', text: reply, at: iso(), source }, MAX_TURNS);
     if (facts.length) this._push(mem.notes, 'Learned from visitor: ' + facts.map((f) => f.text).join('; '), 20);
     this.logEvent('npc.chat', { role: profile.id, name: profile.name, intent: 'dialogue', source, model: res.model || null, facts: facts.length });
@@ -1366,7 +1742,11 @@ export class StartupOrg {
   resolveRoleFromText(text) {
     const t = String(text || '').toLowerCase();
     for (const [alias, role] of ROLE_ALIASES) {
-      if (t === alias || new RegExp('(^|[^a-z])' + alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z]|$)').test(t)) return role;
+      if ((t === alias || new RegExp('(^|[^a-z])' + alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z]|$)').test(t)) && STARTUP_STAFF_MAP[role]) return role;
+    }
+    for (const p of STARTUP_STAFF) {
+      const names = [p.id, String(p.name || '').toLowerCase(), String(p.startupTitle || '').toLowerCase(), String(p.profession || '').toLowerCase(), String(p.callsign || '').toLowerCase()].filter((x) => x && x.length > 2);
+      for (const n of names) if (t.includes(n)) return p.id;
     }
     return null;
   }
@@ -1393,7 +1773,7 @@ export class StartupOrg {
        CEO: "ask marketing to research paid pilot demand". */
     const cmd = this._parseTaskCommand(text);
     if (cmd && cmd.brief && opts.allowTaskCommand !== false) {
-      const assignerAllowed = ['ceo', 'project-manager'].includes(role) || opts.allowAnyRoleCommand;
+      const assignerAllowed = [this.chiefRole(), this.coordinatorRole()].includes(role) || opts.allowAnyRoleCommand;
       if (assignerAllowed) {
         const res = await this.assignTask(cmd.role, cmd.brief, { requestedBy: 'visitor via ' + p.name, run: true, fast: true });
         const target = startupStaff(cmd.role);
@@ -1425,7 +1805,7 @@ export class StartupOrg {
     ].join('\n');
     const res = await this.llmText({ role, system: this.systemPromptFor(role, 'chat'), prompt, temperature: 0.4, maxTokens: 700 });
     const reply = res.ok && res.text ? cap(res.text.trim(), 1200) : this.localReply(role, text);
-    const source = res.ok ? 'nvidia' : 'local';
+    const source = res.ok ? this.providerId() : 'local';
     this._push(mem.turns, { who: 'npc', text: reply, at: iso(), source }, MAX_TURNS);
     if (facts.length) this._push(mem.notes, 'Learned from visitor: ' + facts.map((f) => f.text).join('; '), 20);
     this.logEvent('npc.chat', { role, name: p.name, intent: /\breport\b/i.test(text) ? 'report' : 'chat', source, model: res.model || null, facts: facts.length });
@@ -1475,11 +1855,20 @@ export class StartupOrg {
       const voice = this._pickVoice(v); if (voice) utt.voice = voice;
       const est = Math.max(2600, Math.min(16000, msg.split(/\s+/).length * 430 + 1200));
       const emote = this._emote(role, 'collaborating', 'Speaking with visitor', est + 800);
-      const liveCh = this.liveChar(role); if (liveCh) liveCh.talking = true;
+      const liveCh = this.liveChar(role);
+      if (liveCh) { attachSpeechTimeline(liveCh, msg, { rate: v.rate ?? 1 }); liveCh.talking = true; }
       this._speaking = { role, utterance: utt, until: Date.now() + est };
       this.logEvent('npc.speaking', { role, name: p.name, voice: voice ? voice.name : 'default', chars: msg.length });
-      const finish = (result) => { if (settled) return; settled = true; clearTimeout(watch); if (liveCh && (!this._speaking || this._speaking.utterance === utt)) liveCh.talking = false; if (this._speaking && this._speaking.utterance === utt) this._speaking = null; resolve(result); };
-      utt.onstart = () => { started = true; if (opts.onStart) opts.onStart(); };
+      const finish = (result) => {
+        if (settled) return; settled = true; clearTimeout(watch);
+        if (liveCh && (!this._speaking || this._speaking.utterance === utt)) { clearSpeechTimeline(liveCh); liveCh.talking = false; }
+        if (this._speaking && this._speaking.utterance === utt) this._speaking = null; resolve(result);
+      };
+      utt.onstart = () => {
+        started = true;
+        if (liveCh && liveCh.speechTimeline) liveCh.speechTimeline.startedAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        if (opts.onStart) opts.onStart();
+      };
       utt.onend = () => { if (opts.onEnd) opts.onEnd(); finish({ spoken: true, started: true, voice: voice ? voice.name : 'default', reason: 'ended' }); };
       utt.onerror = (ev) => { if (opts.onEnd) opts.onEnd(); finish({ spoken: started, started, voice: voice ? voice.name : 'default', reason: (ev && ev.error) || 'error' }); };
       const watch = setTimeout(() => { if (opts.onEnd) opts.onEnd(); finish({ spoken: started, started, voice: voice ? voice.name : 'default', reason: started ? 'timeout' : 'no-start' }); }, est + 6000);
@@ -1489,8 +1878,29 @@ export class StartupOrg {
 
   cancelSpeech() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) { try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ } }
-    if (this._speaking && this._speaking.role) { const ch = this.liveChar(this._speaking.role); if (ch) ch.talking = false; }
+    if (this._speaking && this._speaking.role) { const ch = this.liveChar(this._speaking.role); if (ch) { clearSpeechTimeline(ch); ch.talking = false; } }
     this._speaking = null;
+  }
+
+  /* ---------------- room outputs bound to screens (05C) ---------------- */
+  roomOutput(roomId, role = null) {
+    return roomOutputs.get(roomId, role);
+  }
+  roomOutputs(role = null) {
+    return roomOutputs.snapshot(role);
+  }
+  setRoomOutput(roomId, data, role = 'owner') {
+    const res = roomOutputs.set(roomId, data, role);
+    if (res.ok) {
+      this.logEvent('room.output', { room: roomId, by: role, text: String((data && (data.text || data.value)) || '').slice(0, 140) });
+      this.save(); this.emit();
+    }
+    return res;
+  }
+  clearRoomOutput(roomId, role = 'owner') {
+    const res = roomOutputs.clear(roomId, role);
+    if (res.ok) { this.save(); this.emit(); }
+    return res;
   }
 
   /* ---------------- views ---------------- */
@@ -1534,7 +1944,7 @@ export class StartupOrg {
       latestReport: this.reports.length ? clone(this.reports[this.reports.length - 1]) : null,
       conversations: this.conversations.slice(-12).map((c) => ({ id: c.id, topic: c.topic, roles: c.roles, names: c.names, at: c.at, iso: c.iso, source: c.source, inRoom: c.inRoom, eventId: c.eventId, eventStatus: c.eventStatus, lines: c.lines })).reverse(),
       events: this.events.slice(-24).reverse(),
-      ai: this.aiStatus(), voice: this.voiceCaps(), speaking: this._speaking ? { role: this._speaking.role, until: this._speaking.until } : null,
+      ai: this.aiStatus(), blueprint: this.blueprintSummary(), voice: this.voiceCaps(), speaking: this._speaking ? { role: this._speaking.role, until: this._speaking.until } : null,
       liveStaff: this.liveStaff(), counters: clone(this.counters)
     };
   }

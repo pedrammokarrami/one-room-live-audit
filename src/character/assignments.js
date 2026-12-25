@@ -104,6 +104,13 @@ export function consultPoint(rt, host, visitor) {
     const dHost = Math.hypot(p.x - host.x, p.z - host.z);
     if (dHost < 0.95 || dHost > 2.1) continue;
     if (host.seat && Math.hypot(p.x - host.seat.x, p.z - host.seat.z) < 0.75) continue;
+    // The conversation point must have a real sight line between both torsos:
+    // a desk, monitor wall or column between them invalidates the candidate.
+    if (rt._hasLineOfSightPoint) {
+      const hx = host.seat ? host.seat.x : host.x, hz = host.seat ? host.seat.z : host.z;
+      const sy = (host.seat ? host.seat.y : 0.8) + 0.62;
+      if (!rt._hasLineOfSightPoint({ x: hx, z: hz, renderY: 0, height: 1.7 }, p.x, 1.28, p.z, { fromY: sy, skipNear: 0.78 })) continue;
+    }
     let clear = true;
     for (const o of rt.list) {
       if (o === visitor || o === host) continue;

@@ -17,7 +17,7 @@
    the fallback is recorded.
    ========================================================= */
 
-import { PROFESSION_PERMISSIONS } from './tools.js';
+import { PROFESSION_PERMISSIONS, ALL_ROLE_PERMISSIONS, permissionsFor } from './tools.js';
 
 export const WORKER_STATES = ['idle', 'thinking', 'planning', 'working', 'waiting', 'failed', 'verifying', 'completed'];
 export const AI_STAGES = ['understand', 'analyze', 'decide', 'plan', 'select-tools', 'execute', 'verify', 'report'];
@@ -88,8 +88,8 @@ function normaliseRole(value) {
   const v = str(value, '').toLowerCase().replace(/[._-]+/g, ' ').trim();
   if (!v) return null;
   const key = value.toLowerCase().trim();
-  if (PROFESSION_PERMISSIONS[key]) return key;
-  if (PROFESSION_PERMISSIONS[v.replace(/\s+/g, '-')]) return v.replace(/\s+/g, '-');
+  if (ALL_ROLE_PERMISSIONS[key]) return key;
+  if (ALL_ROLE_PERMISSIONS[v.replace(/\s+/g, '-')]) return v.replace(/\s+/g, '-');
   if (ROLE_ALIASES[v]) return ROLE_ALIASES[v];
   for (const [alias, role] of Object.entries(ROLE_ALIASES)) if (v.includes(alias)) return role;
   return null;
@@ -186,7 +186,7 @@ function pickReviewer(assignee, preferred) {
   const candidates = [preferred, 'project-manager', 'qa-engineer', 'ceo'].filter(Boolean);
   for (const c of candidates) {
     if (c === assignee) continue;
-    if (!PROFESSION_PERMISSIONS[c]) continue;
+    if (!ALL_ROLE_PERMISSIONS[c]) continue;
     return c;
   }
   return assignee === 'ceo' ? 'project-manager' : 'ceo';
@@ -374,7 +374,7 @@ export class AiWorkforce {
           understanding,
           tools: catalogue,
           allowedToolsForAssignee: allowedNames(assignee),
-          allowedToolsByRole: Object.fromEntries(Object.keys(PROFESSION_PERMISSIONS).map(r => [r, allowedNames(r)]))
+          allowedToolsByRole: Object.fromEntries(Object.keys(ALL_ROLE_PERMISSIONS).map(r => [r, allowedNames(r)]))
         }),
         schemaHint: JSON.stringify({
           analysis: { constraints: ['string'], dependencies: ['string'], risks: ['string'] },
@@ -413,7 +413,7 @@ export class AiWorkforce {
       for (const st of arr(j.subtasks).slice(0, 6)) {
         if (!st || typeof st !== 'object') continue;
         const stAssignee = str(st.assignee, '').toLowerCase();
-        if (!PROFESSION_PERMISSIONS[stAssignee]) { rejected.push({ subtask: str(st.title, 'subtask'), reason: 'unknown assignee ' + stAssignee }); continue; }
+        if (!ALL_ROLE_PERMISSIONS[stAssignee]) { rejected.push({ subtask: str(st.title, 'subtask'), reason: 'unknown assignee ' + stAssignee }); continue; }
         const sn = normaliseSteps(st.steps, ws, stAssignee);
         rejected.push(...sn.rejected.map(r => Object.assign({ subtask: str(st.title, 'subtask') }, r)));
         if (!sn.steps.length) { rejected.push({ subtask: str(st.title, 'subtask'), reason: 'no valid steps' }); continue; }
@@ -440,7 +440,7 @@ export class AiWorkforce {
       const plan = {
         deliverable, steps, subtasks,
         analysis, strategy, rationale,
-        reviewer: pickReviewer(assignee, PROFESSION_PERMISSIONS[str(j.reviewer, '').toLowerCase()] ? str(j.reviewer).toLowerCase() : null),
+        reviewer: pickReviewer(assignee, ALL_ROLE_PERMISSIONS[str(j.reviewer, '').toLowerCase()] ? str(j.reviewer).toLowerCase() : null),
         source: 'ai', model: out.model, rejected,
         degraded: out.degraded || [], toolCalls: arr(out.toolCalls).length
       };
@@ -480,7 +480,7 @@ export class AiWorkforce {
       ws.tasks.addEvidence(taskId, { kind: 'user-approval', title: 'User approved ' + userApprovedTools.join(', '), tools: userApprovedTools, approvedBy: (opts && opts.approvedBy) || 'user' });
     }
     if (needsTaskApproval && !task.approval) {
-      const by = PROFESSION_PERMISSIONS[approver] && PROFESSION_PERMISSIONS[approver].includes('task.approve') && approver !== assignee ? approver : (assignee === 'ceo' ? 'project-manager' : 'ceo');
+      const by = permissionsFor(approver).includes('task.approve') && approver !== assignee ? approver : (assignee === 'ceo' ? 'project-manager' : 'ceo');
       ws.tasks.approve(taskId, by, ws.time);
     }
   }
@@ -662,7 +662,7 @@ export class AiWorkforce {
     const task = ws.tasks.getTask(taskId);
     if (!task) return;
     const approver = (opts && opts.approver) || (assignee === 'project-manager' ? 'ceo' : 'project-manager');
-    const by = PROFESSION_PERMISSIONS[approver] && PROFESSION_PERMISSIONS[approver].includes('task.approve') && approver !== assignee ? approver : (assignee === 'ceo' ? 'project-manager' : 'ceo');
+    const by = permissionsFor(approver).includes('task.approve') && approver !== assignee ? approver : (assignee === 'ceo' ? 'project-manager' : 'ceo');
     if (info.needsTaskApproval && !task.approval) ws.tasks.approve(taskId, by, ws.time);
     info.sensitive.filter(t => approvals && approvals[t]).forEach(tool => {
       ws.tasks.addEvidence(taskId, { kind: 'user-approval', title: 'User approved ' + tool, tools: [tool], approvedBy: (opts && opts.approvedBy) || 'user' });

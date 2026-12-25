@@ -61,22 +61,25 @@ export function withScenarioStages(baseStages, domain) {
   });
 }
 
-/* Full visible stage list for the live scenario timeline. */
-export function scenarioTimeline(stageDefs) {
+/* Full visible stage list for the live scenario timeline. The optional
+   roleRoom/chief/coordinator hooks let an API-generated blueprint supply its
+   own staff ids and rooms; the static defaults stay exactly as before. */
+export function scenarioTimeline(stageDefs, roleRoom = null, chiefRole = 'ceo', coordinatorRole = 'project-manager') {
+  const chief = chiefRole || 'ceo', coordinator = coordinatorRole || 'project-manager';
+  const roomFor = (role) => (typeof roleRoom === 'function' && roleRoom(role)) || (
+    role === 'ai-researcher' || role === 'software-engineer' ? 'rnd'
+      : role === 'marketing-lead' ? 'marketing'
+        : role === 'finance-lead' ? 'finance'
+          : role === 'customer-success-lead' ? 'support'
+            : role === 'project-manager' || role === 'ux-designer' || role === '3d-artist' ? 'product' : 'ceo'
+  );
   const list = [
-    { key: 'intake', title: 'Idea intake & opportunity brief', role: 'ceo', room: 'ceo' },
-    { key: 'plan', title: 'PM breaks the brief into room tasks & transfers', role: 'project-manager', room: 'product' }
+    { key: 'intake', title: 'Idea intake & opportunity brief', role: chief, room: roomFor(chief) },
+    { key: 'plan', title: 'PM breaks the brief into room tasks & transfers', role: coordinator, room: roomFor(coordinator) }
   ];
   for (const st of stageDefs || []) {
-    list.push({
-      key: st.key, title: st.title, role: st.role,
-      room: st.role === 'ai-researcher' || st.role === 'software-engineer' ? 'rnd'
-        : st.role === 'marketing-lead' ? 'marketing'
-          : st.role === 'finance-lead' ? 'finance'
-            : st.role === 'customer-success-lead' ? 'support'
-              : st.role === 'project-manager' || st.role === 'ux-designer' || st.role === '3d-artist' ? 'product' : 'ceo'
-    });
+    list.push({ key: st.key, title: st.title, role: st.role, room: roomFor(st.role) });
   }
-  list.push({ key: 'report', title: 'CEO final decision pack & launch gate', role: 'ceo', room: 'ceo' });
+  list.push({ key: 'report', title: 'Final decision pack & launch gate', role: chief, room: roomFor(chief) });
   return list;
 }

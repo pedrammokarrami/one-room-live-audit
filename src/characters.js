@@ -550,6 +550,24 @@ export class CharacterSystem {
     };
   }
 
+  /* Load the full-resolution prototype of the hero identity and swap it onto
+     one character without changing identity, phase, face state or tools. */
+  async upgradeCharacterDetail(char, level = 'high') {
+    if (!this.rb || !this.rb.ready || !char) return false;
+    if (char.rbModel !== this.rb.heroDetail.name) return false;
+    if (char.detailLevel === level) return true;
+    if (char.detailWanted === level && char.detailLoading) return false;
+    char.detailWanted = level;
+    char.detailLoading = true;
+    try {
+      const proto = await this.rb.loadDetailProto(level);
+      if (!proto || char.detailWanted !== level) return false;
+      return this.rb.swapCharacterDetail(char, level);
+    } finally {
+      char.detailLoading = false;
+    }
+  }
+
   setIdentityPalette(char, identity) {
     if (this.rb && this.rb.ready) return this.rb.setIdentityPalette(char, identity);
     if (!char || !char.model) return;

@@ -39,12 +39,51 @@ export const WORLD_ROLE_PERMISSIONS = {
   'customer-success-lead': ['research', 'repo.read', 'knowledge']
 };
 
+/* Unified role registry (08A): one place the planner, assignee choice, subtask
+   and reviewer gates read from. The ten Mission 06 roles above stay untouched
+   and `WorkSystem.workers()` continues to report exactly those ten; the three
+   Startup World leads are first-class roles in the same registry. */
+export const ALL_ROLE_PERMISSIONS = Object.assign({}, PROFESSION_PERMISSIONS, WORLD_ROLE_PERMISSIONS);
+
+const ROLE_CAPABILITIES = {
+  ceo: { canAssign: true, canReview: true, canSubtask: true, canApprove: true, canSpend: true, canPublish: true },
+  'project-manager': { canAssign: true, canReview: true, canSubtask: true, canApprove: true, canSpend: false, canPublish: false },
+  'qa-engineer': { canAssign: true, canReview: true, canSubtask: true, canApprove: false, canSpend: false, canPublish: false },
+  'marketing-lead': { canAssign: false, canReview: true, canSubtask: true, canApprove: false, canSpend: false, canPublish: false, specialist: 'market' },
+  'finance-lead': { canAssign: false, canReview: true, canSubtask: true, canApprove: false, canSpend: true, canPublish: false, specialist: 'cost' },
+  'customer-success-lead': { canAssign: false, canReview: true, canSubtask: true, canApprove: false, canSpend: false, canPublish: false, specialist: 'customer' }
+};
+
+export function roleRegistry(profileId = null) {
+  const ids = Object.keys(ALL_ROLE_PERMISSIONS);
+  if (profileId) {
+    if (!ALL_ROLE_PERMISSIONS[profileId]) {
+      // Unknown role: no permissions and no capabilities (never silently a reader).
+      return { id: profileId, known: false, permissions: [], canAssign: false, canReview: false, canSubtask: false, canApprove: false, canSpend: false, canPublish: false, specialist: null };
+    }
+    const cap = ROLE_CAPABILITIES[profileId] || { canAssign: false, canReview: true, canSubtask: true, canApprove: false, canSpend: false, canPublish: false };
+    return Object.assign({ id: profileId, known: true, permissions: ALL_ROLE_PERMISSIONS[profileId].slice() }, cap);
+  }
+  return ids.map((id) => roleRegistry(id));
+}
+
 export function permissionsFor(profileId) {
   if (!profileId) return [];
-  if (PROFESSION_PERMISSIONS[profileId]) return PROFESSION_PERMISSIONS[profileId];
-  if (WORLD_ROLE_PERMISSIONS[profileId]) return WORLD_ROLE_PERMISSIONS[profileId];
-  return ['repo.read'];
+  if (ALL_ROLE_PERMISSIONS[profileId]) return ALL_ROLE_PERMISSIONS[profileId];
+  return [];
 }
+
+/* Register API-blueprint roles in the same permission registry the TaskSystem
+   and Engine use. Existing built-in roles keep their authored permissions. */
+export function registerRolePermissions(profileId, permissions = [], capabilities = {}) {
+  if (!profileId) return false;
+  const list = Array.from(new Set((Array.isArray(permissions) ? permissions : []).map(String).filter(Boolean)));
+  ALL_ROLE_PERMISSIONS[profileId] = list;
+  ROLE_CAPABILITIES[profileId] = Object.assign({ canAssign: false, canReview: true, canSubtask: true, canApprove: false, canSpend: false, canPublish: false }, capabilities || {});
+  return true;
+}
+
+export function isKnownRole(profileId) { return !!ALL_ROLE_PERMISSIONS[profileId]; }
 
 /* Fetch a file from the repository this page is served from (same origin),
    with a timeout and cancellation. */

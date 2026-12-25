@@ -16,6 +16,13 @@
    ========================================================= */
 
 export const TASK_STATES = ['open', 'assigned', 'working', 'blocked', 'submitted', 'reviewing', 'completed', 'failed', 'cancelled'];
+
+/* Stable FNV-1a hash used for versioned deliverable content. */
+function fnvHash(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return ('00000000' + h.toString(16)).slice(-8);
+}
 const MAX_LOG = 240;
 const MAX_KNOWLEDGE = 120;
 const MAX_TASKS = 200;
@@ -231,11 +238,86 @@ export class TaskSystem {
   addDeliverable(taskId, deliverable) {
     const task = this.getTask(taskId);
     if (!task || !deliverable) return null;
-    const d = Object.assign({ id: 'D-' + (task.deliverables.length + 1), at: +(this.time || 0).toFixed(1) }, deliverable);
+    const kind = String(deliverable.kind || deliverable.path || 'deliverable');
+    const prevVersions = task.deliverables.filter((d) => String(d.kind || d.path || 'deliverable') === kind);
+    const version = deliverable.version || (prevVersions.reduce((n, d) => Math.max(n, d.version || 1), 0) + 1);
+    const content = JSON.stringify(deliverable.data !== undefined ? deliverable.data : (deliverable.summary || deliverable.file || ''));
+    const hash = deliverable.hash || fnvHash(content + '|' + kind + '|v' + version);
+    const d = Object.assign({
+      id: 'D-' + (task.deliverables.length + 1), at: +(this.time || 0).toFixed(1)
+    }, deliverable, {
+      kind, version, projectId: deliverable.projectId || (task.context && task.context.projectId) || 'petros-labs',
+      taskId, owner: deliverable.owner || task.claimedBy || task.assignee || null,
+      source: deliverable.source || (deliverable.data && deliverable.data.source) || null,
+      hash, time: +(this.time || 0).toFixed(1), reviewer: null, decision: null
+    });
+    // A new version of an already-reviewed deliverable invalidates the old
+    // review: the reviewer must accept the new hash before completion (09A).
+    if (task.review && task.review.accepted && prevVersions.length) {
+      task.review = null;
+      d.reReviewRequired = true;
+      this._log({ taskId, employee: d.owner, action: 're-review-required', detail: kind + ' v' + version });
+    }
     task.deliverables.push(d);
     this._touch(task);
-    this._log({ taskId, employee: task.claimedBy || task.assignee, action: 'deliverable', detail: String(deliverable.kind || deliverable.path || '') });
+    this._log({ taskId, employee: task.claimedBy || task.assignee, action: 'deliverable', detail: kind + ' v' + version + ' · ' + hash });
     return d;
+  }
+
+  /* Verify a versioned deliverable: a missing file, a content hash that differs
+     from the recorded hash (tamper) or a self-approval all block completion. */
+  verifyDeliverable(taskId, deliverableId, { fileExists = true, contentHash = null, by = null, accept = false, note = '' } = {}) {
+    const task = this.getTask(taskId);
+    const d = task && task.deliverables.find((x) => x.id === deliverableId);
+    if (!d) return null;
+    d.requireFile = true;
+    d.fileExists = !!fileExists;
+    d.verifiedAt = +(this.time || 0).toFixed(1);
+    d.verifiedBy = by || null;
+    if (contentHash) d.actualHash = String(contentHash);
+    d.tampered = !!(d.hash && d.actualHash && d.actualHash !== d.hash);
+    d.selfApproved = !!(by && d.owner && by === d.owner && accept);
+    if (accept) d.decision = { accepted: true, by: by || null, note: String(note || ''), at: +(this.time || 0).toFixed(1) };
+    this._touch(task);
+    this._log({ taskId, employee: by, action: 'deliverable-verified', detail: `${d.kind} v${d.version} file=${d.fileExists} tampered=${d.tampered} self=${d.selfApproved}` });
+    return d;
+  }
+
+  /* Unified diff between two text deliverables (or consecutive versions). */
+  deliverableDiff(taskId, fromVersion = null, toVersion = null) {
+    const task = this.getTask(taskId);
+    if (!task || !task.deliverables.length) return null;
+    const versions = task.deliverables.slice().sort((a, b) => (a.version || 1) - (b.version || 1));
+    const to = toVersion ? versions.find((d) => d.version === toVersion) : versions[versions.length - 1];
+    if (!to) return null;
+    const from = fromVersion ? versions.find((d) => d.version === fromVersion) : versions[Math.max(0, versions.indexOf(to) - 1)];
+    const textOf = (d) => !d ? '' : String(d.data && d.data.text !== undefined ? d.data.text : (d.summary || ''));
+    const a = textOf(from).split('\n'), b = textOf(to).split('\n');
+    const lines = [];
+    const max = Math.max(a.length, b.length);
+    for (let i = 0; i < max; i++) {
+      if (a[i] === b[i]) { if (a[i] !== undefined) lines.push('  ' + a[i]); }
+      else {
+        if (a[i] !== undefined) lines.push('- ' + a[i]);
+        if (b[i] !== undefined) lines.push('+ ' + b[i]);
+      }
+    }
+    return {
+      taskId, kind: to.kind, from: from ? { id: from.id, version: from.version, hash: from.hash } : null,
+      to: { id: to.id, version: to.version, hash: to.hash }, changed: lines.filter((l) => l[0] === '+' || l[0] === '-').length,
+      diff: lines.join('\n')
+    };
+  }
+
+  exportDeliverable(taskId, deliverableId = null) {
+    const task = this.getTask(taskId);
+    if (!task || !task.deliverables.length) return null;
+    const d = deliverableId ? task.deliverables.find((x) => x.id === deliverableId) : task.deliverables[task.deliverables.length - 1];
+    if (!d) return null;
+    return {
+      filename: `${taskId}-${String(d.kind || 'deliverable').replace(/[^a-z0-9_-]+/gi, '-')}-v${d.version || 1}.json`,
+      record: JSON.parse(JSON.stringify(d)), taskId, title: task.title
+    };
   }
 
   addEvidence(taskId, evidence) {
@@ -326,6 +408,15 @@ export class TaskSystem {
     if (!task.evidence.length) missing.push('no evidence');
     if (!task.review || !task.review.accepted) missing.push('no accepted review');
     if (task.review && task.review.reviewer === task.assignee) missing.push('self review');
+    // Versioned deliverables (09A): only enforced when a deliverable carries the
+    // strict metadata, so the existing lightweight tasks keep their contract.
+    for (const d of task.deliverables) {
+      const strict = d && (d.requireFile || d.file !== undefined || d.hash && (d.actualHash !== undefined || d.selfApproved !== undefined || d.decision));
+      if (!strict) continue;
+      if (d.fileExists === false || (d.requireFile && !d.fileExists)) missing.push('deliverable file missing: ' + d.id);
+      if (d.tampered || (d.hash && d.actualHash && d.actualHash !== d.hash)) missing.push('deliverable content tampered: ' + d.id);
+      if (d.selfApproved || (d.decision && d.decision.by && d.owner && d.decision.by === d.owner)) missing.push('self approval: ' + d.id);
+    }
     return missing;
   }
   complete(taskId, by, { time = 0 } = {}) {

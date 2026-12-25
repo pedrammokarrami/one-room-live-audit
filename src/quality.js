@@ -15,24 +15,24 @@ export const PROFILE_IDS = ['low', 'medium', 'high'];
 export const PROFILES = {
   low: {
     id: 'low', label: 'Low', rank: 0,
-    blurb: 'Mobile first: baked-looking contact shadows, no screen-space passes.',
+    blurb: 'Mobile first: editorial film grade, SMAA edges, matte tactile materials, no screen-space AO.',
     pixelRatio: { base: 0.95, max: 1.0 },
-    shadows: { mapSize: 1024, type: 'PCFSoftShadowMap', radius: 1.1, bias: -0.0007, normalBias: 0.055, npcCasters: 3 },
+    shadows: { mapSize: 1024, type: 'PCFSoftShadowMap', radius: 1.4, bias: -0.0006, normalBias: 0.06, npcCasters: 4 },
     ao: { mode: 'off' },
     bloom: { enabled: false, strength: 0, radius: 0, threshold: 1 },
-    grade: { enabled: false, contrast: 1, saturation: 1, lift: 0 },
-    smaa: false,
-    environment: { size: 128, sigma: 0.035, intensity: 0.95 },
-    contactShadows: { enabled: true, opacity: 0.5, reach: 0.66, y: 0.006 },
-    npcContactShadows: { enabled: true, opacity: 0.5, size: 0.52 },
+    grade: { enabled: true, contrast: 1.055, saturation: 1.05, lift: 0.003, gamma: 1.0, vignette: 0.16, grain: 0.022, shadowTint: [0.97, 1.0, 1.04], highlightTint: [1.05, 1.01, 0.96] },
+    smaa: true,
+    environment: { size: 128, sigma: 0.035, intensity: 0.92 },
+    contactShadows: { enabled: true, opacity: 0.56, reach: 0.7, y: 0.006 },
+    npcContactShadows: { enabled: true, opacity: 0.56, size: 0.55 },
     glass: { transmission: false, dirt: true },
-    texture: { scale: 0.5, anisotropy: 4, roughnessMaps: false },
-    // Two cove fixtures stay on even on the phone tier: without any interior
-    // artificial light the ceiling and the far half of the room go unreadably
-    // dark, and two unshadowed point lights cost far less than an area light.
-    lights: { area: false, areaIntensity: 0, cove: 2, bounce: 0, interiorFill: 1.7 },
-    shafts: { enabled: true, opacityScale: 0.75, dust: false },
-    cast: { maxNpc: 16, shadowCastLimit: 4 },
+    texture: { scale: 0.75, anisotropy: 8, roughnessMaps: true },
+    // Three cove fixtures and one upward bounce stay on even on the phone tier:
+    // without any interior artificial light the far half of the room goes
+    // unreadably dark, and four unshadowed lights cost far less than an area light.
+    lights: { area: false, areaIntensity: 0, cove: 3, bounce: 1, interiorFill: 1.2 },
+    shafts: { enabled: true, opacityScale: 0.85, dust: false },
+    cast: { maxNpc: 16, shadowCastLimit: 6 },
     decor: { detailCull: 9 }
   },
   medium: {
@@ -42,7 +42,7 @@ export const PROFILES = {
     shadows: { mapSize: 2048, type: 'PCFSoftShadowMap', radius: 2.0, bias: -0.0005, normalBias: 0.045, npcCasters: 6 },
     ao: { mode: 'gtao', blendIntensity: 0.85, radius: 0.34, distanceExponent: 1.4, thickness: 0.6, scale: 1.0, samples: 10, denoise: { lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 8, rings: 2, samples: 12 } },
     bloom: { enabled: true, strength: 0.055, radius: 0.28, threshold: 2.4 },
-    grade: { enabled: true, contrast: 1.035, saturation: 1.03, lift: 0.004 },
+    grade: { enabled: true, contrast: 1.06, saturation: 1.07, lift: 0.002, gamma: 1.0, vignette: 0.19, grain: 0.024, shadowTint: [0.965, 1.0, 1.045], highlightTint: [1.055, 1.012, 0.955] },
     smaa: true,
     environment: { size: 256, sigma: 0.025, intensity: 1.0 },
     contactShadows: { enabled: true, opacity: 0.55, reach: 0.7, y: 0.006 },
@@ -60,7 +60,7 @@ export const PROFILES = {
     shadows: { mapSize: 4096, type: 'PCFSoftShadowMap', radius: 3.0, bias: -0.00045, normalBias: 0.04, npcCasters: 12 },
     ao: { mode: 'gtao', blendIntensity: 1.0, radius: 0.45, distanceExponent: 1.6, thickness: 0.75, scale: 1.05, samples: 16, denoise: { lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 10, rings: 2, samples: 16 } },
     bloom: { enabled: true, strength: 0.075, radius: 0.32, threshold: 2.2 },
-    grade: { enabled: true, contrast: 1.05, saturation: 1.04, lift: 0.003 },
+    grade: { enabled: true, contrast: 1.07, saturation: 1.08, lift: 0.002, gamma: 1.0, vignette: 0.22, grain: 0.028, shadowTint: [0.96, 1.0, 1.05], highlightTint: [1.06, 1.014, 0.95] },
     smaa: true,
     environment: { size: 256, sigma: 0.02, intensity: 1.05 },
     contactShadows: { enabled: true, opacity: 0.58, reach: 0.72, y: 0.006 },
@@ -170,6 +170,7 @@ export function describeProfile(profile) {
   f.push(profile.shadows.mapSize + '² shadows');
   if (profile.ao.mode !== 'off') f.push(profile.ao.mode.toUpperCase());
   if (profile.bloom.enabled) f.push('bloom');
+  if (profile.grade.enabled) f.push('film grade');
   if (profile.smaa) f.push('SMAA');
   f.push('IBL ' + profile.environment.size + '²');
   if (profile.contactShadows.enabled) f.push('contact AO');

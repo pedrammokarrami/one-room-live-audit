@@ -265,6 +265,26 @@ export function createFurnitureKit(mats, screenManager) {
   K.desk = function (parent, o = {}) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0, w = o.w || 1.75, d = o.d || 0.8, h = o.h || 0.75;
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
+    if (Array.isArray(o.workstations)) {
+      const hasKeyboard = o.accessories !== false;
+      const laptop = o.monitors === 'laptop';
+      const keyboardZ = laptop ? 0.12 : 0.2;
+      const worldPoint = (lx, ly, lz) => ({
+        x: x + lx * Math.cos(ry) + lz * Math.sin(ry),
+        y: ly,
+        z: z - lx * Math.sin(ry) + lz * Math.cos(ry)
+      });
+      o.workstations.push({
+        x, z, ry, deskTopY: h,
+        keyboard: hasKeyboard ? {
+          left: worldPoint(-0.075, h + 0.055, keyboardZ),
+          right: worldPoint(0.075, h + 0.055, keyboardZ),
+          center: worldPoint(0, h + 0.055, keyboardZ)
+        } : null,
+        mouse: hasKeyboard && !laptop ? worldPoint(0.30, h + 0.055, 0.22) : null,
+        screen: worldPoint(0, h + 0.45, -d * 0.18)
+      });
+    }
     const topMat = K.matOf(o.top || 'walnut');
     const legMat = K.matOf(o.base || 'blackMetal');
     const bodyMat = K.matOf(o.body || o.top || 'walnut');
@@ -372,6 +392,7 @@ export function createFurnitureKit(mats, screenManager) {
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     screen.position.set(0, 0, 0.019); g.add(screen);
     if (o.interaction) screen.userData.interaction = o.interaction;
+    if (o.item) { o.item.mesh = screen; screen.userData.screenItem = o.item; }
     if (o.stand) {
       const baseY = (o.standBaseY !== undefined) ? o.standBaseY : y - h / 2 - 0.24;
       // Coordinates below are in this group's local space (origin = screen centre).
@@ -402,11 +423,21 @@ export function createFurnitureKit(mats, screenManager) {
     if (o.spec) {
       const item = screenManager.create(o.spec); if (o.screens) o.screens.push(item);
       mat = mats.screenPanel(item.texture, { intensity: o.glow ?? 1.2 });
-      if (o.interaction) { /* caller handles */ }
       g.userData.screenItem = item;
+      if (!o.interaction) {
+        o.interaction = K.screenInteraction(item, Object.assign({}, o.spec, { title: o.spec.title || 'Live Laptop' }), o.deptName || o.spec.subtitle || 'LAPTOP');
+      }
     } else mat = mats.screenOff;
     const scr = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.9, sh * 0.88), mat); scr.position.set(0, sh / 2 + 0.005, 0.0075); lid.add(scr);
-    if (o.interaction) scr.userData.interaction = o.interaction;
+    if (o.interaction) {
+      scr.userData.interaction = o.interaction;
+      const it = g.userData.screenItem;
+      if (it) {
+        o.interaction.screenId = it.id; o.interaction.screenItem = it; o.interaction.liveBoard = true;
+        scr.userData.screenItem = it;
+      }
+      if (g.userData.screenItem) g.userData.screenItem.mesh = scr;
+    }
     g.userData.screen = scr;
     return g;
   };
@@ -434,7 +465,24 @@ export function createFurnitureKit(mats, screenManager) {
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     // Every chair is a seat: anchor at the shell, facing the chair's +Z, and
     // the height of the surface a sitter's hips rest on (the shell's top).
-    if (typeof o.seat === 'function') o.seat(x, z, ry, o.seatKind || (o.high ? 'executive' : 'office'), 0.495);
+    // Seat slightly forward/back from the shell centre so a seated back clears
+    // the backrest without perching on the front edge.
+    if (typeof o.seat === 'function') {
+      const sx = x + 0.02 * Math.sin(ry), sz = z + 0.02 * Math.cos(ry);
+      o.seat(sx, sz, ry, o.seatKind || (o.high ? 'executive' : 'office'), 0.495, {
+        family: 'task-chair', halfWidth: 0.265, cushionHalfWidth: 0.25, depth: 0.51,
+        cushionTop: 0.495, frontZ: 0.275, backZ: -0.22, backHeight: h + 0.06,
+        armHalf: o.arms !== false ? 0.30 : null, armY: 0.705, armWidth: 0.07,
+        footDepth: 0.30, high: !!o.high, backAngle: -0.13
+      });
+    }
+    // A chair is a solid object in the room: characters and the visitor cannot
+    // walk through its shell. The sitter is held on the anchor, so the collision
+    // box only blocks paths and approaching people.
+    if (o.ctx && o.ctx.col && o.col !== false) {
+      const cx = x - 0.02 * Math.sin(ry), cz = z - 0.02 * Math.cos(ry);
+      o.ctx.col(cx, cz, 0.32, 0.32, ry);
+    }
     if (o.star !== false) {
       for (let i = 0; i < 5; i++) {
         const a = i * Math.PI * 2 / 5 + 0.3; const leg = new THREE.Group(); leg.rotation.y = a; g.add(leg);
@@ -483,9 +531,15 @@ export function createFurnitureKit(mats, screenManager) {
 
   K.armchair = function (parent, o = {}) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0, w = o.w || 0.86;
-    // A chair is a seat: register where a sitter's hips rest (the cushion, a
-    // little back toward the backrest), the facing and the cushion top height.
-    if (typeof o.seat === 'function') o.seat(x - 0.06 * Math.sin(ry), z - 0.06 * Math.cos(ry), ry, 'armchair', 0.625);
+    // A chair is a seat: register where a sitter's hips rest (the cushion
+    // centre, the same point the seated pelvis is aligned to), the facing and
+    // the cushion top height.
+    if (typeof o.seat === 'function') o.seat(x + 0.04 * Math.sin(ry), z + 0.04 * Math.cos(ry), ry, 'armchair', 0.625, {
+      family: 'lounge-armchair', halfWidth: w / 2, cushionHalfWidth: (w - 0.2) / 2, depth: 0.67,
+      cushionTop: 0.625, frontZ: 0.375, backZ: -0.30, backHeight: 0.62,
+      armHalf: w / 2, armY: 0.79, armWidth: 0.07, footDepth: 0.38, high: true,
+      backAngle: -0.15, pillow: o.pillow ? { side: o.pillowSide || 1, half: 0.18 } : null
+    });
     const fab = K.matOf(o.fabric || 'fabricCream'); const wood = K.matOf(o.wood || 'walnut'); const legMat = K.matOf(o.legs || 'brass');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     // frame sides
@@ -553,8 +607,15 @@ export function createFurnitureKit(mats, screenManager) {
     if (typeof o.seat === 'function') {
       const cs = Math.cos(ry), sn = Math.sin(ry);
       for (let i = 0; i < seats; i++) {
-        const lx = -width / 2 + armW + cw * (i + 0.5), lz = 0.02;
-        o.seat(x + lx * cs + lz * sn, z - lx * sn + lz * cs, ry, 'sofa', 0.52);
+        const lx = -width / 2 + armW + cw * (i + 0.5), lz = 0.09;
+        o.seat(x + lx * cs + lz * sn, z - lx * sn + lz * cs, ry, 'sofa', 0.52, {
+          family: 'sofa', halfWidth: width / 2, cushionHalfWidth: (cw - 0.025) / 2, depth: depth - 0.28,
+          cushionTop: 0.52, frontZ: 0.09 + (depth - 0.28) / 2, backZ: -0.21, backHeight: 0.52,
+          armHalf: width / 2, armY: 0.795, armWidth: armW, footDepth: 0.42, high: false,
+          backAngle: -0.12, cushionIndex: i, cushionCount: seats,
+          pillow: { side: i === 0 ? -1 : (i === seats - 1 ? 1 : 0), half: 0.2 },
+          chaise: !!o.chaise
+        });
       }
     }
     return g;
@@ -639,7 +700,17 @@ export function createFurnitureKit(mats, screenManager) {
       // registered with the transform applied (anchor, facing, approach).
       if (typeof o.seat === 'function') {
         const cs = Math.cos(ry), sn = Math.sin(ry);
-        o.seat(x + px * cs + pz * sn, z - px * sn + pz * cs, ry + rot, 'meeting', 0.495);
+        const sx = px + 0.02 * Math.sin(rot), sz = pz + 0.02 * Math.cos(rot);
+        o.seat(x + sx * cs + sz * sn, z - sx * sn + sz * cs, ry + rot, 'meeting', 0.495, {
+          family: 'conference-chair', halfWidth: 0.265, cushionHalfWidth: 0.25, depth: 0.51,
+          cushionTop: 0.495, frontZ: 0.275, backZ: -0.22, backHeight: 0.66,
+          armHalf: null, armY: null, footDepth: 0.30, high: false, backAngle: -0.13
+        });
+      }
+      if (o.ctx && o.ctx.col && o.col !== false) {
+        const cs = Math.cos(ry), sn = Math.sin(ry);
+        const lx = px - 0.02 * Math.sin(rot), lz = pz - 0.02 * Math.cos(rot);
+        o.ctx.col(x + lx * cs + lz * sn, z - lx * sn + lz * cs, 0.32, 0.32, ry + rot);
       }
       if (o.settings !== false) {
         // notebook (in front of the sitter, toward the table) and water glass (to their right)
@@ -683,15 +754,17 @@ export function createFurnitureKit(mats, screenManager) {
      SCREENS, BOARDS & WALLS
      ===================================================== */
   K.screenInteraction = function (item, spec, kicker = 'DISPLAY') {
-    return {
+    const inter = {
       title: spec.title || 'Live Display', kicker: kicker || 'DISPLAY',
-      description: spec.description || 'A live display connected to the room’s operating system. Engage it to cycle through its views.',
-      metrics: spec.metrics || [['Display', 'Live'], ['Feed', 'Secure'], ['View', '01']],
+      description: spec.description || 'A live board connected to the room’s real state: tasks, workflow, team and recorded outputs. Select it to zoom in and check the process.',
+      metrics: spec.metrics || [['Display', 'Live'], ['Feed', 'Live room state'], ['View', '01']],
+      screenId: item.id, screenItem: item, liveBoard: true,
       onUse: (api) => {
         if (api && api.screenManager) api.screenManager.cycle(item.id);
-        return 'Display switched to view ' + (item.variant + 1) + '.';
+        return 'Board view advanced to 0' + (item.variant + 1) + '.';
       }
     };
+    return inter;
   };
 
   K.displayWall = function (parent, o = {}) {
@@ -709,8 +782,11 @@ export function createFurnitureKit(mats, screenManager) {
       if (o.screens) o.screens.push(item);
       const mat = mats.screenPanel(item.texture, { intensity: o.glow ?? 1.15 });
       const scr = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); scr.position.set(0, cy, 0.016); g.add(scr);
+      const inter = o.interaction || K.screenInteraction(item, o.spec || { title: 'Live Wall' }, o.kicker || (o.spec && o.spec.subtitle) || 'DISPLAY');
+      inter.screenId = item.id; inter.screenItem = item; inter.liveBoard = true;
+      item.mesh = scr;
       scr.userData.screenItem = item;
-      scr.userData.interaction = o.interaction || K.screenInteraction(item, o.spec || { title: 'Live Wall' }, o.kicker || (o.spec && o.spec.subtitle) || 'DISPLAY');
+      scr.userData.interaction = inter;
       g.userData.screenItem = item; g.userData.screen = scr;
       // subtle screen backing glow line
       const halo = K.add(g, K.box(w + 0.36, 0.03, 0.035, K.glowMat(accent, 0.95), false, false), 0, cy - h / 2 - 0.105, 0.01);
@@ -743,11 +819,26 @@ export function createFurnitureKit(mats, screenManager) {
     const x = o.x || 0, z = o.z || 0, y = o.y || 1.55, w = o.w || 1.9, h = o.h || 1.2, ry = o.ry || 0;
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     const frameMat = K.matOf(o.frame || 'blackMetal');
-    const tex = K.boardTexture({ style: o.style || 'ideas', accent: o.accent || '#f09a63', title: o.title || 'WORKING BOARD', seed: o.seed || 1 });
-    const boardMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.34, metalness: 0.02, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.1, envMapIntensity: 0.7 });
+    // Live whiteboard: drawn by ScreenManager from real room state, with the
+    // same board material so it reads as an authored whiteboard in the room.
+    const spec = {
+      kind: 'board', boardStyle: o.style || 'ideas', title: o.title || 'WORKING BOARD',
+      subtitle: o.subtitle || o.deptName || 'LIVE BOARD', accent: o.accent || '#f09a63', style: 'light',
+      dept: o.deptName || null, world: !!o.world, roomId: o.roomId || null,
+      identityId: o.identityId || null, deptId: o.deptId || null
+    };
+    const item = screenManager.create(spec);
+    if (o.screens) o.screens.push(item);
+    const tex = item.texture;
+    const boardMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.42, metalness: 0.02, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.14, envMapIntensity: 0.65 });
     // backing / magnetic surface
     K.add(g, K.rbox(w + 0.08, h + 0.08, 0.035, 0.015, mats.whiteLacquer, true, true, 2), 0, y, -0.022);
     const surf = new THREE.Mesh(new THREE.PlaneGeometry(w, h), boardMat); surf.position.set(0, y, 0.002); g.add(surf);
+    surf.userData.screenItem = item;
+    surf.userData.interaction = o.interaction || K.screenInteraction(item, Object.assign({}, spec, { title: o.title || 'Live Board' }), o.deptName || 'LIVE BOARD');
+    surf.userData.interaction.screenId = item.id; surf.userData.interaction.screenItem = item; surf.userData.interaction.liveBoard = true;
+    item.mesh = surf;
+    g.userData.screenItem = item; g.userData.screen = surf;
     // slim frame
     K.add(g, K.box(w + 0.1, 0.028, 0.05, frameMat), 0, y + h / 2 + 0.036, 0.0);
     K.add(g, K.box(w + 0.1, 0.028, 0.05, frameMat), 0, y - h / 2 - 0.036, 0.0);
@@ -760,11 +851,8 @@ export function createFurnitureKit(mats, screenManager) {
       const mm = new THREE.MeshStandardMaterial({ color: c, roughness: 0.55 });
       const m = K.add(g, K.cyl(0.011, 0.011, 0.13, 8, mm, false, false), -0.16 + i * 0.1, y - h / 2 - 0.074, 0.06, 0, 0, Math.PI / 2);
     });
-    // physical sticky notes for dimensionality
-    [['#f2d477', -0.3, 0.18], ['#eab3a0', 0.25, 0.08], ['#a9d4b6', 0.36, -0.25], ['#9cc3dd', -0.12, -0.3]].forEach(([c, sx, sy], i) => {
-      const nm = new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
-      const note = K.add(g, K.rbox(0.1, 0.1, 0.004, 0.002, nm, false, false), sx * w, y + sy * h + 0.08, 0.013, 0, 0, (i - 1.5) * 0.05);
-    });
+    // physical sticky notes are gone: the live board draws real sticky notes
+    // from the room state so nothing covers live content.
     if (o.stand !== false) {
       const legMat = K.matOf(o.legMat || 'steel');
       for (const s of [-1, 1]) K.add(g, K.cyl(0.018, 0.018, y + h / 2 + 0.04, 10, legMat), s * (w / 2 - 0.22), (y + h / 2 + 0.04) / 2, -0.05);
