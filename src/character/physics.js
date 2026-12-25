@@ -158,7 +158,22 @@ export class PhysicsWorld {
      Returns the resolved world position and what the controller saw. */
   moveCharacter(actor, dx, dy, dz) {
     actor.controller.computeColliderMovement(actor.collider, { x: dx, y: dy, z: dz }, this.queryFlags);
-    const mv = actor.controller.computedMovement();
+    let mv = actor.controller.computedMovement();
+    const wantH = Math.hypot(dx, dz);
+    const gotH = Math.hypot(mv.x, mv.z);
+    // A character resting on the floor can occasionally hit the controller's
+    // ground skin at time-of-impact 0 and get its horizontal move swallowed.
+    // When the only contact is the upward floor normal, retry the same step
+    // without the gravity sweep so walking never stalls for a frame.
+    if (wantH > 0.004 && gotH < wantH * 0.2 && actor.controller.numComputedCollisions() === 1) {
+      const c = actor.controller.computedCollision(0);
+      const n = c && c.normal1;
+      if (n && n.y > 0.85) {
+        actor.controller.computeColliderMovement(actor.collider, { x: dx, y: 0, z: dz }, this.queryFlags);
+        const mv2 = actor.controller.computedMovement();
+        if (Math.hypot(mv2.x, mv2.z) > gotH) mv = mv2;
+      }
+    }
     const t = actor.body.translation();
     const nx = t.x + mv.x, ny = t.y + mv.y, nz = t.z + mv.z;
     actor.body.setNextKinematicTranslation({ x: nx, y: ny, z: nz });

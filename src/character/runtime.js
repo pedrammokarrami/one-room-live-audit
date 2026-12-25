@@ -1104,7 +1104,7 @@ export class CharacterRuntime {
     ch.dialogueActive = true; ch.dialogueTalking = false; ch.talking = false;
     ch.dialogueLook = { x: faceX, z: faceZ };
     this.hold(ch);
-    this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, false);
+    this.faceYaw(ch, faceYawTo(ch.x, ch.z, faceX, faceZ) + Math.PI, true);
     // Keep the seated clip the person was already in: SitType and SitIdle have
     // different authored root orientations on the GLB rig, so switching a desk
     // worker to SitIdle would turn them ~90° away from the visitor.

@@ -1921,6 +1921,9 @@ function openNpcDialogue(ch) {
   dialogue.busy = false; dialogue.wasTalking = false; dialogue.genericUtt = null;
   dialogue.voiceOn = startupUI ? startupUI.ttsOn !== false : true;
   cam.mode = 'dialogue';
+  // Cut most of the way to the conversation framing at once: on a slow frame
+  // the first rendered dialogue frame must already be in front of the person.
+  updateDialogueCamera(0.35, true);
   try { roomAudio.duck(true); } catch (e) { /* audio optional */ }
   const quick = startupOrg ? startupOrg.dialogueQuick(profile) : ['Who are you?', 'What are you working on?'];
   dialogueUI.open({ name, title, room, quick, voiceOn: dialogue.voiceOn, status: dialogueStatusText(null) });
@@ -2023,7 +2026,7 @@ function _prefersReducedMotion() {
   try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
 }
 
-function updateDialogueCamera(dt) {
+function updateDialogueCamera(dt, snap = false) {
   const ch = dialogue.ch;
   if (!ch) { closeNpcDialogue(); return; }
   ch.group.updateMatrixWorld(true);
@@ -2046,7 +2049,7 @@ function updateDialogueCamera(dt) {
   }
   _dlgPos.set(chosen.x, chosen.y, chosen.z);
   _dlgLook.set(ch.x, _dlgTop.y - 0.08, ch.z);
-  const reduced = _prefersReducedMotion();
+  const reduced = snap || _prefersReducedMotion();
   const step = Math.min(0.1, Math.max(0.001, dt || 0.016));
   if (reduced) { dialogue.camPos.copy(_dlgPos); dialogue.camLook.copy(_dlgLook); }
   else {
