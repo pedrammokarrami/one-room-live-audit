@@ -1384,8 +1384,6 @@ export class StartupOrg {
       let root = wf.parentTaskId ? tasks.getTask(wf.parentTaskId) : null;
       let createdRoot = false;
       if (!root) {
-        await this._stageMark(wf, 'intake', { status: 'active', detail: 'CEO is reading the idea brief' }, stageOpts);
-        await lead();
         root = tasks.createTask({
           title: 'Product decision: ' + wf.title, objective: wf.brief, creator: chief, activity: 'focus',
           acceptance: ['all required workflow stages record their deliverables with evidence', 'every subtask has deliverables, evidence and an independent accepted review', 'the ' + chiefName + ' has received and closed the final decision pack'],
@@ -1399,6 +1397,8 @@ export class StartupOrg {
         this._markStep(wf, 'brief');
       }
       if (!wf.completedSteps.includes('intake')) {
+        await this._stageMark(wf, 'intake', { status: 'active', taskId: root.id, role: chief, room: chiefRoom, detail: 'CEO is reading the idea brief' }, stageOpts);
+        await lead();
         await this._stageMark(wf, 'intake', {
           status: 'done', taskId: root.id, role: chief, room: chiefRoom, source: 'ceo-brief',
           summary: 'Brief received; root task ' + root.id + ' assigned to ' + coordName
@@ -1409,7 +1409,7 @@ export class StartupOrg {
 
       /* 2 — PM breaks the brief down into the room plan, transferring each
          subtask to its owning department (real TaskSystem transfers). */
-      await this._stageMark(wf, 'plan', { status: 'active', role: coordinator, room: coordRoom, detail: 'PM is splitting the brief into room tasks' }, stageOpts);
+      await this._stageMark(wf, 'plan', { status: 'active', taskId: wf.parentTaskId, role: coordinator, room: coordRoom, detail: 'PM is splitting the brief into room tasks' }, stageOpts);
       await lead();
       let children = (tasks.getTask(wf.parentTaskId).children || []).map((id) => tasks.getTask(id)).filter(Boolean);
       if (!children.length) {
@@ -1439,7 +1439,7 @@ export class StartupOrg {
       }
       if (!wf.completedSteps.includes('plan')) {
         await this._stageMark(wf, 'plan', {
-          status: 'done', role: coordinator, room: coordRoom, source: 'pm-plan',
+          status: 'done', taskId: wf.parentTaskId, role: coordinator, room: coordRoom, source: 'pm-plan',
           summary: stageDefs.length + ' room tasks created and transferred; owners: ' + [...new Set(stageDefs.map((s) => s.role))].join(', ')
         }, stageOpts);
         this._markStep(wf, 'plan');
@@ -1936,6 +1936,7 @@ export class StartupOrg {
       company: clone(this.shared.company), vision: this.shared.vision, mission: this.shared.mission,
       priorities: clone(this.shared.priorities), decisions: clone(this.shared.decisions), products: clone(this.shared.products),
       budget: clone(this.shared.budget), businessPlan: clone(this.shared.businessPlan), customers: clone(this.shared.customers), market: clone(this.shared.market),
+      resources: clone(this.shared.resources || {}),
       documents: clone(this.shared.documents), knowledge: taskSnap.knowledge ? clone(taskSnap.knowledge) : { count: 0, items: [] },
       rooms: this.roomsSnapshot(), staff: this.staffSnapshot(),
       tasks: { counts: taskSnap.counts, total: st.tasks.total, completed: st.tasks.completed, open: st.tasks.open, deliverables: st.tasks.deliverables, evidence: st.tasks.evidence, recent: taskSnap.tasks.slice(-14).map((t) => ({ id: t.id, title: t.title, status: t.status, assignee: t.assignee, parent: t.parent, evidence: t.evidence.length, deliverables: t.deliverables.length })) },

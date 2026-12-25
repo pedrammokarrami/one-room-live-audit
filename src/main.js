@@ -1043,7 +1043,6 @@ function bindInput(canvas) {
   const appEl = document.getElementById('app');
   if (appEl) appEl.addEventListener('scroll', () => { if (appEl.scrollTop !== 0) appEl.scrollTop = 0; }, { passive: true });
   canvas.addEventListener('pointerdown', (ev) => {
-    if (!state.entered) return;
     if (cam.mode === 'tour') exitTour();
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
     drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, t: performance.now(), moved: 0, type: ev.pointerType };
@@ -1075,7 +1074,7 @@ function bindInput(canvas) {
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('wheel', (ev) => {
-    if (cam.mode !== 'orbit' || !state.entered) return;
+    if (cam.mode !== 'orbit') return;
     ev.preventDefault();
     orbit.dist = clamp(orbit.dist + ev.deltaY * 0.0024, 2.8, 8.2);
   }, { passive: false });
@@ -1859,7 +1858,7 @@ function findNpcByKey(nameOrId) {
 }
 
 function handleCanvasTap(clientX, clientY) {
-  if (!state.entered || dialogue.active || cam.mode !== 'orbit' || state.transitioning || state.introActive) return false;
+  if (dialogue.active || cam.mode !== 'orbit' || state.transitioning || state.introActive) return false;
   if (state.inspecting || ui.isInspectorOpen() || ui.isHelpOpen() || (boardUI && boardUI.isOpen())) return false;
   if (startupUI && startupUI.panelOpen) return false;
   const ch = pickNpcAt(clientX, clientY);
@@ -1895,7 +1894,7 @@ function dialogueSpeak(role, profile, text) {
 }
 
 function openNpcDialogue(ch) {
-  if (!ch || ch.isPlayer || dialogue.active || !state.entered || state.transitioning) return false;
+  if (!ch || ch.isPlayer || dialogue.active || state.transitioning) return false;
   if (cam.mode === 'tour') exitTour(true);
   if (cam.mode !== 'orbit') return false;
   const profile = ch.profile || null;
@@ -2979,7 +2978,13 @@ window.ONE_ROOM = {
   enter: () => onEnterRoom(),
   setIdentity: (id) => { if (!state.entered) return instantSwitch(id, 'all'); onIdentityClick(id); return true; },
   setDepartment: (deptId) => { if (!state.entered) return instantSwitch(state.identityId, deptId); onDepartmentClick(deptId); return true; },
-  switchInstant: instantSwitch,
+  switchInstant: (identityId, deptId) => {
+    const ok = instantSwitch(identityId, deptId);
+    // Programmatic layout switching exposes the room immediately (tests, presets
+    // and deep links); the interactive gate flow still owns first entry.
+    if (ok && !state.entered) { try { ui.hideGate(); } catch (e) { /* noop */ } }
+    return ok;
+  },
   teleport: (x, z) => { teleportPlayer(x, z, player.yaw); snapOrbitCamera(); },
   look: (yaw, pitch, dist) => { if (yaw !== undefined) orbit.yaw = yaw; if (pitch !== undefined) orbit.pitch = pitch; if (dist !== undefined) orbit.dist = dist; },
   interactNearest: (maxDist = 12) => {

@@ -462,7 +462,7 @@ export class HeroMind {
       expertise: this.profile.expertise, knowledge: this.profile.knowledge,
       decisions: this.brain.decisions, tasksDone: this.brain.tasksDone,
       decisionLog: this.brain.decisionLog.slice(-6),
-      memory: { facts: this.facts.map((f) => ({ key: f.key, text: f.text })), turns: this.turns.length, reflections: this.reflections.map((r) => r.text), interactions: this.interactions },
+      memory: { facts: this.facts.map((f) => ({ key: f.key, value: f.value, text: f.text })), turns: this.turns.length, reflections: this.reflections.map((r) => r.text), interactions: this.interactions },
       relationships: this.brain.relationshipSnapshot().map((r) => ({ id: r.id, kind: r.kind, topic: r.topic, strength: r.strength })),
       autonomy: { enabled: this.autoEnabled, active: !!this.autonomy.intent, intent: this.autonomy.intent ? { label: this.autonomy.intent.label, kind: this.autonomy.intent.kind, place: this.autonomy.intent.place, endsIn: +Math.max(0, this.autonomy.endsAt - this.time).toFixed(1) } : null, nextIn: +Math.max(0, this.autonomy.nextDecisionAt - this.time).toFixed(1) },
       provider: { ...this.providerInfo, offline: !this.provider },

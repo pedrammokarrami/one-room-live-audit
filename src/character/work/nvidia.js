@@ -208,6 +208,7 @@ export class NvidiaClient {
         this.info.keySource = b.keySource || (this.apiKey ? 'request' : 'env');
         this.info.models = Array.isArray(b.models) ? b.models.slice() : [];
         this.info.model = b.model || b.selected || this.info.model;
+        this.info.usedModel = b.selected || b.model || this.info.usedModel;
         this.info.preferred = Array.isArray(b.preferred) ? b.preferred.slice() : this.info.preferred;
         this.info.lastError = null;
         this._emit();
