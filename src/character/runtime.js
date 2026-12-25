@@ -2628,7 +2628,7 @@ export class CharacterRuntime {
       const sp = p.speed;
       const remainingTurn = angleTo(p.yaw, p.wantYaw);
       const turnNeeded = sp < 0.12 && Math.abs(remainingTurn) > 0.22;
-      const want = sp > 2.2 ? 'Run' : sp > 0.14 ? 'Walk' : 'Idle';
+      const want = sp > 0.14 ? this._selectGait(p, sp) : 'Idle';
       if (turnNeeded && (p.anim.current !== 'Turn' || p.anim.finishedOneShot())) {
         p.turnDirection = remainingTurn < 0 ? 'left' : 'right';
         p.anim.play('Turn', 0.16);
@@ -2655,6 +2655,19 @@ export class CharacterRuntime {
       }
       p.anim.setSpeed(sp);
     }
+  }
+
+  /* Central walking/running choice after physics. The Walk cycle can follow
+     the body up to 1.35x its source cadence; above that the body takes the Run
+     cycle instead of clamping the Walk rate and slipping the stride. Run keeps
+     the boundary with hysteresis until the speed falls clearly below it. */
+  _selectGait(ch, speed) {
+    const walkSpeed = ch.walkClipSpeed || ch.walkSourceSpeed || 1.2;
+    const up = walkSpeed * 1.35;
+    const down = up * 0.9;
+    if (speed > up) return 'Run';
+    if (ch.anim && ch.anim.current === 'Run' && speed > down) return 'Run';
+    return 'Walk';
   }
 
   /* Central gait selector after physics: behaviours only state intent, this
@@ -2832,8 +2845,7 @@ export class CharacterRuntime {
       if (ch.speed < 0.05) ch.slowTime = (ch.slowTime || 0) + h; else ch.slowTime = 0;
       const cur = ch.anim.current;
       let want;
-      if (ch.speed > 2.2) want = 'Run';
-      else if (ch.speed > 0.05) want = 'Walk';
+      if (ch.speed > 0.05) want = this._selectGait(ch, ch.speed);
       else if ((cur === 'Walk' || cur === 'Run') && (ch.slowTime || 0) < 0.35) want = cur;
       else want = 'Idle';
       this._updateLocomotionClip(ch, want, h);
