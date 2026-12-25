@@ -900,6 +900,9 @@ async function selfTest() {
     /* 4 — lip sync timeline + viseme morphs */
     const tl = textToVisemes('Hello, I am Noor. This is a lip sync check.');
     face.startLipSync(tl, 'selftest'); await sleep(260);
+    // Evaluate the active viseme at the current moment even when a slow frame
+    // has not run since the timer elapsed (software WebGL / busy devices).
+    face.update(0.05);
     const lipSnap = face.snapshot().lipSync;
     const lipFace = hero.snapshot().face;
     const lipOk = lipSnap.active && lipSnap.viseme.startsWith('AA_VI_') && lipSnap.viseme !== 'AA_VI_00_Sil' && lipFace.active.some((a) => a[0].startsWith('AA_VI_')) && tl.duration > 0.2 && tl.duration < 30;

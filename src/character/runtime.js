@@ -1478,8 +1478,10 @@ export class CharacterRuntime {
       const body = ch.actor ? this.physics.position(ch.actor) : { y: 0 };
       const action = ch.anim && ch.anim.current ? ch.anim.clip(ch.anim.current) : null;
       const brain = ch.brain;
+      const ap = ch.agent ? ch.agent.position() : null;
       return {
         id: ch.id, x: ch.x, z: ch.z, y: body.y, yaw: ch.yaw, wantYaw: ch.wantYaw,
+        agentPos: ap ? { x: ap.x, z: ap.z } : null,
         speed: ch.speed || 0, vx: ch.vx || 0, vz: ch.vz || 0,
         recovered: !!ch.recovered, recoverCount: ch.recoverCount || 0, stuckTime: ch.stuckTime || 0, warpStep: !!ch.warpStep,
         aiAccum: ch.aiAccum || 0, animationAccum: ch.animationAccum || 0, slowTime: ch.slowTime || 0,
@@ -1772,7 +1774,10 @@ export class CharacterRuntime {
       }) : null;
       if (ch.actor) this.physics.teleportCharacter(ch.actor, ch.x, saved.y, ch.z);
       if (ch.agent) {
-        ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+        const ap = saved.agentPos;
+        const ax = ap && Number.isFinite(ap.x) ? ap.x : ch.x;
+        const az = ap && Number.isFinite(ap.z) ? ap.z : ch.z;
+        ch.agent.teleport({ x: ax, y: 0, z: az });
         if (ch.goal) { ch.agent.maxSpeed = ch.goal.speed || 1.25; ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z }); }
         else ch.agent.resetMoveTarget();
       }
@@ -2696,10 +2701,19 @@ export class CharacterRuntime {
     if (Math.abs(p.vz) < 0.01) p.vz = 0;
     const prevX = p.x, prevZ = p.z;
     const res = this.physics.moveCharacter(p.actor, p.vx * h, -0.06, p.vz * h);
-    p.x = res.x; p.z = res.z; p.grounded = res.grounded; p.collisions = res.collisions;
+    const idle = !inp.canMove && p.vx === 0 && p.vz === 0;
+    if (idle) {
+      // A standing player stays planted: the character controller must not let
+      // a passing NPC's capsule drag the idle body across the floor.
+      p.x = prevX; p.z = prevZ; p.grounded = res.grounded; p.collisions = res.collisions;
+      if (p.actor) this.physics.teleportCharacter(p.actor, prevX, res.y, prevZ);
+      p.speed = 0; p.pvx = 0; p.pvz = 0;
+    } else {
+      p.x = res.x; p.z = res.z; p.grounded = res.grounded; p.collisions = res.collisions;
+    }
     if (p.x === prevX && p.vx !== 0) p.vx *= 0.4;
     if (p.z === prevZ && p.vz !== 0) p.vz *= 0.4;
-    const mx = res.x - prevX, mz = res.z - prevZ;
+    const mx = p.x - prevX, mz = p.z - prevZ;
     p.speed = Math.hypot(mx, mz) / h;
     p.pvx = mx / h; p.pvz = mz / h;
     // Standing still, the player turns in place toward the direction the
@@ -2831,7 +2845,7 @@ export class CharacterRuntime {
     const len = Math.hypot(dx, dz);
     const fx = len > 1e-6 ? dx / len : Math.sin(ch.yaw || 0);
     const fz = len > 1e-6 ? dz / len : Math.cos(ch.yaw || 0);
-    const rx = fz, rz = -fx; // right vector when facing (fx, fz)
+    const rx = -fz, rz = fx; // right vector when facing (fx, fz)
     let best = null, bestUrgency = 0, bestSide = 1, bestAhead = 0, bestClearance = 0;
     const others = this.list;
     for (const other of others) {
@@ -2870,14 +2884,29 @@ export class CharacterRuntime {
     const close = Math.max(0, Math.min(1, (bestClearance - dBest) / 0.45));
     const factor = close > 0.75 && bestAhead < bestClearance * 0.6 ? 0.18 : (close > 0.3 ? 0.55 : 1);
     const maxStep = ch.goal ? ch.goal.speed * h * 1.8 + 0.02 : len;
-    const steerStep = maxStep * 0.55 * bestUrgency;
-    let nx = dx * factor + rx * bestSide * steerStep;
-    let nz = dz * factor + rz * bestSide * steerStep;
+    // Sidestep relative to the actual crowd step, not the catch-up clamp: a
+    // stationary obstacle ahead must curve the body around without launching
+    // it sideways at several metres per second.
+    const baseStep = Math.min(maxStep, len > 0.004 ? len : maxStep * 0.35);
+    const steerStep = baseStep * 0.55 * bestUrgency;
+    const blockId = best.id || (best.isPlayer ? 'player' : null);
+    const sameBlock = ch.yieldInfo && ch.yieldInfo.blocking === blockId;
+    // Hold the chosen lateral direction while this blocker stays ahead. Using
+    // the current right vector each frame would orbit the obstacle forever as
+    // the heading turns toward the goal.
+    let sx = rx * bestSide, sz = rz * bestSide;
+    if (sameBlock && Number.isFinite(ch.yieldInfo.vx) && Number.isFinite(ch.yieldInfo.vz) &&
+        (Math.abs(ch.yieldInfo.vx) + Math.abs(ch.yieldInfo.vz)) > 0.1) {
+      sx = ch.yieldInfo.vx; sz = ch.yieldInfo.vz;
+    }
+    let nx = dx * factor + sx * steerStep;
+    let nz = dz * factor + sz * steerStep;
     const nl = Math.hypot(nx, nz);
     if (nl > maxStep) { nx = nx / nl * maxStep; nz = nz / nl * maxStep; }
     ch.yieldInfo = {
-      blocking: best.id || (best.isPlayer ? 'player' : null), side: bestSide,
-      action: factor < 0.35 ? 'wait' : 'side-step', since: ch.yieldInfo && ch.yieldInfo.blocking === (best.id || 'player') ? (ch.yieldInfo.since || this.time) : this.time
+      blocking: blockId, side: bestSide, vx: sx, vz: sz,
+      action: factor < 0.35 ? 'wait' : 'side-step',
+      since: sameBlock ? (ch.yieldInfo.since || this.time) : this.time
     };
     return { dx: nx, dz: nz, factor };
   }
@@ -3007,7 +3036,15 @@ export class CharacterRuntime {
       }
     } else {
       const apNow = ch.agent.position();
-      if (Math.hypot(res.x - apNow.x, res.z - apNow.z) > 0.18) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+      if (Math.hypot(res.x - apNow.x, res.z - apNow.z) > 0.18) {
+        ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+        // Detour teleport drops the agent's corridor; without a fresh request
+        // the crowd reports zero desired velocity while still far from the goal.
+        if (ch.goal && !ch.hold) {
+          ch.agent.maxSpeed = ch.goal.speed || 1.25;
+          ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+        }
+      }
     }
     if (ch.anim) {
       // A walking state keeps its Walk clip through a stop-start (the crowd
@@ -3554,8 +3591,20 @@ export class CharacterRuntime {
       const home = ch.seat ? ch.seat.approach : ch.home;
       // A seat holder starts within a couple of metres of its chair so the
       // walk back, the sit-down and the stand-up all happen inside the
-      // simulated window.
-      const cand = this.nav.randomNear(home.x, home.z, ch.seat ? 1.8 : 4.2);
+      // simulated window; retry samples that land too far or on the player.
+      let cand = null;
+      for (let k = 0; k < (ch.seat ? 12 : 1); k++) {
+        const c = this.nav.randomNear(home.x, home.z, ch.seat ? 1.5 : 4.2);
+        if (!c.success) continue;
+        if (ch.seat) {
+          const dHome = Math.hypot(c.randomPoint.x - home.x, c.randomPoint.z - home.z);
+          const p = this.player;
+          const dPlayer = p ? Math.hypot(c.randomPoint.x - p.x, c.randomPoint.z - p.z) : 99;
+          if (dHome > 1.75 || dHome < 0.6 || dPlayer < 1.0) continue;
+        }
+        cand = c; break;
+      }
+      if (!cand) cand = this.nav.randomNear(home.x, home.z, ch.seat ? 1.2 : 4.2);
       if (!cand.success) continue;
       this.teleportChar(ch, cand.randomPoint.x, cand.randomPoint.z, false);
       this._placeAgent(ch);

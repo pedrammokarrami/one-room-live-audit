@@ -67,7 +67,7 @@ test('Dedicated section cast: each Startup World room has exactly its own employ
       if (R.dialogue.active) R.endDialogue();
     }
     return { out, talkable, errors: R.errors };
-  });
+  }, ALL_STAFF);
   expect(r.errors).toEqual([]);
   for (const [room, expected] of Object.entries(ROOM_STAFF)) {
     const got = r.out[room];
