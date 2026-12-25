@@ -31,3 +31,33 @@ jobs:
         with:
           name: playwright-results
           path: test-results/
+      - name: Summarise failed tests
+        if: failure()
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const p = 'test-results/results.json';
+          if (!fs.existsSync(p)) { console.log('no results.json'); process.exit(0); }
+          const r = JSON.parse(fs.readFileSync(p, 'utf8'));
+          const out = [];
+          const walk = (s) => {
+            for (const spec of s.specs || []) {
+              const errs = [];
+              for (const t of spec.tests || []) {
+                for (const res of t.results || []) {
+                  if (res.status !== 'passed' && res.status !== 'skipped' && res.error) {
+                    errs.push(String(res.error.message || res.error).split('\n').slice(0, 14).join(' / '));
+                  }
+                }
+              }
+              if (errs.length) out.push({ file: s.file || '', title: spec.title, errs });
+            }
+            for (const c of s.suites || []) walk(c);
+          };
+          for (const s of r.suites || []) walk(s);
+          console.log('FAILED SUMMARY ' + out.length);
+          for (const f of out) {
+            console.log('### ' + f.file + ' :: ' + f.title);
+            for (const e of f.errs) console.log('  ' + e);
+          }
+          NODE

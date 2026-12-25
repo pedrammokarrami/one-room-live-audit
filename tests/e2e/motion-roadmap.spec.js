@@ -213,6 +213,14 @@ test('04 contact solver records locked feet and measured slip', async ({ page })
   expect(r.metric.contacts + r.metric.releases).toBeGreaterThan(0);
   expect(r.metric.p95Slip).not.toBeNull();
   expect(r.metric.p95Slip).toBeLessThanOrEqual(0.02);
+  expect(r.metric.sides.L.contacts + r.metric.sides.R.contacts).toBe(r.metric.contacts);
+  if (r.metric.sides.L.samples) expect(r.metric.sides.L.p95Slip).toBeLessThanOrEqual(0.02);
+  if (r.metric.sides.R.samples) expect(r.metric.sides.R.p95Slip).toBeLessThanOrEqual(0.02);
+  for (const set of Object.values(r.metric.sets || {})) {
+    if (!set.samples) continue;
+    expect(set.p95Slip).toBeLessThanOrEqual(0.02);
+    expect(set.L + set.R).toBe(set.contacts);
+  }
 });
 
 test('06 seat geometry and reserve/occupied separation are exposed', async ({ page }) => {
@@ -321,6 +329,47 @@ test('09 interrupted task is not completed, resumes same serial, and cancellatio
   const failed = brain.failTask({ serial: 11, taskId: 'x', kind: 'focus', place: 'desk', label: 'X' }, { time: 30, reason: 'no-place' });
   expect(failed.endReason).toBe('failed');
   expect(brain.currentTask).toBeNull();
+});
+
+test('08 a body wedged off the navmesh walks back out without a frame jump', async ({ page }) => {
+  test.setTimeout(300000);
+  await boot(page, 'low');
+  const r = await page.evaluate(() => {
+    const R = window.ONE_ROOM;
+    R.switchInstant('startup', 'all');
+    R.simulate(0.5);
+    const rt = R.runtime;
+    const c = rt.list.find(ch => !ch.isPlayer && ch.role === 'presenter' && ch.agent);
+    if (!c) return { missing: true, errors: R.errors };
+    rt.teleportChar(c, -6.15, 5.06, false);
+    c.sm.go('returnHome', true);
+    if (c.agent) c.agent.teleport({ x: -6.15, y: 0, z: 5.06 });
+    const r0 = rt.recoveries.length;
+    let maxStep = 0, prev = { x: c.x, z: c.z }, sawSqueeze = false;
+    for (let i = 0; i < 480; i++) {
+      rt.update(1 / 60, 1 / 60);
+      if (c.navReenter && c.navReenter.mode === 'squeeze') sawSqueeze = true;
+      const d = Math.hypot(c.x - prev.x, c.z - prev.z);
+      if (d > maxStep) maxStep = d;
+      prev = { x: c.x, z: c.z };
+    }
+    const n = rt.nav.nearestPoint(c.x, c.z);
+    return {
+      missing: false, sawSqueeze, maxStep: +maxStep.toFixed(4),
+      off: n.success ? +Math.hypot(n.point.x - c.x, n.point.z - c.z).toFixed(3) : null,
+      reenter: !!c.navReenter, state: c.sm.currentName,
+      recoveries: rt.recoveries.slice(r0).filter(e => e.id === c.id).map(e => e.action),
+      movedFromWedge: +Math.hypot(c.x + 6.15, c.z - 5.06).toFixed(2), errors: R.errors
+    };
+  });
+  expect(r.errors).toEqual([]);
+  if (r.missing) return;
+  expect(r.recoveries).toContain('re-enter-navmesh');
+  expect(r.sawSqueeze).toBe(true);
+  expect(r.off).not.toBeNull();
+  expect(r.off).toBeLessThan(0.3);
+  expect(r.movedFromWedge).toBeGreaterThan(0.5);
+  expect(r.maxStep).toBeLessThan(0.1);
 });
 
 test('11 same-model colleagues differ by authored palette and body props', async ({ page }) => {

@@ -934,7 +934,10 @@ export class CharacterRuntime {
     char.motionStats = { aiUpdates: 0, animationUpdates: 0 };
     char.footContacts = { L: null, R: null };
     char.previousFootSamples = { L: null, R: null };
-    char.footMetrics = { contacts: 0, slips: [], maxSlip: 0, releases: 0 };
+    char.footMetrics = {
+      contacts: 0, contactsBySide: { L: 0, R: 0 },
+      slips: [], slipsBySide: { L: [], R: [] }, maxSlip: 0, releases: 0
+    };
     char.pendingDialogue = null;
     char.dialogueLook = null;
     char.gazeTarget = { yaw: 0, pitch: 0, visible: false, target: null };
@@ -1025,7 +1028,7 @@ export class CharacterRuntime {
 
   teleportPlayer(x, z, yaw = 0) {
     const p = this.player; if (!p) return;
-    if (p.pelvisOffset) { p.pelvisOffset.x = 0; p.pelvisOffset.z = 0; }
+    if (p.pelvisOffset) { p.pelvisOffset.x = 0; p.pelvisOffset.y = 0; p.pelvisOffset.z = 0; }
     const n = this.nav.nearestPoint(x, z);
     let tx = n.success ? n.point.x : x, tz = n.success ? n.point.z : z;
     const free = this._resolveOverlap(p, tx, tz);
@@ -1073,7 +1076,7 @@ export class CharacterRuntime {
     }
     ch.anim.play(name, fade);
   }
-  hold(ch) { if (!ch.hold) { ch.hold = true; if (ch.agent) ch.agent.resetMoveTarget(); } }
+  hold(ch) { if (!ch.hold) { ch.hold = true; ch.navReenter = null; if (ch.agent) ch.agent.resetMoveTarget(); } }
   /* In-room game dialogue: freeze the employee's autonomous state machine,
      hold the body, turn to face the visitor and play the listening/speaking
      pose. endDialogue re-enters the employee's own behaviour state. A body
@@ -1176,8 +1179,9 @@ export class CharacterRuntime {
     return { x: px, z: pz };
   }
   teleportChar(ch, x, z, snap = true) {
-    if (ch.pelvisOffset) { ch.pelvisOffset.x = 0; ch.pelvisOffset.z = 0; }
+    if (ch.pelvisOffset) { ch.pelvisOffset.x = 0; ch.pelvisOffset.y = 0; ch.pelvisOffset.z = 0; }
     ch.detour = null;
+    ch.navReenter = null;
     let tx = x, tz = z;
     if (snap) { const n = this.nav.nearestPoint(x, z); tx = n.success ? n.point.x : x; tz = n.success ? n.point.z : z; }
     const free = this._resolveOverlap(ch, tx, tz);
@@ -1234,6 +1238,7 @@ export class CharacterRuntime {
     ch.goal = { x: gx, z: gz, tol, speed };
     ch.goalSince = this.time;
     ch.detour = null;
+    ch.navReenter = null;
     // A fresh goal is a fresh attempt: the previous recovery flag and the
     // no-progress clock must not carry over, or the state machine loops.
     ch.recovered = false; ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
@@ -1582,7 +1587,7 @@ export class CharacterRuntime {
       ch.previousYaw = ch.yaw;
       if (ch.actor) ch.previousBodyY = this.physics.position(ch.actor).y;
       ch.previousFootSamples = { L: null, R: null };
-      if (ch.pelvisOffset) { ch.pelvisOffset.x = 0; ch.pelvisOffset.z = 0; }
+      if (ch.pelvisOffset) { ch.pelvisOffset.x = 0; ch.pelvisOffset.y = 0; ch.pelvisOffset.z = 0; }
       this._releaseFootContacts(ch);
     }
     this._syncVisuals(false);
@@ -1655,19 +1660,57 @@ export class CharacterRuntime {
   }
 
   footMetric() {
+    const percentile = (arr) => {
+      if (!arr.length) return null;
+      const sorted = arr.slice().sort((a, b) => a - b);
+      return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.95))];
+    };
     const samples = this.footSlipSamples.slice().sort((a, b) => a - b);
     const p95 = samples.length ? samples[Math.min(samples.length - 1, Math.floor((samples.length - 1) * 0.95))] : null;
     let contacts = 0, releases = 0, maxSlip = 0;
+    const sides = {
+      L: { contacts: 0, samples: [], p95Slip: null, maxSlip: 0 },
+      R: { contacts: 0, samples: [], p95Slip: null, maxSlip: 0 }
+    };
+    const sets = {};
     for (const ch of this.list) {
       if (!ch.footMetrics) continue;
       contacts += ch.footMetrics.contacts || 0;
       releases += ch.footMetrics.releases || 0;
       maxSlip = Math.max(maxSlip, ch.footMetrics.maxSlip || 0);
+      for (const s of ['L', 'R']) {
+        const side = ch.footMetrics.slipsBySide && ch.footMetrics.slipsBySide[s] ? ch.footMetrics.slipsBySide[s] : [];
+        sides[s].contacts += (ch.footMetrics.contactsBySide && ch.footMetrics.contactsBySide[s]) || 0;
+        for (const v of side) sides[s].samples.push(v);
+        if (side.length) sides[s].maxSlip = Math.max(sides[s].maxSlip, ...side);
+      }
+      const setKey = ch.clipSet || 'unknown';
+      if (!sets[setKey]) sets[setKey] = { contacts: 0, L: 0, R: 0, samples: [], p95Slip: null, maxSlip: 0 };
+      const set = sets[setKey];
+      set.contacts += ch.footMetrics.contacts || 0;
+      set.L += (ch.footMetrics.contactsBySide && ch.footMetrics.contactsBySide.L) || 0;
+      set.R += (ch.footMetrics.contactsBySide && ch.footMetrics.contactsBySide.R) || 0;
+      for (const v of ch.footMetrics.slips || []) set.samples.push(v);
+      set.maxSlip = Math.max(set.maxSlip, ch.footMetrics.maxSlip || 0);
+    }
+    for (const s of ['L', 'R']) {
+      const p = percentile(sides[s].samples);
+      sides[s].p95Slip = p === null ? null : +p.toFixed(4);
+      sides[s].maxSlip = +sides[s].maxSlip.toFixed(4);
+      sides[s].samples = sides[s].samples.length;
+    }
+    for (const key of Object.keys(sets)) {
+      const set = sets[key];
+      const p = percentile(set.samples);
+      set.p95Slip = p === null ? null : +p.toFixed(4);
+      set.maxSlip = +set.maxSlip.toFixed(4);
+      set.samples = set.samples.length;
     }
     return {
       contacts, releases, samples: samples.length,
       p95Slip: p95 === null ? null : +p95.toFixed(4),
-      maxSlip: +maxSlip.toFixed(4)
+      maxSlip: +maxSlip.toFixed(4),
+      sides, sets
     };
   }
 
@@ -2342,9 +2385,12 @@ export class CharacterRuntime {
   _completeFootContact(ch, c) {
     if (!c || !c.locked || !ch.footMetrics) return;
     const maxSlip = Math.max(c.maxSlip || 0, c.lastSlip || 0);
+    const side = c.side === 'R' ? 'R' : 'L';
     ch.footMetrics.contacts = (ch.footMetrics.contacts || 0) + 1;
+    ch.footMetrics.contactsBySide[side] = (ch.footMetrics.contactsBySide[side] || 0) + 1;
     ch.footMetrics.maxSlip = Math.max(ch.footMetrics.maxSlip || 0, maxSlip);
     if (ch.footMetrics.slips.length < 180) ch.footMetrics.slips.push(+maxSlip.toFixed(4));
+    if (ch.footMetrics.slipsBySide[side].length < 120) ch.footMetrics.slipsBySide[side].push(maxSlip);
     ch.footMetrics.releases = (ch.footMetrics.releases || 0) + 1;
     if (this.footSlipSamples.length < 2400) this.footSlipSamples.push(maxSlip);
     c.locked = false;
@@ -2380,6 +2426,7 @@ export class CharacterRuntime {
     }
     ch.footReleaseReason = null;
     group.updateMatrixWorld(true);
+    const baseGroupY = ch.group.position.y - (ch.pelvisOffset && Number.isFinite(ch.pelvisOffset.y) ? ch.pelvisOffset.y : 0);
     const sc = ch.scale || 1;
     const groundY = Number.isFinite(baseY) ? baseY : (ch.renderY || 0);
     const sidePts = {};
@@ -2489,20 +2536,48 @@ export class CharacterRuntime {
       const reach = _ftHip.distanceTo(_ftKnee) + _ftKnee.distanceTo(_ftAnkle);
       ch._legReach = reach;
       const dist = Math.hypot(target.x - _ftHip.x, target.y - _ftHip.y, target.z - _ftHip.z);
-      if (reach && dist > reach - 0.01) {
-        const need = Math.min(0.04, dist - (reach - 0.01));
-        const dx = (target.x - _ftHip.x) / (dist || 1), dz = (target.z - _ftHip.z) / (dist || 1);
-        if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, z: 0 };
-        ch.pelvisOffset.x = Math.max(-0.075, Math.min(0.075, ch.pelvisOffset.x + dx * need * 0.8));
-        ch.pelvisOffset.z = Math.max(-0.075, Math.min(0.075, ch.pelvisOffset.z + dz * need * 0.8));
+      if (reach && dist > reach - 0.008) {
+        // Shift the visual pelvis along the hip-to-target line (including a
+        // small crouch) so the locked foot stays reachable without stretching
+        // the calf or sliding the contact across the floor.
+        const need = Math.min(0.07, dist - (reach - 0.008));
+        const dx = (target.x - _ftHip.x) / (dist || 1);
+        const dy = (target.y - _ftHip.y) / (dist || 1);
+        const dz = (target.z - _ftHip.z) / (dist || 1);
+        if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, y: 0, z: 0 };
+        if (!Number.isFinite(ch.pelvisOffset.y)) ch.pelvisOffset.y = 0;
+        ch.pelvisOffset.x = Math.max(-0.09, Math.min(0.09, ch.pelvisOffset.x + dx * need));
+        ch.pelvisOffset.y = Math.max(-0.075, Math.min(0.015, ch.pelvisOffset.y + dy * need));
+        ch.pelvisOffset.z = Math.max(-0.09, Math.min(0.09, ch.pelvisOffset.z + dz * need));
         ch.group.position.x = (ch.renderX ?? ch.x) + ch.pelvisOffset.x;
+        ch.group.position.y = baseGroupY + ch.pelvisOffset.y;
         ch.group.position.z = (ch.renderZ ?? ch.z) + ch.pelvisOffset.z;
         ch.group.updateMatrixWorld(true);
-        ch.rootCorrection = { x: +ch.pelvisOffset.x.toFixed(4), z: +ch.pelvisOffset.z.toFixed(4) };
+        ch.rootCorrection = { x: +ch.pelvisOffset.x.toFixed(4), y: +ch.pelvisOffset.y.toFixed(4), z: +ch.pelvisOffset.z.toFixed(4) };
       }
     }
     const weight = c.releasing ? Math.max(0, 1 - (this.time - c.releaseAt) / 0.075) : 1;
-    const err = this._solveLegTo(ch, activeSide, target, _ftQFoot, weight);
+    let err = this._solveLegTo(ch, activeSide, target, _ftQFoot, weight);
+    // Close any remaining horizontal reach miss with a bounded visual pelvis
+    // shift and re-solve the leg, so the locked contact stays on its world
+    // point instead of letting the ankle slip toward the body.
+    if (weight >= 0.999) {
+      _ftAnkle.setFromMatrixPosition(B['Bip01_' + activeSide + '_Foot'].matrixWorld);
+      const missX = target.x - _ftAnkle.x, missZ = target.z - _ftAnkle.z;
+      if (Math.hypot(missX, missZ) > 0.003) {
+        if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, y: 0, z: 0 };
+        const px = Math.max(-0.09, Math.min(0.09, ch.pelvisOffset.x + missX));
+        const pz = Math.max(-0.09, Math.min(0.09, ch.pelvisOffset.z + missZ));
+        if (px !== ch.pelvisOffset.x || pz !== ch.pelvisOffset.z) {
+          ch.pelvisOffset.x = px; ch.pelvisOffset.z = pz;
+          ch.group.position.x = (ch.renderX ?? ch.x) + px;
+          ch.group.position.z = (ch.renderZ ?? ch.z) + pz;
+          ch.group.updateMatrixWorld(true);
+          err = this._solveLegTo(ch, activeSide, target, _ftQFoot, weight);
+          ch.rootCorrection = { x: +px.toFixed(4), y: +(ch.pelvisOffset.y || 0).toFixed(4), z: +pz.toFixed(4) };
+        }
+      }
+    }
     // Slip is measured from the resolved ankle against the locked target only
     // while the foot bears weight; release frames are free swing, not slip.
     _ftAnkle.setFromMatrixPosition(B['Bip01_' + activeSide + '_Foot'].matrixWorld);
@@ -2813,22 +2888,63 @@ export class CharacterRuntime {
       }
       return;
     }
-    const ap = ch.agent.position();
-    let dx = ap.x - ch.x, dz = ap.z - ch.z;
-    const d = Math.hypot(dx, dz);
-    // The crowd can jump on a tile rebuild; the body never follows in one frame.
-    // Distance is clamped to a bounded step and the agent is re-seated on the
-    // physics body, so there is no in-frame teleport in ordinary play.
-    const maxStep = ch.goal.speed * h * 1.8 + 0.02;
-    if (d > maxStep) {
-      dx = d > 1e-6 ? dx / d * maxStep : 0;
-      dz = d > 1e-6 ? dz / d * maxStep : 0;
+    let dx = 0, dz = 0;
+    let squeeze = null;
+    if (ch.navReenter) {
+      // Physically open floor just outside the eroded NavMesh has no path from
+      // an off-mesh start, so the crowd agent stops and the body can never
+      // arrive. Walk the body back onto the mesh at walking speed, then hand
+      // control to the agent again. This is a bounded step, not a teleport.
+      const nr = ch.navReenter;
+      const stepLen = Math.max(0.008, (ch.goal.speed || 1.25) * h);
+      if (nr.mode === 'squeeze' && nr.remaining > 0) {
+        const step = Math.min(nr.remaining, stepLen);
+        dx = nr.dx * step; dz = nr.dz * step;
+        squeeze = nr; nr.remaining -= step;
+      } else {
+        if (nr.mode === 'squeeze') nr.mode = 'target';
+        dx = nr.x - ch.x; dz = nr.z - ch.z;
+        const rd = Math.hypot(dx, dz);
+        if (rd < 0.08) {
+          this._resumeAgentOnMesh(ch);
+        } else {
+          const step = Math.min(rd, stepLen);
+          dx = dx / rd * step; dz = dz / rd * step;
+        }
+      }
     }
-    const steered = this._yieldSteer(ch, h, dx, dz);
-    dx = steered.dx; dz = steered.dz;
+    if (!ch.navReenter) {
+      const ap = ch.agent.position();
+      dx = ap.x - ch.x; dz = ap.z - ch.z;
+      const d = Math.hypot(dx, dz);
+      // The crowd can jump on a tile rebuild; the body never follows in one frame.
+      // Distance is clamped to a bounded step and the agent is re-seated on the
+      // physics body, so there is no in-frame teleport in ordinary play.
+      const maxStep = ch.goal.speed * h * 1.8 + 0.02;
+      if (d > maxStep) {
+        dx = d > 1e-6 ? dx / d * maxStep : 0;
+        dz = d > 1e-6 ? dz / d * maxStep : 0;
+      }
+      const steered = this._yieldSteer(ch, h, dx, dz);
+      dx = steered.dx; dz = steered.dz;
+    }
     const prevX = ch.x, prevZ = ch.z;
-    const res = this.physics.moveCharacter(ch.actor, dx, -0.06, dz);
-    ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
+    let res;
+    if (squeeze) {
+      // The capsule is wedged in a gap narrower than itself, where the
+      // controller resolves to zero movement. Slide visibly out along the
+      // clear axis at walking speed, then re-seat the controller on the mesh.
+      const nx = ch.x + dx, nz = ch.z + dz;
+      ch.x = nx; ch.z = nz; ch.grounded = true;
+      if (ch.actor) {
+        const py = this.physics.position(ch.actor).y;
+        this.physics.teleportCharacter(ch.actor, nx, Number.isFinite(py) ? py : PHYS.groundOffset + 0.002, nz);
+      }
+      res = { x: nx, z: nz, grounded: true, collisions: ch.collisions || 0 };
+    } else {
+      res = this.physics.moveCharacter(ch.actor, dx, -0.06, dz);
+      ch.x = res.x; ch.z = res.z; ch.grounded = res.grounded; ch.collisions = res.collisions;
+    }
     const mx = res.x - prevX, mz = res.z - prevZ;
     ch.speed = Math.hypot(mx, mz) / h;
     ch.pvx = mx / h; ch.pvz = mz / h;
@@ -2836,7 +2952,49 @@ export class CharacterRuntime {
     const diff = angleTo(ch.yaw, ch.wantYaw);
     ch.yaw += diff * Math.min(1, h * 6.5);
     // Keep the crowd agent on the body that was actually resolved by physics.
-    if (Math.hypot(res.x - ap.x, res.z - ap.z) > 0.18) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+    if (ch.navReenter) {
+      const nrNow = ch.navReenter;
+      if (squeeze) {
+        if (!nrNow.nextCheck || this.time >= nrNow.nextCheck) {
+          nrNow.nextCheck = this.time + 0.1;
+          const n = this.nav.nearestPoint(ch.x, ch.z);
+          const dnav = n && n.success ? Math.hypot(n.point.x - ch.x, n.point.z - ch.z) : 9;
+          if (dnav < 0.16) this._resumeAgentOnMesh(ch);
+          else if (nrNow.remaining <= 0) {
+            nrNow.mode = 'target';
+            if (n && n.success) { nrNow.x = n.point.x; nrNow.z = n.point.z; }
+            nrNow.blocked = 0; nrNow.nextCheck = this.time + 0.2;
+          }
+        }
+      } else {
+        if (ch.speed < 0.05) {
+          nrNow.blocked = (nrNow.blocked || 0) + h;
+          // The straight line to the nearest navmesh point can be behind a
+          // collider (a body wedged in a gap narrower than its capsule). Find
+          // the clear corridor axis and slide the body out along it.
+          if (nrNow.blocked > 0.2) {
+            nrNow.blocked = 0;
+            const dir = this._escapeDirection(ch);
+            if (dir) {
+              nrNow.mode = 'squeeze'; nrNow.dx = dir.dx; nrNow.dz = dir.dz;
+              nrNow.remaining = dir.distance; nrNow.nextCheck = 0;
+            }
+          }
+        } else {
+          nrNow.blocked = 0;
+        }
+        if (!nrNow.nextCheck || this.time >= nrNow.nextCheck) {
+          nrNow.nextCheck = this.time + 0.2;
+          const n = this.nav.nearestPoint(ch.x, ch.z);
+          if (n && n.success && Math.hypot(n.point.x - ch.x, n.point.z - ch.z) < 0.16) {
+            this._resumeAgentOnMesh(ch);
+          }
+        }
+      }
+    } else {
+      const apNow = ch.agent.position();
+      if (Math.hypot(res.x - apNow.x, res.z - apNow.z) > 0.18) ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+    }
     if (ch.anim) {
       // A walking state keeps its Walk clip through a stop-start (the crowd
       // agent braking at a waypoint or accelerating out of a pause) for a
@@ -2852,6 +3010,80 @@ export class CharacterRuntime {
     }
   }
 
+  _resumeAgentOnMesh(ch) {
+    ch.navReenter = null;
+    ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
+    if (!ch.agent) return;
+    ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+    if (ch.goal && !ch.hold) {
+      ch.agent.maxSpeed = ch.goal.speed || 1.25;
+      ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+    }
+  }
+
+  _pointBlocked(x, z, overlaps) {
+    const statics = this.physics && this.physics.statics ? this.physics.statics : [];
+    for (const o of statics) {
+      if (!o || o.tag === 'floor' || !Number.isFinite(o.y)) continue;
+      if (1.0 < o.y - o.hh || 1.0 > o.y + o.hh) continue;
+      const c = Math.cos(o.ry || 0), s = Math.sin(o.ry || 0);
+      const dx = x - o.x, dz = z - o.z;
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      const ex = o.hw + 0.3, ez = o.hd + 0.3;
+      if (Math.abs(lx) > ex || Math.abs(lz) > ez) continue;
+      const depth = Math.min(ex - Math.abs(lx), ez - Math.abs(lz));
+      const start = overlaps && overlaps.get(o);
+      if (start === undefined) return true;
+      if (depth > start.depth + 0.05) return true;
+    }
+    return false;
+  }
+
+  _escapeDirection(ch) {
+    const statics = this.physics && this.physics.statics ? this.physics.statics : [];
+    const overlaps = new Map();
+    for (const o of statics) {
+      if (!o || o.tag === 'floor' || !Number.isFinite(o.y)) continue;
+      if (1.0 < o.y - o.hh || 1.0 > o.y + o.hh) continue;
+      const c = Math.cos(o.ry || 0), s = Math.sin(o.ry || 0);
+      const dx = ch.x - o.x, dz = ch.z - o.z;
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      const ex = o.hw + 0.3, ez = o.hd + 0.3;
+      if (Math.abs(lx) <= ex && Math.abs(lz) <= ez) {
+        overlaps.set(o, { depth: Math.min(ex - Math.abs(lx), ez - Math.abs(lz)) });
+      }
+    }
+    let best = null, bestScore = Infinity;
+    const maxDist = 4;
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const ux = Math.cos(a), uz = Math.sin(a);
+      let clear = 0, hitNav = 0, nextNav = 0.3;
+      for (let d = 0.15; d <= maxDist + 1e-6; d += 0.15) {
+        const x = ch.x + ux * d, z = ch.z + uz * d;
+        if (this._pointBlocked(x, z, overlaps)) break;
+        clear = d;
+        if (d >= nextNav) {
+          nextNav = d + 0.3;
+          const n = this.nav.nearestPoint(x, z);
+          if (n && n.success && Math.hypot(n.point.x - x, n.point.z - z) < 0.2) { hitNav = d; break; }
+        }
+      }
+      if (clear < 0.35 && !hitNav) continue;
+      let score = hitNav || (clear + 0.4);
+      if (!hitNav) {
+        const ex = ch.x + ux * clear, ez = ch.z + uz * clear;
+        const n = this.nav.nearestPoint(ex, ez);
+        if (n && n.success) score += Math.hypot(n.point.x - ex, n.point.z - ez);
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = { dx: ux, dz: uz, distance: Math.min(3.2, hitNav ? hitNav + 0.18 : clear) };
+      }
+    }
+    return best;
+  }
+
   _postStep(ch, h) {
     // Stuck detection tries a deterministic nearby reachable waypoint and keeps
     // the character visible in place when no safe replan is available. The
@@ -2863,6 +3095,33 @@ export class CharacterRuntime {
     const d = Math.hypot(ch.x - ch.lastX, ch.z - ch.lastZ);
     if (d > 0.012) { ch.lastX = ch.x; ch.lastZ = ch.z; ch.stuckTime = 0; ch.recovered = false; return; }
     ch.stuckTime += h;
+    if (ch.navReenter) { ch.stuckTime = 0; return; }
+    // Detect a body that has been pushed or steered into a strip outside the
+    // eroded NavMesh before blaming a static obstacle: from off-mesh there is
+    // no path, so retrying waypoints alone would repeat forever.
+    if (ch.stuckTime - h < 0.45 && ch.stuckTime >= 0.45) {
+      const near = this.nav.nearestPoint(ch.x, ch.z);
+      if (near && near.success) {
+        const off = Math.hypot(near.point.x - ch.x, near.point.z - ch.z);
+        if (off > 0.42) {
+          ch.navReenter = {
+            x: near.point.x, z: near.point.z, mode: 'target',
+            blocked: 0, nextCheck: 0, since: this.time
+          };
+          ch.navReenterSince = this.time;
+          if (ch.agent && ch.agent.resetMoveTarget) ch.agent.resetMoveTarget();
+          if (ch.anim) this.setAnim(ch, 'Walk', 0.15);
+          this.recoveries.push({
+            id: ch.id, role: ch.role, time: +this.time.toFixed(2), count: ch.recoverCount || 0,
+            teleported: false, action: 're-enter-navmesh', reason: 'off-navmesh', blocking: null,
+            offMesh: +off.toFixed(2)
+          });
+          if (this.recoveries.length > 60) this.recoveries.shift();
+          ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
+          return;
+        }
+      }
+    }
     if (ch.stuckTime < 1.2) return;
     const yieldBlock = ch.yieldInfo && ch.yieldInfo.blocking ? ch.yieldInfo.blocking : null;
     if (yieldBlock && ch.stuckTime < 2.0) {
@@ -3048,16 +3307,18 @@ export class CharacterRuntime {
       ch.renderYaw = renderYaw;
       // Bounded, slowly decaying visual pelvis offset from the contact solver.
       const curAnim = ch.anim ? ch.anim.current : '';
-      if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, z: 0 };
-      if (ch.seat) { ch.pelvisOffset.x = 0; ch.pelvisOffset.z = 0; }
+      if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, y: 0, z: 0 };
+      if (!Number.isFinite(ch.pelvisOffset.y)) ch.pelvisOffset.y = 0;
+      if (ch.seat) { ch.pelvisOffset.x = 0; ch.pelvisOffset.y = 0; ch.pelvisOffset.z = 0; }
       else if (['Walk', 'Run', 'StartWalk', 'StopWalk', 'Turn'].includes(curAnim)) {
-        ch.pelvisOffset.x *= 0.62; ch.pelvisOffset.z *= 0.62;
+        ch.pelvisOffset.x *= 0.62; ch.pelvisOffset.y *= 0.62; ch.pelvisOffset.z *= 0.62;
       } else {
-        ch.pelvisOffset.x *= 0.45; ch.pelvisOffset.z *= 0.45;
+        ch.pelvisOffset.x *= 0.45; ch.pelvisOffset.y *= 0.45; ch.pelvisOffset.z *= 0.45;
         if (Math.abs(ch.pelvisOffset.x) < 0.0004) ch.pelvisOffset.x = 0;
+        if (Math.abs(ch.pelvisOffset.y) < 0.0004) ch.pelvisOffset.y = 0;
         if (Math.abs(ch.pelvisOffset.z) < 0.0004) ch.pelvisOffset.z = 0;
       }
-      ch.group.position.set(renderX + ch.pelvisOffset.x, y, renderZ + ch.pelvisOffset.z);
+      ch.group.position.set(renderX + ch.pelvisOffset.x, y + ch.pelvisOffset.y, renderZ + ch.pelvisOffset.z);
       ch.group.rotation.y = renderYaw;
       // Fully seated: snap the pelvis joint itself onto the seat anchor and
       // cushion top. Different seated clips (chair idle, table breathe, seated
