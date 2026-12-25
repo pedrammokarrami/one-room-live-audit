@@ -37,7 +37,7 @@ async function openWorld(page) {
 test('Dedicated section cast: each Startup World room has exactly its own employees and overview has all nine', async ({ page }) => {
   test.setTimeout(900000);
   await openWorld(page);
-  const r = await page.evaluate(async () => {
+  const r = await page.evaluate(async (ALL_STAFF) => {
     const R = window.ONE_ROOM;
     const out = {};
     for (const room of ['ceo', 'rnd', 'product', 'marketing', 'finance', 'support', 'all']) {

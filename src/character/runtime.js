@@ -2708,9 +2708,11 @@ export class CharacterRuntime {
     else if (inp.canMove && !p.hold) p.wantYaw = inp.yaw + Math.PI;
     // A turn in place is bounded (6.5/s exponential approach, under the
     // 0.55 rad per 50 ms the Mission 03 turn test allows, instead of the
-    // 0.63 rad a 9.5/s approach gave from a quarter turn away).
+    // 0.63 rad a 9.5/s approach gave from a quarter turn away). The angular
+    // speed is also capped so a reversal from any angle stays bounded per frame.
     const diff = angleTo(p.yaw, p.wantYaw);
-    p.yaw += diff * Math.min(1, h * 6.5);
+    const maxTurn = 6 * h;
+    p.yaw += Math.max(-maxTurn, Math.min(maxTurn, diff * Math.min(1, h * 6.5)));
     if (p.anim) {
       const sp = p.speed;
       const remainingTurn = angleTo(p.yaw, p.wantYaw);

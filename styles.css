@@ -643,8 +643,8 @@ body.is-inspecting .joystick { opacity: 0; pointer-events: none; }
   .dock-head { display: none; }
   .dock-list { gap: 5px; }
   .dept-btn { min-height: 41px; }
-  body.mobile .joystick { width: 86px; height: 86px; bottom: calc(62px + var(--safe-bottom)); }
-  .interact-prompt { bottom: calc(62px + var(--safe-bottom)); }
+  body.mobile .joystick { width: 86px; height: 86px; bottom: calc(72px + var(--safe-bottom)); }
+  .interact-prompt { bottom: calc(72px + var(--safe-bottom)); }
   .studio-panel, .people-panel .people-card, .board-card { max-height: 86vh; }
 }
 
