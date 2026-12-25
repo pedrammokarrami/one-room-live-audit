@@ -39,7 +39,7 @@ test('Live scenario: PetCare Hub website runs from idea intake to CEO launch dec
     }));
     const hist = R.work.history({ limit: 250 });
     return {
-      ok: res.ok, error: res.error || null, workflow: { id: wf.id, status: wf.status, domain: wf.domain, live: wf.live, activeStage: wf.activeStage, pendingSteps: wf.pendingSteps, completedSteps: wf.completedSteps, stageLog: wf.stageLog, dialogues: wf.dialogues, reportId: wf.reportId },
+      ok: res.ok, error: res.error || null, workflow: { id: wf.id, status: wf.status, domain: wf.domain, live: wf.live, activeStage: wf.activeStage, pendingSteps: wf.pendingSteps, completedSteps: wf.completedSteps, stageLog: wf.stageLog, dialogues: (wf.dialogues || []).length, reportId: wf.reportId },
       tasks, counts: snap.tasks.counts, total: snap.tasks.total, completed: snap.tasks.completed, open: snap.tasks.open, deliverables: snap.tasks.deliverables, evidence: snap.tasks.evidence,
       transfers: hist.filter((h) => h.action === 'transferred').map((h) => h.detail),
       conversations: snap.conversations.map((c) => ({ id: c.id, roles: c.roles, source: c.source, lines: c.lines.length })),

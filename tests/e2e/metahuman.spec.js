@@ -83,11 +83,11 @@ test('conversation, memory, expressions, camera views, LOD and canvas recording'
     m.setLODOverride(2); const l2 = m.renderNow().tris;
     m.setLODOverride(null); m.updateLOD();
     m.setExpression('happy');
-    await new Promise((r) => setTimeout(r, 500));
+    for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r, 40)); m.renderNow(); }
     const face = m.face();
     m.setExpression('neutral');
     m.holdViseme('AA_VI_10_aa');
-    await new Promise((r) => setTimeout(r, 400));
+    for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r, 30)); m.renderNow(); }
     const lip = m.face();
     m.holdViseme('off');
     m.setView('full', { instant: true }); m.renderNow(); const full = m.camera;

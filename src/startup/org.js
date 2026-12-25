@@ -1215,7 +1215,7 @@ export class StartupOrg {
       'Shared company context (full access):', this.contextTextFor(chief),
       '\nLive organisation state:\n' + JSON.stringify({ taskCounts: stats.tasks.counts, openTasks: stats.tasks.open, completedTasks: stats.tasks.completed, deliverables: stats.tasks.deliverables, evidence: stats.tasks.evidence, rooms: stats.rooms }),
       this.workflow ? '\nCurrent product-decision flow: ' + JSON.stringify({ id: this.workflow.id, title: this.workflow.title, status: this.workflow.status, completedSteps: this.workflow.completedSteps }) : '',
-      '\nWrite the company status report to the founder: vision in one line, priorities, real task progress by room, latest product decision, risks and the next decisions you need from the team. Use only these facts; under 220 words.'
+      '\nWrite the CEO company status report to the founder: vision in one line, priorities, real task progress by room, latest product decision, risks and the next decisions you need from the team. Use only these facts; under 220 words.'
     ].filter(Boolean).join('\n');
     const res = await this.llmText({ role: chief, system, prompt, temperature: 0.25, maxTokens: 900 });
     if (res.ok && res.text) { text = cap(res.text, 5000); source = this.providerId(); model = res.model || null; }

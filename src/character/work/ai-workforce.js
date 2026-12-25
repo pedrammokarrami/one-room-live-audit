@@ -940,6 +940,9 @@ export class AiWorkforce {
     while (ws.aiRuns.length > MAX_RUNS) ws.aiRuns.shift();
     ws.lastAiRun = run;
     ws.tasks._log({ employee: 'ceo', action: 'prompt', detail: cap(text, 120) });
+    // Each AI run starts from the pristine controlled repository, so an earlier
+    // run's patch or commit cannot change what this run's tools observe.
+    if (ws.executor && typeof ws.executor.reset === 'function') await ws.executor.reset();
     const summary = await this._runPipeline(run, opts);
     return summary;
   }

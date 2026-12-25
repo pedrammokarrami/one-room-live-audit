@@ -3595,6 +3595,30 @@ export class CharacterRuntime {
     sitter.home = { x: seat.approach.x, z: seat.approach.z, ry: seat.ry };
     this._seatSetup(sitter, seat);
     sitter.sm = makeSitterBehavior(this, sitter);
+    // Test hook: stage one clean seat trial. Anyone standing on the approach
+    // point is moved on (to their own goal when they have one) so the sitter is
+    // not stuck behind a bystander before the trial even starts.
+    for (const other of this.list) {
+      if (other === sitter || other.isPlayer) continue;
+      if (Math.hypot(other.x - seat.approach.x, other.z - seat.approach.z) > 0.95) continue;
+      let tx = null, tz = null;
+      if (other.goal) {
+        const g = this.nav.nearestPoint(other.goal.x, other.goal.z);
+        if (g.success) { tx = g.point.x; tz = g.point.z; }
+      }
+      if (tx === null) {
+        const dx = other.x - seat.approach.x, dz = other.z - seat.approach.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const n = this.nav.nearestPoint(seat.approach.x + (dx / len) * 1.35, seat.approach.z + (dz / len) * 1.35);
+        if (n.success) { tx = n.point.x; tz = n.point.z; }
+      }
+      if (tx === null) continue;
+      this.teleportChar(other, tx, tz, true);
+      if (other.goal && !other.hold && other.agent) {
+        other.agent.maxSpeed = other.goal.speed || 1.25;
+        other.agent.requestMoveTarget({ x: other.goal.x, y: 0, z: other.goal.z });
+      }
+    }
     this.teleportChar(sitter, seat.approach.x, seat.approach.z, false);
     this._placeAgent(sitter);
     return { ok: true, seat: seat.id, kind: seat.kind, x: seat.x, z: seat.z, sitter: sitter.id };

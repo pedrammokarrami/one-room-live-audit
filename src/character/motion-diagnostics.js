@@ -41,6 +41,10 @@ export class MotionDiagnostics {
   }
 
   start(meta = {}) {
+    // The raw-frame report describes this capture's window, not an earlier
+    // boot stall before the user or test started recording.
+    this.rawFrames = [];
+    this.rawMaxMs = 0;
     this.capture = {
       version: 1,
       label: String(meta.label || 'motion capture').slice(0, 80),
