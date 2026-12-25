@@ -978,6 +978,14 @@ export class CharacterRuntime {
   _placeAgent(ch) {
     if (!ch.agent) return;
     ch.agent.teleport({ x: ch.x, y: 0, z: ch.z });
+    // Re-request the current goal after placement: teleport clears the crowd
+    // agent's target, and a character whose behaviour already chose a
+    // destination must start walking at once instead of waiting for the stuck
+    // detector to notice it never moved.
+    if (ch.goal && !ch.hold) {
+      ch.agent.maxSpeed = ch.goal.speed || 1.25;
+      ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+    }
   }
 
   clearLayout() {
@@ -1169,6 +1177,7 @@ export class CharacterRuntime {
   }
   teleportChar(ch, x, z, snap = true) {
     if (ch.pelvisOffset) { ch.pelvisOffset.x = 0; ch.pelvisOffset.z = 0; }
+    ch.detour = null;
     let tx = x, tz = z;
     if (snap) { const n = this.nav.nearestPoint(x, z); tx = n.success ? n.point.x : x; tz = n.success ? n.point.z : z; }
     const free = this._resolveOverlap(ch, tx, tz);
@@ -1195,6 +1204,21 @@ export class CharacterRuntime {
   }
   arrived(ch) {
     if (!ch.goal) return true;
+    if (ch.detour) {
+      const d = ch.detour;
+      const dd = Math.hypot(d.x - ch.x, d.z - ch.z);
+      if (dd <= Math.max(0.22, d.tol || ARRIVE_TOL)) {
+        // Reached the recovery waypoint: resume the behaviour's real goal.
+        ch.detour = null;
+        ch.goal = { x: d.resume.x, z: d.resume.z, tol: d.resume.tol, speed: d.resume.speed };
+        ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z; ch.recovered = false;
+        if (ch.agent) {
+          ch.agent.maxSpeed = ch.goal.speed || 1.25;
+          ch.agent.requestMoveTarget({ x: ch.goal.x, y: 0, z: ch.goal.z });
+        }
+      }
+      return false;
+    }
     return Math.hypot(ch.goal.x - ch.x, ch.goal.z - ch.z) <= (ch.goal.tol || ARRIVE_TOL);
   }
   requestGoal(ch, x, z, opts = {}) {
@@ -1209,6 +1233,7 @@ export class CharacterRuntime {
     const speed = opts.speed ?? 1.25;
     ch.goal = { x: gx, z: gz, tol, speed };
     ch.goalSince = this.time;
+    ch.detour = null;
     // A fresh goal is a fresh attempt: the previous recovery flag and the
     // no-progress clock must not carry over, or the state machine loops.
     ch.recovered = false; ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
@@ -1686,6 +1711,7 @@ export class CharacterRuntime {
       ch.gazeEye = { yaw: 0, pitch: 0 }; ch.gazeHead = { yaw: 0, pitch: 0 }; ch.gazeShoulder = 0;
       ch.attention = { targetKey: null, kind: 'idle', lastSeen: -1, confidence: 0 };
       ch.footContacts = { L: null, R: null };
+      ch.detour = null;
       ch.rootCorrection = null;
       ch.interaction = saved.interaction ? Object.assign({}, saved.interaction) : null;
       ch.place = saved.place ? Object.assign({}, saved.place, {
@@ -2867,10 +2893,20 @@ export class CharacterRuntime {
     });
     if (this.recoveries.length > 60) this.recoveries.shift();
     if (waypoint && ch.agent) {
+      // Walk to the nearby recovery waypoint first while keeping the
+      // behaviour's real destination in ch.detour.resume. The walking state
+      // then reaches the waypoint, arrived() restores the real goal, and the
+      // recovery is never thrown away by an immediate replan to the same
+      // blocked target.
+      const resume = ch.detour && ch.detour.resume ? ch.detour.resume
+        : { x: ch.goal.x, z: ch.goal.z, tol: ch.goal.tol, speed: ch.goal.speed };
+      ch.detour = { resume, x: waypoint.x, z: waypoint.z, tol: ch.goal.tol, since: this.time };
       ch.goal.x = waypoint.x; ch.goal.z = waypoint.z;
+      ch.agent.maxSpeed = ch.goal.speed || 1.25;
       ch.agent.requestMoveTarget({ x: waypoint.x, y: 0, z: waypoint.z });
+      ch.recovered = false;
     }
-    ch.recovered = true;
+    ch.recovered = action === 'wait-for-clearance' ? true : ch.recovered;
     ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
   }
 
