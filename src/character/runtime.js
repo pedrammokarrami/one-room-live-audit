@@ -3633,19 +3633,25 @@ export class CharacterRuntime {
     return this.snapshot();
   }
 
-  /* Test hook: seat the first sitter on a free seat of the given kind, so
-     every supported seating type can be exercised on the real anchor. */
-  seatKind(kind) {
+  /* Test hook: seat a sitter on a free seat of the given kind, so every
+     supported seating type and model height can be exercised on the real
+     anchor. */
+  seatKind(kind, opts = {}) {
     if (!this.ready || !this.layoutReady) return { ok: false };
+    const requested = opts && opts.charId !== undefined ? this.byId.get(+opts.charId) : null;
     // Prefer a real sitter so the sitter seat kind is exercised by the role
     // the tests (and the UI) call a sitter.
-    const sitter = this.list.find(c => !c.isPlayer && c.role === 'sitter') || this.list.find(c => !c.isPlayer && c.seat);
+    const sitter = requested && !requested.isPlayer ? requested
+      : (this.list.find(c => !c.isPlayer && c.role === 'sitter') || this.list.find(c => !c.isPlayer && c.seat));
     if (!sitter) return { ok: false, reason: 'no-sitter' };
-    const seat = this.seats.find(s => s.kind === kind && (!s.reservedBy || s.reservedBy === sitter) && (!s.occupiedBy || s.occupiedBy === sitter));
+    const candidates = this.seats.filter(s => s.kind === kind && (!s.reservedBy || s.reservedBy === sitter) && (!s.occupiedBy || s.occupiedBy === sitter));
+    const seat = (opts && opts.seatId !== undefined ? candidates.find(s => s.id === +opts.seatId) : null) || candidates[0];
     if (!seat) return { ok: false, reason: 'no-seat-of-kind' };
-    if (sitter.seat && sitter.seat !== seat) {
-      if (sitter.seat.occupiedBy === sitter) sitter.seat.occupiedBy = null;
-      if (sitter.seat.reservedBy === sitter) sitter.seat.reservedBy = null;
+    const oldSeat = sitter.seat;
+    if (oldSeat && oldSeat !== seat) {
+      if (oldSeat.occupiedBy === sitter) oldSeat.occupiedBy = null;
+      if (oldSeat.reservedBy === sitter) oldSeat.reservedBy = null;
+      if (!oldSeat.occupiedBy && !oldSeat.reservedBy) oldSeat.phase = 'free';
     }
     seat.reservedBy = sitter;
     sitter.seat = seat;

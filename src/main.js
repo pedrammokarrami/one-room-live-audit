@@ -3202,7 +3202,7 @@ window.ONE_ROOM = {
   },
   placeObstacle: (x, z, ry = 0) => { if (!runtime || !runtime.obstacles.length) return false; runtime.placeObstacle(runtime.obstacles[runtime.obstacles.length - 1], x, z, ry); return true; },
   removeDynamicObstacle: () => { if (!runtime || !runtime.obstacles.length) return false; runtime.removeDynamicObstacle(runtime.obstacles[runtime.obstacles.length - 1]); return true; },
-  seatKind: (kind) => (runtime ? runtime.seatKind(kind) : null),
+  seatKind: (kind, opts) => (runtime ? runtime.seatKind(kind, opts || {}) : null),
   addDynamicBox: (x, z, hw, hh, hd, ry = 0) => {
     if (!runtime || !runtime.ready) return null;
     const e = runtime.physics.addDynamicBox(x, z, hw, hh, hd, ry);
