@@ -125,6 +125,9 @@ test('Game dialogue: tapping an NPC moves the camera in front, turns the NPC to 
   await expect(page.locator('#dlgLog')).toContainText('Staff Software Engineer');
   await expect(page.locator('#dlgLog')).toContainText('AI & Software R&D Lab');
   await page.waitForTimeout(1400);
+  // The HUD fades out over a 1 s transition; on a software-rendered CI frame
+  // that transition can still be a few percent from zero when the wait ends.
+  await expect.poll(async () => Number(await page.evaluate(() => getComputedStyle(document.querySelector('.hud')).opacity)), { timeout: 15000 }).toBeLessThan(0.01);
 
   const view = await page.evaluate(() => {
     const R = window.ONE_ROOM;
