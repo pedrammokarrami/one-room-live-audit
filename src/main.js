@@ -15,7 +15,7 @@ import { IDENTITIES, getIdentity, getDept, ORDER } from './data.js';
 import { EMPLOYEES } from './character/roster.js';
 import { setPlanner } from './character/ai/brain.js';
 import { setTextureAnisotropy, setTextureRenderer, setTextureQualityScale, setTextureRoughnessMaps, textureRegistryBytes } from './textures.js';
-import { probeCapabilities, decideProfile, getProfile, describeProfile, readStoredOverride, storeOverride } from './quality.js';
+import { probeCapabilities, decideProfile, getProfile, describeProfile, storeOverride } from './quality.js';
 import { RealismEngine } from './realism.js';
 import { StartupOrg } from './startup/org.js';
 import { StartupWorldUI } from './startup/ui.js';
@@ -35,6 +35,8 @@ import { BoardPanel } from './board-panel.js';
 import { PortraitStudio } from './character/portrait.js';
 import { applyStoredSkills, addCustomSkill, removeCustomSkill, customSkills } from './character/skills.js';
 import { loadPresets, savePresets, makePreset, encodeRoomHash, decodeRoomHash } from './presets.js';
+import { QA_ROOM_VIEWS, qaFrames } from './qa/room-views.js';
+import { QUERY, QUALITY_OVERRIDE, STILL_MODE, MOVE_CODES, clamp, easeInOutCubic, easeOutCubic, easeInCubic, nextFrame } from './app/util.js';
 
 /* Skills the visitor added in the People panel are stored per profile id and
    merged into the authored profiles before any layout, brain or prompt reads
@@ -42,41 +44,6 @@ import { loadPresets, savePresets, makePreset, encodeRoomHash, decodeRoomHash } 
 applyStoredSkills(EMPLOYEES);
 applyStoredSkills(Object.values(STARTUP_STAFF_MAP));
 
-/* 01B: fixed QA camera presets for the six Startup World rooms. Coordinates are
-   derived from the building table so every device captures the same framing:
-   entry (corridor doorway), desk at 1 m, window at 45 degrees and a face view.
-   ?still=1&x=..&y=..&z=..&lx=..&ly=..&lz=..&fov=.. reproduces any of them. */
-const QA_ROOM_VIEWS = {
-  ceo: { center: { x: -10.5, z: 5.25 }, desk: { x: -10.5, z: 3.25 }, look: { x: -10.5, y: 1.2, z: 5.25 } },
-  rnd: { center: { x: -9, z: -5.25 }, desk: { x: -9, z: -3.25 }, look: { x: -9, y: 1.2, z: -5.25 } },
-  product: { center: { x: 1, z: -5.25 }, desk: { x: 1, z: -3.25 }, look: { x: 1, y: 1.2, z: -5.25 } },
-  marketing: { center: { x: 10, z: -5.25 }, desk: { x: 10, z: -3.25 }, look: { x: 10, y: 1.2, z: -5.25 } },
-  finance: { center: { x: -4, z: 5.25 }, desk: { x: -4, z: 3.25 }, look: { x: -4, y: 1.2, z: 5.25 } },
-  support: { center: { x: 4, z: 5.25 }, desk: { x: 4, z: 3.25 }, look: { x: 4, y: 1.2, z: 5.25 } }
-};
-function qaFrames() {
-  const out = [];
-  for (const [room, v] of Object.entries(QA_ROOM_VIEWS)) {
-    const north = v.center.z < 0;
-    const corridorZ = north ? -1.4 : 1.4;
-    const windowAngle = north ? 0.785 : -0.785;
-    out.push({ room, kind: 'entry', x: v.center.x, y: 1.62, z: north ? 1.0 : -1.0, lx: v.center.x, ly: 1.3, lz: v.center.z, fov: 60 });
-    out.push({ room, kind: 'desk-1m', x: v.desk.x, y: 1.62, z: corridorZ, lx: v.center.x, ly: 1.15, lz: v.center.z, fov: 55 });
-    out.push({ room, kind: 'window-45', x: v.center.x + Math.sin(windowAngle) * 3.2, y: 1.62, z: v.center.z + Math.cos(windowAngle) * 3.2, lx: v.center.x + Math.sin(windowAngle) * 6, ly: 2.1, lz: v.center.z + Math.cos(windowAngle) * 6, fov: 55 });
-    out.push({ room, kind: 'face', x: v.desk.x + 0.18, y: 1.62, z: corridorZ, lx: v.desk.x, ly: 1.55, lz: v.center.z, fov: 40 });
-  }
-  return out;
-}
-
-const QUERY = (() => { try { return new URLSearchParams(window.location.search); } catch (e) { return null; } })();
-const QUALITY_OVERRIDE = (QUERY && QUERY.get('quality')) || readStoredOverride();
-const STILL_MODE = !!(QUERY && (QUERY.get('still') === '1' || QUERY.get('capture') === '1'));
-const MOVE_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
-const clamp = THREE.MathUtils.clamp;
-const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
-const easeInCubic = (t) => t * t * t;
-const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
 function baseFov() {
   // Portrait phones get a wider vertical field of view so a 42° horizontal
   // editorial frame is not cropped into a close-up of two shoulders.
