@@ -58,6 +58,11 @@ CDN for the renderer. The published site is at the 100 MB preview limit
 Basis transcoder (their WASM payloads would push the site over the limit
 until the animation FBX payload (about 60 MB of the assets) is compacted).
 
+**CI sharding.** The e2e suite (about 135 minutes in one job) now runs as two
+Playwright shards (`--shard=1/2` and `--shard=2/2`) in parallel matrix jobs;
+the NavMesh pipeline step runs on shard 1 and each shard uploads its own
+`playwright-results-<n>` artifact. Wall time is expected around 70 minutes.
+
 **Texture memory (LOW, live).** `ONE_ROOM.qa.textureReport(14)` lists the
 largest maps: every one of the top entries is a **768 × 768 CanvasTexture**
 (3.02 MB each, albedo + normal pairs; 576 × 768 = 2.26 MB next). 125 textures
