@@ -38,6 +38,7 @@ import { loadPresets, savePresets, makePreset, encodeRoomHash, decodeRoomHash } 
 import { QA_ROOM_VIEWS, qaFrames } from './qa/room-views.js';
 import { MOTION_SCENARIOS } from './qa/motion-scenarios.js';
 import { QUERY, QUALITY_OVERRIDE, STILL_MODE, MOVE_CODES, clamp, easeInOutCubic, easeOutCubic, easeInCubic, nextFrame } from './app/util.js';
+import { liveBoardRoomName, liveClockString, npcStatusLabel } from './app/labels.js';
 
 /* Skills the visitor added in the People panel are stored per profile id and
    merged into the authored profiles before any layout, brain or prompt reads
@@ -1308,14 +1309,6 @@ function npcRoomLabel(ch, p) {
   return ident ? ident.name : 'This room';
 }
 
-function npcStatusLabel(ch) {
-  if (!ch) return null;
-  if (ch.intent && ch.intent.label) return String(ch.intent.label).replace(/[_-]+/g, ' ');
-  const raw = ch.sm && ch.sm.currentName ? String(ch.sm.currentName) : '';
-  if (!raw) return 'In the room';
-  return raw.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
-}
-
 function npcCharacterByProfile(profileId) {
   if (!runtime || !Array.isArray(runtime.list)) return null;
   return runtime.list.find((c) => c && c.profile && c.profile.id === profileId) || null;
@@ -1397,16 +1390,6 @@ function removeNpcSkill(profileId, rawSkill) {
    ========================================================= */
 let _liveBase = null;
 let _liveBaseAt = 0;
-
-function liveBoardRoomName(id) {
-  if (!id) return '';
-  const r = STARTUP_WORLD_ROOMS.find((x) => x.id === id);
-  return r ? r.name : String(id);
-}
-
-function liveClockString(d = new Date()) {
-  try { return d.toLocaleTimeString([], { hour12: false }); } catch (e) { return ''; }
-}
 
 function buildLiveBase() {
   const nowMs = Date.now();
