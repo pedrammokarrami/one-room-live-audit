@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createAiProxy } from './ai-proxy.mjs';
 import { createSyncService } from './sync-service.mjs';
@@ -20,6 +21,22 @@ const MIME = {
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json',
   '.hdr': 'application/octet-stream', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.wasm': 'application/wasm'
 };
+/* Phase 1: the room boots by downloading ~67 MB, most of it the Rocketbox
+   animation FBX files. They are served uncompressed today, so the first visit
+   spends ~28 s on the network alone. Compress static payloads on the way out
+   (cached per file mtime) and leave already-compressed formats alone. */
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.fbx', '.glb', '.gltf', '.svg', '.hdr', '.wasm']);
+const gzipCache = new Map();
+function gzipFor(file, stat) {
+  const key = file + ':' + stat.mtimeMs + ':' + stat.size;
+  let buf = gzipCache.get(key);
+  if (!buf) {
+    buf = zlib.gzipSync(fs.readFileSync(file), { level: 6 });
+    if (gzipCache.size > 64) gzipCache.clear();
+    gzipCache.set(key, buf);
+  }
+  return buf;
+}
 
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -35,7 +52,23 @@ http.createServer((req, res) => {
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found: ' + url.pathname); return; }
     const cacheControl = url.pathname.startsWith('/assets/') ? 'public, max-age=86400' : 'no-store';
-    res.writeHead(200, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'cache-control': cacheControl });
+    const ext = path.extname(file).toLowerCase();
+    const acceptsGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
+    if (acceptsGzip && COMPRESSIBLE.has(ext)) {
+      try {
+        const gz = gzipFor(file, fs.statSync(file));
+        res.writeHead(200, {
+          'content-type': MIME[ext] || 'application/octet-stream',
+          'cache-control': cacheControl,
+          'content-encoding': 'gzip',
+          vary: 'Accept-Encoding',
+          'content-length': gz.length
+        });
+        res.end(gz);
+        return;
+      } catch (e) { /* fall through to the uncompressed response */ }
+    }
+    res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': cacheControl });
     res.end(data);
   });
 }).listen(port, host, () => console.log('serving ' + root + ' on http://' + host + ':' + port));

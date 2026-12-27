@@ -123,6 +123,12 @@ export class RealismEngine {
     this._size = { w: 1, h: 1 };
     this.lastFrame = { passes: 0, passNames: [], drawCalls: 0, triangles: 0, at: 0 };
     this.roomProbes = new Map();
+    /* Phase 1 instrumentation: where the frame's draw calls actually go.
+       `_framePasses` is filled by the per-pass wrappers installed in
+       setupComposer(); `_shadowCalls` by the wrapped shadow-map render. */
+    this._framePasses = [];
+    this._shadowCalls = 0;
+    this._shadowWrapped = false;
   }
 
   /* ---------------- renderer state ---------------- */
@@ -142,6 +148,20 @@ export class RealismEngine {
     r.setPixelRatio(this.pixelRatio);
     r.setSize(window.innerWidth, window.innerHeight);
     this._size = { w: window.innerWidth, h: window.innerHeight };
+    /* Count shadow-map draw calls separately so a frame report can say how
+       much of the budget is scene, shadow or post-processing. */
+    if (!this._shadowWrapped && r.shadowMap && typeof r.shadowMap.render === 'function') {
+      const origShadow = r.shadowMap.render.bind(r.shadowMap);
+      r.shadowMap.render = (...args) => {
+        const info = r.info;
+        const c0 = info.render.calls, t0 = info.render.triangles;
+        const out = origShadow(...args);
+        this._shadowCalls += info.render.calls - c0;
+        this._shadowTriangles = (this._shadowTriangles || 0) + (info.render.triangles - t0);
+        return out;
+      };
+      this._shadowWrapped = true;
+    }
   }
 
   get features() {
@@ -444,6 +464,28 @@ export class RealismEngine {
       composer.addPass(smaa);
       this.passes.smaa = smaa;
     }
+    /* Measure each pass on its own: calls and triangles are read as a delta
+       of the accumulated renderer.info counters (autoReset is off). */
+    for (const pass of composer.passes) {
+      if (!pass || typeof pass.render !== 'function' || pass.__oneRoomWrapped) continue;
+      const orig = pass.render.bind(pass);
+      const name = (pass.constructor && pass.constructor.name) || 'Pass';
+      pass.render = (...args) => {
+        const info = this.renderer.info;
+        const c0 = info.render.calls, t0 = info.render.triangles;
+        const w0 = (typeof performance !== 'undefined' ? performance.now() : 0);
+        const out = orig(...args);
+        const w1 = (typeof performance !== 'undefined' ? performance.now() : 0);
+        this._framePasses.push({
+          name,
+          calls: info.render.calls - c0,
+          triangles: info.render.triangles - t0,
+          ms: +(w1 - w0).toFixed(2)
+        });
+        return out;
+      };
+      pass.__oneRoomWrapped = true;
+    }
     this.composer = composer;
     return composer;
   }
@@ -476,6 +518,9 @@ export class RealismEngine {
   render() {
     const info = this.renderer.info;
     info.reset();
+    this._framePasses = [];
+    this._shadowCalls = 0;
+    this._shadowTriangles = 0;
     let passes = 0;
     const names = [];
     if (this.passes.grade) {
@@ -503,6 +548,9 @@ export class RealismEngine {
       passNames: names,
       drawCalls: info.render.calls,
       triangles: info.render.triangles,
+      shadowCalls: this._shadowCalls,
+      shadowTriangles: this._shadowTriangles,
+      passDrawCalls: this._framePasses.map((p) => ({ name: p.name, calls: p.calls, triangles: p.triangles, ms: p.ms })),
       at: (typeof performance !== 'undefined' ? performance.now() : 0)
     };
   }
@@ -733,6 +781,9 @@ export class RealismEngine {
       renderPasses: passInfo.passes,
       passNames: passInfo.names,
       lastFramePasses: this.lastFrame.passes,
+      shadowDrawCalls: this.lastFrame.shadowCalls,
+      shadowTriangles: this.lastFrame.shadowTriangles,
+      passDrawCalls: this.lastFrame.passDrawCalls,
       programs: info.programs ? info.programs.length : null,
       textures: tex ? tex.count : null,
       textureMB: tex ? tex.mb : null,

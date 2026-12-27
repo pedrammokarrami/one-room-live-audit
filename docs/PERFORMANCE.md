@@ -1,7 +1,39 @@
 # Performance measurements — quality profiles
 
-All numbers below were measured in the browser on the running preview build (branch
-`feature/realism-engine`), **not** estimated from the code.
+## 0A. Phase 1 findings (27 Dec 2026, live preview, iPhone LOW)
+
+**Where the 419 draw calls go.** `ONE_ROOM.performance` now reports the frame
+split by pass (`passDrawCalls`) and the shadow-map share (`shadowDrawCalls`):
+
+| Bucket | Draw calls | Triangles |
+| --- | --- | --- |
+| Shadow map (inside RenderPass) | 106 | 148,768 |
+| Scene (RenderPass minus shadow) | 300 | 208,868 |
+| OutputPass + Grade ShaderPass | 2 | 2 |
+| SMAAPass | 3 | 3 |
+| Overlay (shafts/dust, after realism.render) | 8 | — |
+| **Frame total** | **419** | **357,657** |
+
+So the shadow pass is a quarter of the draw calls and 42 % of the triangles;
+the scene itself is 300 calls for 15 people and 42 merged static batches.
+
+**Where the 28 s boot went.** Resource timing on the same preview showed
+**67.5 MB transferred**, dominated by the 34 Rocketbox animation FBX files
+(2–6 MB each; e.g. `m_sit_chair_idle_neutral_01.max.fbx` 5.9 MB). The static
+server sent them uncompressed. `tools/serve.mjs` now gzips compressible static
+files (cached per mtime) and sends `Content-Encoding: gzip` + `Vary`.
+
+| Boot (script start → ready) | Before | After gzip |
+| --- | --- | --- |
+| Transfer | 67.5 MB | **15.5 MB** |
+| `characters` | 28.3 s | **14.8 s** |
+| `ready` | 28.7 s | **15.1 s** |
+| Navigation → script start (`t0`) | 4.1 s | 2.6 s |
+| Total (navigation → ready) | ~32.8 s | **~17.7 s** |
+
+The remaining 14.8 s is still the FBX download + parse of 34 clips. The next
+step is to bake the clips into one compact binary/GLB (glTF-Transform or a
+build script) instead of 34 FBX files.
 
 ## 0. Petros QA 01C instrumentation (this pass)
 
