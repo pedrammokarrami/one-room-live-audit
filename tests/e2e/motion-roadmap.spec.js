@@ -378,9 +378,9 @@ test('08 a body wedged off the navmesh walks back out without a frame jump', asy
   expect(r.maxStep).toBeLessThan(0.1);
 });
 
-test('11 same-model colleagues differ by authored palette and body props', async ({ page }) => {
+test('11 same-model colleagues differ by authored palette and body props and LOD swap keeps identity, phase, face and tools', async ({ page }) => {
   await boot(page, 'low');
-  const r = await page.evaluate(() => {
+  const r = await page.evaluate(async () => {
     const R = window.ONE_ROOM;
     R.switchInstant('startup', 'all');
     const byModel = new Map();
@@ -416,13 +416,64 @@ test('11 same-model colleagues differ by authored palette and body props', async
       };
       break;
     }
-    return { sample, carryFields: R.snapshot.chars.filter(c => !c.isPlayer).map(c => c.carriedProp), errors: R.errors };
+    // Identity-preserving detail swap on the hero model.
+    const rt = R.runtime;
+    const heroName = R.characters.rb.heroDetail.name;
+    const hero = rt.list.find(c => !c.isPlayer && c.rbModel === heroName);
+    let lod = null;
+    if (hero) {
+      R.motion.pause(true);
+      rt._updateCharacterPresentation(hero, 0.05);
+      const snap = () => ({
+        id: hero.id, profile: hero.profile && hero.profile.id, rbModel: hero.rbModel,
+        detail: hero.detailLevel, tris: hero.detailTris, modelUuid: hero.model && hero.model.uuid,
+        anim: hero.anim && hero.anim.current,
+        clipTime: hero.anim && hero.anim.current && hero.anim.clip(hero.anim.current) ? +hero.anim.clip(hero.anim.current).time.toFixed(3) : null,
+        phase: hero.anim && hero.anim.current && hero.anim.phase ? +hero.anim.phase().toFixed(3) : null,
+        faceBase: hero.face && hero.face.baseExpression, faceExpr: hero.face && hero.face.expression,
+        faceVals: hero.face && hero.face.values ? Object.fromEntries(Object.entries(hero.face.values).map(([k, v]) => [k, +v.toFixed(3)])) : {},
+        accessories: hero.accessories && hero.accessories.meshes ? hero.accessories.meshes.length : 0,
+        x: +hero.x.toFixed(2), z: +hero.z.toFixed(2), yaw: +hero.yaw.toFixed(3), state: hero.sm && hero.sm.currentName
+      });
+      const before = snap();
+      const okHigh = await R.characters.upgradeCharacterDetail(hero, 'high');
+      const high = snap();
+      const okMid = await R.characters.upgradeCharacterDetail(hero, 'mid');
+      const mid = snap();
+      R.motion.pause(false);
+      lod = { hero: heroName, okHigh, okMid, before, high, mid };
+    }
+    R.openPeople();
+    const people = { open: R.people.length, panelOpen: document.getElementById('peoplePanel') && !document.getElementById('peoplePanel').classList.contains('is-hidden') };
+    R.closePeople();
+    return { sample, carryFields: R.snapshot.chars.filter(c => !c.isPlayer).map(c => c.carriedProp), lod, people, errors: R.errors };
   });
   expect(r.errors).toEqual([]);
   expect(r.carryFields.every(c => c && typeof c.placeable === 'boolean')).toBe(true);
-  if (!r.sample) return;
-  expect(r.sample.a.color).not.toBe(r.sample.b.color);
-  expect(r.sample.a.props + r.sample.b.props).toBeGreaterThan(0);
+  if (r.sample) {
+    expect(r.sample.a.color).not.toBe(r.sample.b.color);
+    expect(r.sample.a.props + r.sample.b.props).toBeGreaterThan(0);
+  }
+  if (r.lod) {
+    expect(r.lod.okHigh, 'high detail swap').toBe(true);
+    expect(r.lod.okMid, 'mid detail swap').toBe(true);
+    expect(r.lod.high.detail).toBe('high');
+    expect(r.lod.mid.detail).toBe('mid');
+    expect(r.lod.high.tris).toBeGreaterThan(r.lod.mid.tris);
+    expect(r.lod.mid.tris).toBeGreaterThan(0);
+    expect(r.lod.high.modelUuid).not.toBe(r.lod.before.modelUuid);
+    expect(r.lod.mid.modelUuid).not.toBe(r.lod.high.modelUuid);
+    for (const row of [r.lod.high, r.lod.mid]) {
+      for (const key of ['id', 'profile', 'rbModel', 'anim', 'faceBase', 'faceExpr', 'x', 'z', 'yaw', 'state']) {
+        expect(row[key], key + ' after detail swap').toBe(r.lod.before[key]);
+      }
+      expect(row.clipTime, 'clip time after detail swap').toBeCloseTo(r.lod.before.clipTime, 3);
+      expect(row.phase, 'clip phase after detail swap').toBeCloseTo(r.lod.before.phase, 3);
+      expect(row.faceVals, 'face values after detail swap').toEqual(r.lod.before.faceVals);
+      expect(row.accessories, 'tool/accessory count after detail swap').toBe(r.lod.before.accessories);
+    }
+  }
+  expect(r.people.open, 'people cast list').toBeGreaterThan(0);
 });
 
 test('12 mobile and split-view UI rect report keeps toast clear of controls', async ({ page }) => {
