@@ -49,6 +49,15 @@ after the first successful load. Measured on the same preview:
 Any IndexedDB failure falls back to the network path; the cache record is
 versioned (`clips-v1:glb:mobile`).
 
+**Self-hosted engine (same pass).** three.js r164.1 and every `three/addons`
+module the room imports now load from `vendor/three/` (minified core,
+`three.module.min.js`) through the import map, so the room no longer needs a
+CDN for the renderer. The published site is at the 100 MB preview limit
+(99.1 MB committed): the unused reference rig `assets/models/rig_source.glb`
+(2.16 MB) was removed to make room. Still on CDN: Rapier, Recast and the
+Basis transcoder (their WASM payloads would push the site over the limit
+until the animation FBX payload (about 60 MB of the assets) is compacted).
+
 **Texture memory (LOW, live).** `ONE_ROOM.qa.textureReport(14)` lists the
 largest maps: every one of the top entries is a **768 × 768 CanvasTexture**
 (3.02 MB each, albedo + normal pairs; 576 × 768 = 2.26 MB next). 125 textures

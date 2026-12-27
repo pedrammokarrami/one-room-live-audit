@@ -15,7 +15,7 @@ and in the script).
 | `assets/rocketbox/anim/*.max.fbx` (32 files) | Microsoft Rocketbox (`microsoft/Microsoft-Rocketbox`) | MIT | Yes | Microsoft Rocketbox (MIT) | published |
 | `assets/hdr/venice_sunset_1k.hdr` | Poly Haven (via three.js examples) | CC0 | Yes | Optional credit: Poly Haven | published |
 | `assets/models/avatar.glb` | Ready Player Me sample (via three.js examples) | Ready Player Me sample terms | Yes | Ready Player Me via three.js | published |
-| `assets/models/rig_source.glb` | Mixamo / Adobe (via three.js examples) | Adobe Mixamo terms | **No** (reference only, not loaded) | Mixamo / Adobe terms | published (review flagged) |
+| `assets/models/rig_source.glb` | Mixamo / Adobe (via three.js examples) | Adobe Mixamo terms | **No** (reference only, not loaded) | Mixamo / Adobe terms | published (review flagged) — removed in Phase 1 to stay under the 100 MB site limit |
 
 ## Poly Haven CC0 texture sets verified against the official API metadata (02B)
 

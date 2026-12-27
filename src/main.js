@@ -36,6 +36,7 @@ import { PortraitStudio } from './character/portrait.js';
 import { applyStoredSkills, addCustomSkill, removeCustomSkill, customSkills } from './character/skills.js';
 import { loadPresets, savePresets, makePreset, encodeRoomHash, decodeRoomHash } from './presets.js';
 import { QA_ROOM_VIEWS, qaFrames } from './qa/room-views.js';
+import { MOTION_SCENARIOS } from './qa/motion-scenarios.js';
 import { QUERY, QUALITY_OVERRIDE, STILL_MODE, MOVE_CODES, clamp, easeInOutCubic, easeOutCubic, easeInCubic, nextFrame } from './app/util.js';
 
 /* Skills the visitor added in the People panel are stored per profile id and
@@ -2752,23 +2753,6 @@ function instantSwitch(identityId, deptId = 'all') {
 /* =========================================================
    MOTION REVIEW SCENARIOS
    ========================================================= */
-const MOTION_SCENARIOS = {
-  'startup-sofa': {
-    identity: 'startup', dept: 'all', label: 'Startup Office · green sofa · sitter + passer + player',
-    pick: (rt) => rt.list.find(c => !c.isPlayer && c.seat && ['armchair', 'sofa'].includes(c.seat.kind)) ||
-      rt.list.find(c => !c.isPlayer && c.seat && c.seat.kind !== 'deskTask') || rt.list.find(c => !c.isPlayer)
-  },
-  'product-desk': {
-    identity: 'startup', dept: 'product', label: 'Product · desk · keyboard, hands and screen',
-    pick: (rt) => rt.list.find(c => !c.isPlayer && c.workstation && c.seat) ||
-      rt.list.find(c => !c.isPlayer && c.seat) || rt.list.find(c => !c.isPlayer)
-  },
-  'corridor-pass': {
-    identity: 'startup', dept: 'all', label: 'Startup corridor · walker passing the player',
-    pick: (rt) => rt.list.find(c => !c.isPlayer && c.role === 'walker') ||
-      rt.list.find(c => !c.isPlayer && !c.seat) || rt.list.find(c => !c.isPlayer)
-  }
-};
 function motionScenarioInfo() {
   return Object.keys(MOTION_SCENARIOS).map(name => ({ name, identity: MOTION_SCENARIOS[name].identity, dept: MOTION_SCENARIOS[name].dept, label: MOTION_SCENARIOS[name].label }));
 }
