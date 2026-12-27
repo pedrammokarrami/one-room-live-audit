@@ -35,6 +35,20 @@ The remaining 14.8 s is still the FBX download + parse of 34 clips. The next
 step is to bake the clips into one compact binary/GLB (glTF-Transform or a
 build script) instead of 34 FBX files.
 
+**Follow-up (same pass).** Clip loading now fetches 8 files at a time and
+caches the adapted keyframe tracks in IndexedDB (`oneRoomAssets` → `clips`)
+after the first successful load. Measured on the same preview:
+
+| Boot (script start → ready) | First visit | Repeat visit (IDB cache) |
+| --- | --- | --- |
+| Transfer | 15.9 MB | **3.6 MB** |
+| `characters` | 12.7 s | **5.6 s** |
+| `ready` | 13.1 s | **6.0 s** |
+| Total incl. navigation (`t0` 3.6–3.9 s) | ~17 s | **~9.6 s** |
+
+Any IndexedDB failure falls back to the network path; the cache record is
+versioned (`clips-v1:glb:mobile`).
+
 ## 0. Petros QA 01C instrumentation (this pass)
 
 Pass counting now spans the whole frame rather than the last render call:

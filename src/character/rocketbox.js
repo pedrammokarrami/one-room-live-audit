@@ -245,6 +245,7 @@ function clipFiles() {
 /* Asset loading is network bound, so fetch several files at once instead of
    one after another (the full cast is ~60 MB of animation data). */
 const LOAD_CONCURRENCY = 4;
+const CLIP_CONCURRENCY = 8;
 async function runPool(items, limit, worker) {
   let next = 0;
   const runners = [];
@@ -258,6 +259,52 @@ async function runPool(items, limit, worker) {
     })());
   }
   await Promise.all(runners);
+}
+
+/* Phase 1: the 28 distinct animation FBX files are ~12 MB gzipped and take
+   ~15 s to download and parse on a phone, every visit. The adapted clips are
+   plain keyframe tracks, so keep them in IndexedDB after the first successful
+   load; later visits restore them without the network or the FBX parser.
+   Any failure (private mode, quota, old record) silently falls back to FBX. */
+const CLIP_CACHE_DB = 'oneRoomAssets';
+const CLIP_CACHE_STORE = 'clips';
+function clipCacheOpen() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') { reject(new Error('no indexedDB')); return; }
+    const req = indexedDB.open(CLIP_CACHE_DB, 1);
+    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(CLIP_CACHE_STORE)) req.result.createObjectStore(CLIP_CACHE_STORE); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('indexedDB open failed'));
+  });
+}
+function clipCacheTx(mode, fn) {
+  return clipCacheOpen().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(CLIP_CACHE_STORE, mode);
+    const store = tx.objectStore(CLIP_CACHE_STORE);
+    const req = fn(store);
+    tx.oncomplete = () => { db.close(); resolve(req ? req.result : undefined); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error('indexedDB tx failed')); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('indexedDB tx aborted')); };
+  }));
+}
+function serializeClip(clip) {
+  return {
+    name: clip.name,
+    duration: clip.duration,
+    tracks: clip.tracks.map((tr) => ({
+      name: tr.name,
+      type: tr.constructor && tr.constructor.name ? tr.constructor.name : 'VectorKeyframeTrack',
+      times: tr.times.buffer.slice(tr.times.byteOffset, tr.times.byteOffset + tr.times.byteLength),
+      values: tr.values.buffer.slice(tr.values.byteOffset, tr.values.byteOffset + tr.values.byteLength)
+    }))
+  };
+}
+function deserializeClip(obj) {
+  const tracks = obj.tracks.map((t) => {
+    const Ctor = t.type === 'QuaternionKeyframeTrack' ? THREE.QuaternionKeyframeTrack : THREE.VectorKeyframeTrack;
+    return new Ctor(t.name, new Float32Array(t.times), new Float32Array(t.values));
+  });
+  return new THREE.AnimationClip(obj.name, obj.duration, tracks);
 }
 
 export class RocketboxCast {
@@ -446,13 +493,32 @@ export class RocketboxCast {
   /* Shared Rocketbox animation import for both character formats. */
   async _loadClips(load, boneNames, tick, glb) {
     const { entries, urls } = clipFiles();
+    const cacheKey = 'clips-v1:' + (glb ? 'glb' : 'fbx') + ':' + (glb ? this.tier : 'fbx');
+    let restored = false;
+    try {
+      const record = await clipCacheTx('readonly', (store) => store.get(cacheKey));
+      if (record && record.version === 1 && record.clips) {
+        for (const [k, v] of Object.entries(record.clips)) this.clips[k] = deserializeClip(v);
+        if (record.clipMetrics) this.clipMetrics = record.clipMetrics;
+        if (record.walkSpeeds) this.walkSpeeds = record.walkSpeeds;
+        if (record.runSpeeds) this.runSpeeds = record.runSpeeds;
+        restored = true;
+      }
+    } catch (e) { restored = false; }
+    if (restored) {
+      let n = 0;
+      for (const _u of urls) { n++; tick('Loading motion clips ' + n + '/' + urls.length + ' (cached)'); }
+      this.walkSpeed = (this.walkSpeeds.M + this.walkSpeeds.F) / 2;
+      this.runSpeed = (this.runSpeeds.M + this.runSpeeds.F) / 2;
+      return;
+    }
     const byUrl = new Map();
     for (const e of entries) {
       if (!byUrl.has(e.url)) byUrl.set(e.url, []);
       byUrl.get(e.url).push(e);
     }
     let clipDone = 0;
-    await runPool(urls, LOAD_CONCURRENCY, async (url) => {
+    await runPool(urls, CLIP_CONCURRENCY, async (url) => {
       const fbx = await load(url);
       for (const { logical, g, file } of byUrl.get(url)) {
         const src = fbx.animations && fbx.animations[0];
@@ -514,6 +580,11 @@ export class RocketboxCast {
     });
     this.walkSpeed = (this.walkSpeeds.M + this.walkSpeeds.F) / 2;
     this.runSpeed = (this.runSpeeds.M + this.runSpeeds.F) / 2;
+    try {
+      const pack = { version: 1, clips: {}, clipMetrics: this.clipMetrics, walkSpeeds: this.walkSpeeds, runSpeeds: this.runSpeeds };
+      for (const [k, clip] of Object.entries(this.clips)) pack.clips[k] = serializeClip(clip);
+      await clipCacheTx('readwrite', (store) => store.put(pack, cacheKey));
+    } catch (e) { /* cache is an optimisation only */ }
   }
 
   /* Post-load work that needs every clip in memory: derived Start/Stop
