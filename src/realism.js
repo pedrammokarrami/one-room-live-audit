@@ -764,6 +764,40 @@ export class RealismEngine {
     return { count, mb: +(bytes / (1024 * 1024)).toFixed(1) };
   }
 
+  /* Phase 1: the largest textures in the scene, so memory work targets real
+     maps instead of guessing. Same estimate as textureMemoryMB(). */
+  textureReport(limit = 12) {
+    const seen = new Set();
+    const rows = [];
+    const add = (tex, label) => {
+      if (!tex || !tex.isTexture || seen.has(tex.uuid)) return;
+      seen.add(tex.uuid);
+      const img = tex.image;
+      const w = img && (img.width || img.videoWidth) || 0;
+      const h = img && (img.height || img.videoHeight) || 0;
+      if (!w || !h) return;
+      rows.push({
+        label,
+        name: tex.name || '',
+        w, h,
+        mb: +(w * h * 4 * 1.34 / (1024 * 1024)).toFixed(2),
+        canvas: !!(img && img.getContext)
+      });
+    };
+    this.scene.traverse((o) => {
+      const m = o.material;
+      if (!m) return;
+      const list = Array.isArray(m) ? m : [m];
+      for (const mm of list) {
+        const label = (o.name || o.type || 'mesh') + ' · ' + (mm.name || mm.type || 'mat');
+        for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'clearcoatRoughnessMap', 'alphaMap']) {
+          add(mm[key], label + ' · ' + key);
+        }
+      }
+    });
+    return rows.sort((a, b) => b.mb - a.mb).slice(0, limit);
+  }
+
   stats(extra = {}) {
     const info = this.renderer.info;
     const ft = this.frameStats();

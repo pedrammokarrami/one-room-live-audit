@@ -2932,6 +2932,7 @@ window.ONE_ROOM = {
       setOutput: (roomId, data, role) => roomOutputs.set(roomId, data, role || 'owner'),
       clearOutput: (roomId, role) => roomOutputs.clear(roomId, role || 'owner'),
       passInfo: () => (realism ? realism.framePassInfo() : null),
+      textureReport: (limit = 12) => (realism ? realism.textureReport(limit) : null),
       whiteFraction: () => requestWhiteProbe(),
       uiOverlaps: () => motionUiRectReport(),
       benchmark: () => dbg.benchResult,

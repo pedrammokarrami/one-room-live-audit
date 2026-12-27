@@ -49,6 +49,14 @@ after the first successful load. Measured on the same preview:
 Any IndexedDB failure falls back to the network path; the cache record is
 versioned (`clips-v1:glb:mobile`).
 
+**Texture memory (LOW, live).** `ONE_ROOM.qa.textureReport(14)` lists the
+largest maps: every one of the top entries is a **768 × 768 CanvasTexture**
+(3.02 MB each, albedo + normal pairs; 576 × 768 = 2.26 MB next). 125 textures
+total 136.2 MB, i.e. the procedural material library — not the GLB cast — is
+the memory budget. Halving LOW's `texture.scale` (0.75 → 0.5, 512 px) would
+remove roughly 55 % of that, but it changes the look, so it needs a visual
+before/after decision (Phase 2), not a silent change.
+
 ## 0. Petros QA 01C instrumentation (this pass)
 
 Pass counting now spans the whole frame rather than the last render call:
