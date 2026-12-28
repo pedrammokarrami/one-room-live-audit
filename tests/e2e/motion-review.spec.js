@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
 import { boot } from './helpers.js';
 
 /* Motion review evidence: the three phase-01 capture/replay scenarios with
@@ -133,10 +134,17 @@ test('12 three-profile portrait and split-view frame matrix with safe UI rects',
       expect(r.report.overlaps, q + ' ' + w + 'x' + h + ' overlaps').toEqual([]);
       if (r.white) {
         expect(r.white.whiteFraction, 'noon nearly-white floor pixels in LOW').toBeLessThan(0.01);
+        expect(r.white.meanRgb.reduce((a, b) => a + b, 0), 'noon frame must not be black').toBeGreaterThan(30);
       }
       await page.screenshot({ path: testInfo.outputPath('12-' + q + '-' + w + 'x' + h + '.png') });
-      rows.push({ q, w, h, overlaps: r.report.overlaps.length, white: r.white ? r.white.whiteFraction : null, split: r.report.viewport.splitView });
+      rows.push({
+        q, w, h, overlaps: r.report.overlaps.length, split: r.report.viewport.splitView,
+        white: r.white ? r.white.whiteFraction : null,
+        meanRgb: r.white ? r.white.meanRgb : null,
+        items: r.report.items.map((it) => it.name)
+      });
     }
   }
+  fs.writeFileSync(testInfo.outputPath('12-frame-matrix-baseline.json'), JSON.stringify({ commit: process.env.GITHUB_SHA || null, rows }, null, 2));
   console.log('FRAME MATRIX ' + JSON.stringify(rows));
 });

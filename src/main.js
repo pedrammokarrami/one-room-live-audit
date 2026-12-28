@@ -39,6 +39,7 @@ import { MOTION_SCENARIOS } from './qa/motion-scenarios.js';
 import { QUERY, QUALITY_OVERRIDE, STILL_MODE, MOVE_CODES, clamp, easeInOutCubic, easeOutCubic, easeInCubic, nextFrame } from './app/util.js';
 import { liveBoardRoomName, liveClockString, npcStatusLabel } from './app/labels.js';
 import { createPeople } from './app/people.js';
+import { createDialogueCameraHelpers } from './app/dialogue-camera.js';
 
 /* Skills the visitor added in the People panel are stored per profile id and
    merged into the authored profiles before any layout, brain or prompt reads
@@ -118,6 +119,11 @@ const people = createPeople({
   setPortraitStudio: (p) => { portraitStudio = p; }
 });
 const { npcRoomLabel, npcCharacterByProfile, cachedNpcPhoto, renderNpcPhoto, npcPeopleList, addNpcSkill, removeNpcSkill } = people;
+const {
+  dialoguePointBlocked: _dialoguePointBlocked,
+  dialogueSegmentBlocked: _dialogueSegmentBlocked,
+  prefersReducedMotion: _prefersReducedMotion
+} = createDialogueCameraHelpers({ getActiveLayout: () => activeLayout });
 
 const ui = new UI({
   onEnter: onEnterRoom,
@@ -1879,28 +1885,6 @@ async function sendDialogueMessage(raw) {
   }
   dialogue.busy = false;
   return true;
-}
-
-function _dialoguePointBlocked(x, z) {
-  if (!activeLayout || !activeLayout.colliders) return false;
-  for (const c of activeLayout.colliders) {
-    const dx = x - c.x, dz = z - c.z;
-    const cos = Math.cos(-(c.ry || 0)), sin = Math.sin(-(c.ry || 0));
-    const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
-    if (Math.abs(lx) < c.hw + 0.12 && Math.abs(lz) < c.hd + 0.12) return true;
-  }
-  return false;
-}
-function _dialogueSegmentBlocked(ax, az, bx, bz) {
-  if (!activeLayout || !activeLayout.colliders) return false;
-  for (let i = 1; i <= 8; i++) {
-    const t = i / 9;
-    if (_dialoguePointBlocked(ax + (bx - ax) * t, az + (bz - az) * t)) return true;
-  }
-  return false;
-}
-function _prefersReducedMotion() {
-  try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
 }
 
 function updateDialogueCamera(dt, snap = false) {

@@ -68,7 +68,12 @@ the NavMesh pipeline step runs on shard 1 and each shard uploads its own
 - Done: per-pass draw-call report, gzip static serving, IndexedDB clip cache,
   self-hosted three.js + addons, CI sharding, first `main.js` extractions
   (`app/util.js`, `qa/room-views.js`, `qa/motion-scenarios.js`, `app/labels.js`,
-  `app/people.js` — people panel, portraits and skill helpers).
+  `app/people.js` — people panel, portraits and skill helpers,
+  `app/dialogue-camera.js` — dialogue camera clearance).
+- Visual baseline: the frame-matrix test writes
+  `12-frame-matrix-baseline.json` (viewport, profile, UI item list, noon
+  meanRgb/white fraction) next to its six screenshots in the Playwright
+  artifact.
 - Blocked on the 100 MB publish limit: self-hosting Rapier/Recast/Basis WASM
   until the animation FBX payload (~60 MB) is compacted.
 - Pending: splitting the dialogue/camera/tour blocks out of `main.js`
