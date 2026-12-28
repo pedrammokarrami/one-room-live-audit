@@ -124,7 +124,7 @@ test('06 green armchair: 30-second continuous two-person sit and stand film', as
     const last = { x: sitter.x, z: sitter.z };
     const frame = () => {
       const now = performance.now();
-      const dt = Math.max(0.001, (now - film.lastAt) / 1000);
+      const dt = Math.max(0.008, (now - film.lastAt) / 1000);
       film.lastAt = now;
       const t = (now - film.startedAt) / 1000;
       const s = sitter.seat;

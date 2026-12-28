@@ -2777,7 +2777,7 @@ window.ONE_ROOM = {
       setVolume: (v) => { roomAudio.setVolume(v); return roomAudio.snapshot(); },
       duck: (on) => { roomAudio.duck(on); return roomAudio.snapshot(); },
       start: () => roomAudio.start(),
-      spatial: (kind, x, y, z, opts) => { roomAudio.spatial(kind, x, y, z, opts || {}); return roomAudio.snapshot().spatial; },
+      spatial: (kind, x, y, z, opts) => roomAudio.spatial(kind, x, y, z, opts || {}),
       setListener: (x, y, z, fx, fy, fz) => { roomAudio.setListener(x, y, z, fx, fy, fz); return roomAudio.snapshot().spatial.listener; },
       occluded: (ax, ay, az, bx, by, bz) => (runtime ? runtime.audioOccluded(ax, ay, az, bx, by, bz) : false),
       event: (name) => { if (typeof roomAudio[name] === 'function') { roomAudio[name](); return true; } return false; }
