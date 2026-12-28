@@ -945,7 +945,20 @@ export class CharacterRuntime {
     char.gazeHead = { yaw: 0, pitch: 0 };
     char.gazeShoulder = 0;
     char.attention = { targetKey: null, kind: 'idle', lastSeen: -1, confidence: 0 };
-    char.idlePostureWeight = 0.004 + ((id * 37 + (spec.seed || 1) * 13) % 3) * 0.003;
+    // Same-model colleagues standing next to each other should not share the
+    // same idle stance: keep the deterministic hash when free, otherwise take
+    // the first variant not already used by an earlier colleague on this GLB.
+    const peers = this.list.filter(c => c.rbModel && c.rbModel === char.rbModel);
+    let postureVariant = (id * 37 + (spec.seed || 1) * 13) % 3;
+    if (peers.some(c => c.idlePostureVariant === postureVariant)) {
+      const used = new Set(peers.map(c => c.idlePostureVariant));
+      for (let k = 1; k <= 3; k++) {
+        const cand = (postureVariant + k) % 3;
+        if (!used.has(cand)) { postureVariant = cand; break; }
+      }
+    }
+    char.idlePostureVariant = postureVariant;
+    char.idlePostureWeight = 0.004 + postureVariant * 0.003;
     char.carryRadius = /tablet|clipboard|toolPouch|notebook|calculator/.test(String((char.persona && char.persona.accessories) || '').replace(/,/g, ' ')) ? 0.18 : 0;
     char.yieldInfo = { blocking: null, side: 0, action: 'clear', since: 0 };
     char.gaitIntent = 'Idle'; char.gaitTarget = null;
@@ -2276,7 +2289,7 @@ export class CharacterRuntime {
       ch.idlePosture = { weight: 0, phase: 0 };
       return;
     }
-    const variant = ((ch.id * 37 + (ch.seed || 1) * 13) % 3);
+    const variant = Number.isFinite(ch.idlePostureVariant) ? ch.idlePostureVariant : ((ch.id * 37 + (ch.seed || 1) * 13) % 3);
     const weight = 0.012 + variant * 0.007;
     const t = this.time + (ch.id || 1) * 1.37;
     const roll = Math.sin(t * 0.23) * weight + Math.sin(t * 0.61 + 1.1) * weight * 0.32;

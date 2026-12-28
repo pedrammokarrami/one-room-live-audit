@@ -390,6 +390,11 @@ test('11 same-model colleagues differ by authored palette and body props and LOD
       byModel.get(ch.rbModel).push(ch);
     }
     let sample = null;
+    const dupGroups = [];
+    for (const [model, list] of byModel) {
+      if (list.length < 2) continue;
+      dupGroups.push({ model, variants: list.map(c => c.idlePostureVariant), colors: list.map(c => (c.persona && c.persona.suit) || '') });
+    }
     for (const [model, list] of byModel) {
       const pair = list.find((a, i) => list.slice(i + 1).some(b => b.persona && a.persona && b.persona.suit !== a.persona.suit));
       if (!pair) continue;
@@ -411,8 +416,9 @@ test('11 same-model colleagues differ by authored palette and body props and LOD
       };
       const propCount = (ch) => ch.accessories && ch.accessories.meshes ? ch.accessories.meshes.length : 0;
       sample = {
-        model, a: { id: pair.id, suit: pair.persona.suit, color: colorOf(pair), props: propCount(pair), posture: pair.idlePostureWeight },
-        b: { id: other.id, suit: other.persona.suit, color: colorOf(other), props: propCount(other), posture: other.idlePostureWeight }
+        model,
+        a: { id: pair.id, profile: pair.profile && pair.profile.id, suit: pair.persona.suit, color: colorOf(pair), props: propCount(pair), posture: pair.idlePostureWeight, variant: pair.idlePostureVariant },
+        b: { id: other.id, profile: other.profile && other.profile.id, suit: other.persona.suit, color: colorOf(other), props: propCount(other), posture: other.idlePostureWeight, variant: other.idlePostureVariant }
       };
       break;
     }
@@ -446,12 +452,18 @@ test('11 same-model colleagues differ by authored palette and body props and LOD
     R.openPeople();
     const people = { open: R.people.length, panelOpen: document.getElementById('peoplePanel') && !document.getElementById('peoplePanel').classList.contains('is-hidden') };
     R.closePeople();
-    return { sample, carryFields: R.snapshot.chars.filter(c => !c.isPlayer).map(c => c.carriedProp), lod, people, errors: R.errors };
+    return { sample, dupGroups, carryFields: R.snapshot.chars.filter(c => !c.isPlayer).map(c => c.carriedProp), lod, people, errors: R.errors };
   });
   expect(r.errors).toEqual([]);
   expect(r.carryFields.every(c => c && typeof c.placeable === 'boolean')).toBe(true);
+  for (const g of r.dupGroups) {
+    expect(new Set(g.variants).size, g.model + ' same-model idle-posture variants').toBe(g.variants.length);
+    expect(new Set(g.colors.filter(Boolean)).size, g.model + ' same-model outfits').toBeGreaterThan(1);
+  }
   if (r.sample) {
     expect(r.sample.a.color).not.toBe(r.sample.b.color);
+    expect(r.sample.a.variant).not.toBe(r.sample.b.variant);
+    expect(r.sample.a.posture).not.toBe(r.sample.b.posture);
     expect(r.sample.a.props + r.sample.b.props).toBeGreaterThan(0);
   }
   if (r.lod) {
