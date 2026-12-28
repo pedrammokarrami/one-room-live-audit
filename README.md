@@ -100,7 +100,7 @@ docs/NPC_DIALOGUE.md   Dedicated section NPC cast + in-room click/tap game dialo
 docs/QA_REPORT_36_TASKS.md  Petros free-plan 36-task QA report (honest PASS / PARTIAL / BLOCKED per task)
 docs/ASSET_MANIFEST.md Licence manifest and verified Poly Haven metadata (source of truth: src/qa/asset-manifest.js)
 src/pbr.js             Poly Haven CC0 PBR loader from the official files API, with procedural fallback
-src/audio.js           Procedural WebAudio room tone, event sounds, dialogue duck, persisted mute/volume
+src/audio.js           Procedural WebAudio room tone, event sounds, dialogue duck, HRTF spatial sources, wall occlusion and identity reverb
 src/sync.js            Local-first sync client (offline queue, conflict surfacing) for /api/sync/*
 tools/sync-service.mjs Optional authorized server sync endpoints (stable Node host; SYNC_TOKEN/SYNC_STORE_PATH)
 tools/blender/         Blender conversion and indirect-bake scripts (run outside the agent environment)
@@ -212,5 +212,5 @@ Known deliberate limits (see `docs/REALISM.md` §9): no ray-traced GI or screen-
 - Startup World room selection is camera-only (`ONE_ROOM.focusStartupRoom`) preserving the same object set; the continuous building table is validated in `src/startup/building.js`; room screens and the HQ panel bind to one output table with the «هنوز ثبت نشده» placeholder and role-scoped access (`src/startup/outputs.js`).
 - Each of the nine specialists has the table's signature prop/gesture; seated typing is a real additive hand layer rather than the breathing clip; speech visemes follow a timed timeline and clear on stop/cancel (`face-rig.js`).
 - One role registry keeps the ten Mission 06 workers and admits the three Startup World leads; backups are versioned with pre-migration/pre-import copies and a privacy audit; versioned deliverables block completion on missing file, content tamper or self-approval; consultation events are once-only with receipts; a PetCare prototype (`petcare.html`) runs search → slot → confirm → duplicate prevention → cancel with sample data and no payment.
-- Audio is procedural WebAudio (no bundled recordings); UI keeps browser zoom, 44 px controls and a matte panel fallback; dialogue framing avoids obstacles, honours reduced motion and restores the previous view.
+- Audio is procedural WebAudio (no bundled recordings) with HRTF positional sources for nearby activity, a low-pass occlusion filter behind walls and tall furniture, and an identity-specific room reverb; UI keeps browser zoom, 44 px controls and a matte panel fallback; dialogue framing avoids obstacles, honours reduced motion and restores the previous view.
 - **Honest gaps:** Blender scripts are authored but not executed; Playwright and real-device benchmarks require a shell/device; licensed recorded ambience is not bundled (recorded-sound item BLOCKED); independent reviewers and the owner signature are pending. No Git commit/push or public deploy was made for this pass.

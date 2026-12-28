@@ -952,6 +952,8 @@ function triggerAmbientAccent() {
   const pool = pools[room] || pools.startup;
   const kind = pool[Math.floor(Math.random() * pool.length)];
   const pan = clamp((nearest.position.x - player.x) / 6, -1, 1) * 0.5;
+  const occluded = runtime ? runtime.audioOccluded(camera.position.x, camera.position.y, camera.position.z, nearest.position.x, 1.15, nearest.position.z) : false;
+  if (roomAudio.spatial && roomAudio.spatial(kind, nearest.position.x, 1.15, nearest.position.z, { occluded })) return;
   roomAudio.accent(kind, pan, best);
 }
 function captureRoomState() {
@@ -2156,6 +2158,8 @@ function tickInner(ts) {
   }
   // 11C: footsteps follow real movement and stay silent while standing still.
   if (state.entered && roomAudio.ctx) {
+    const fdx = camLook.x - camera.position.x, fdy = camLook.y - camera.position.y, fdz = camLook.z - camera.position.z;
+    roomAudio.setListener(camera.position.x, camera.position.y, camera.position.z, fdx, fdy, fdz);
     const last = dbg._lastStepPos || { x: player.x, z: player.z, t: 0 };
     const moved = Math.hypot(player.x - last.x, player.z - last.z);
     dbg._lastStepPos = { x: player.x, z: player.z };
@@ -2773,6 +2777,9 @@ window.ONE_ROOM = {
       setVolume: (v) => { roomAudio.setVolume(v); return roomAudio.snapshot(); },
       duck: (on) => { roomAudio.duck(on); return roomAudio.snapshot(); },
       start: () => roomAudio.start(),
+      spatial: (kind, x, y, z, opts) => { roomAudio.spatial(kind, x, y, z, opts || {}); return roomAudio.snapshot().spatial; },
+      setListener: (x, y, z, fx, fy, fz) => { roomAudio.setListener(x, y, z, fx, fy, fz); return roomAudio.snapshot().spatial.listener; },
+      occluded: (ax, ay, az, bx, by, bz) => (runtime ? runtime.audioOccluded(ax, ay, az, bx, by, bz) : false),
       event: (name) => { if (typeof roomAudio[name] === 'function') { roomAudio[name](); return true; } return false; }
     };
   },

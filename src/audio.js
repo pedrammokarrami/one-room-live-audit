@@ -22,6 +22,10 @@ export class RoomAudio {
     this.peak = 0;
     this.events = 0;
     this.accents = 0;
+    this.spatialEvents = 0;
+    this.lastSpatial = null;
+    this.listener = { x: 0, y: 1.6, z: 0, fx: 0, fy: 0, fz: -1 };
+    this.reverbBuffers = new Map();
     this.load();
   }
 
@@ -68,16 +72,147 @@ export class RoomAudio {
       const airFilter = ctx.createBiquadFilter(); airFilter.type = 'bandpass'; airFilter.frequency.value = 900; airFilter.Q.value = 0.7;
       air.connect(airFilter); airFilter.connect(master);
       const airSrc = ctx.createBufferSource(); airSrc.buffer = buf; airSrc.loop = true; airSrc.playbackRate.value = 1.37; airSrc.connect(air); airSrc.start();
-      this.nodes = { master, ambient, filter, air, airFilter, comp, noise: buf, src, airSrc };
+      // Room reverb: an identity-specific impulse response feeds a convolver so
+      // the bed and spatial one-shots sit in the same acoustic space.
+      const reverb = ctx.createConvolver();
+      const reverbGain = ctx.createGain(); reverbGain.gain.value = 0.2;
+      reverb.connect(reverbGain); reverbGain.connect(master);
+      filter.connect(reverb); airFilter.connect(reverb);
+      this.nodes = { master, ambient, filter, air, airFilter, comp, noise: buf, src, airSrc, reverb, reverbGain };
       this._applyScene();
       this._fadeAmbient(this._ambientLevel(), 1.2);
       return true;
     } catch (e) { this.ctx = null; return false; }
   }
 
+  /* ---------- spatial audio: HRTF panner + wall occlusion ---------- */
+  _reverbSeconds(identityId) {
+    const map = { startupworld: 1.25, startup: 1.1, techlab: 1.8, psychology: 0.85, hq: 1.45 };
+    return map[identityId] || 1.1;
+  }
+
+  _impulse(identityId) {
+    const key = identityId || 'startup';
+    if (this.reverbBuffers.has(key)) return this.reverbBuffers.get(key);
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    const seconds = this._reverbSeconds(key);
+    const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      let seed = 1234567 + ch * 7919 + key.length * 131;
+      for (let i = 0; i < len; i++) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const noise = (seed / 4294967296) * 2 - 1;
+        d[i] = noise * Math.pow(1 - i / len, 2.6) * 0.55;
+      }
+    }
+    this.reverbBuffers.set(key, buf);
+    return buf;
+  }
+
+  _applyScene() {
+    if (!this.ctx || !this.nodes.filter) return;
+    const p = this._sceneProfile();
+    const t = this.ctx.currentTime;
+    try {
+      this.nodes.filter.frequency.setTargetAtTime(p.cut, t, 0.4);
+      if (this.nodes.airFilter) this.nodes.airFilter.frequency.setTargetAtTime(p.air, t, 0.5);
+      if (this.nodes.air) this.nodes.air.gain.setTargetAtTime(p.gain * 0.55, t, 0.5);
+      if (this.nodes.reverb) {
+        const buf = this._impulse(this.identity);
+        if (buf && this.nodes.reverb.buffer !== buf) this.nodes.reverb.buffer = buf;
+      }
+    } catch (e) { /* noop */ }
+  }
+
+  /* Listener pose follows the camera (position + forward). */
+  setListener(x, y, z, fx, fy, fz) {
+    this.listener.x = x; this.listener.y = y; this.listener.z = z;
+    const len = Math.hypot(fx, fy, fz) || 1;
+    this.listener.fx = fx / len; this.listener.fy = fy / len; this.listener.fz = fz / len;
+    if (!this.ctx || !this.ctx.listener) return;
+    const l = this.ctx.listener; const t = this.ctx.currentTime;
+    try {
+      if (l.positionX) {
+        l.positionX.setTargetAtTime(this.listener.x, t, 0.03);
+        l.positionY.setTargetAtTime(this.listener.y, t, 0.03);
+        l.positionZ.setTargetAtTime(this.listener.z, t, 0.03);
+        l.forwardX.setTargetAtTime(this.listener.fx, t, 0.03);
+        l.forwardY.setTargetAtTime(this.listener.fy, t, 0.03);
+        l.forwardZ.setTargetAtTime(this.listener.fz, t, 0.03);
+        l.upX.setValueAtTime(0, t); l.upY.setValueAtTime(1, t); l.upZ.setValueAtTime(0, t);
+      } else if (l.setPosition) {
+        l.setPosition(this.listener.x, this.listener.y, this.listener.z);
+        l.setOrientation(this.listener.fx, this.listener.fy, this.listener.fz, 0, 1, 0);
+      }
+    } catch (e) { /* noop */ }
+  }
+
+  /* Spatial one-shot at a world position. `occluded` routes it through a
+     low-pass filter (muffled behind a wall or tall furniture); HRTF panning and
+     inverse-distance attenuation come from the PannerNode itself. */
+  spatial(kind = 'phone', x = 0, y = 1.2, z = 0, opts = {}) {
+    if (!this.ctx || this.muted) return false;
+    try {
+      const ctx = this.ctx;
+      const panner = ctx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 1.4;
+      panner.maxDistance = 16;
+      panner.rolloffFactor = 1.1;
+      if (panner.positionX) {
+        panner.positionX.value = x; panner.positionY.value = y; panner.positionZ.value = z;
+      } else if (panner.setPosition) panner.setPosition(x, y, z);
+      const occluded = !!opts.occluded;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = occluded ? 850 : 12000;
+      filter.Q.value = 0.7;
+      filter.connect(panner);
+      panner.connect(this.nodes.master);
+      if (this.nodes.reverb) panner.connect(this.nodes.reverb);
+      const t = ctx.currentTime;
+      const bursts = [];
+      if (kind === 'keyboard' || kind === 'type') {
+        const n = 2 + Math.floor(Math.random() * 4);
+        for (let i = 0; i < n; i++) bursts.push({ delay: i * 70, freq: 1400 + Math.random() * 500, dur: 0.025, gain: 0.09, type: 'square' });
+      } else if (kind === 'phone') {
+        bursts.push({ delay: 0, freq: 880, dur: 0.12, gain: 0.16, type: 'sine' });
+        bursts.push({ delay: 0, freq: 1100, dur: 0.12, gain: 0.13, type: 'sine' });
+      } else if (kind === 'coffee' || kind === 'espresso') {
+        bursts.push({ delay: 0, freq: 320, dur: 0.2, gain: 0.13, type: 'sine' });
+        bursts.push({ delay: 40, freq: 2100, dur: 0.4, gain: 0.07, type: 'sawtooth' });
+      } else if (kind === 'murmur') {
+        bursts.push({ delay: 0, freq: 180 + Math.random() * 60, dur: 0.5, gain: 0.12, type: 'triangle' });
+      } else {
+        bursts.push({ delay: 0, freq: 700 + Math.random() * 300, dur: 0.1, gain: 0.1, type: 'sine' });
+      }
+      for (const b of bursts) {
+        const start = t + b.delay / 1000;
+        const osc = ctx.createOscillator(); osc.type = b.type; osc.frequency.value = b.freq;
+        const g = ctx.createGain(); g.gain.value = 0;
+        osc.connect(g); g.connect(filter);
+        g.gain.setValueAtTime(0, start);
+        g.gain.linearRampToValueAtTime(b.gain, start + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + b.dur);
+        osc.start(start); osc.stop(start + b.dur + 0.02);
+        osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch (e) { /* noop */ } };
+      }
+      this.spatialEvents++;
+      this.lastSpatial = {
+        kind, x: +x.toFixed(2), y: +y.toFixed(2), z: +z.toFixed(2),
+        occluded, filterHz: filter.frequency.value, panningModel: 'HRTF', at: Date.now()
+      };
+      return true;
+    } catch (e) { return false; }
+  }
+
   stop() {
     try { if (this.nodes.src) this.nodes.src.stop(); if (this.nodes.airSrc) this.nodes.airSrc.stop(); if (this.ctx) this.ctx.close(); } catch (e) { /* noop */ }
-    this.ctx = null; this.nodes = {};
+    this.ctx = null; this.nodes = {}; this.reverbBuffers.clear();
   }
 
   /* Scene = business identity + department. Each identity has its own bed:
@@ -114,17 +249,6 @@ export class RoomAudio {
   _ambientLevel() {
     const base = this._sceneProfile().gain;
     return this.ducked ? base * 0.5 : base;
-  }
-
-  _applyScene() {
-    if (!this.ctx || !this.nodes.filter) return;
-    const p = this._sceneProfile();
-    const t = this.ctx.currentTime;
-    try {
-      this.nodes.filter.frequency.setTargetAtTime(p.cut, t, 0.4);
-      if (this.nodes.airFilter) this.nodes.airFilter.frequency.setTargetAtTime(p.air, t, 0.5);
-      if (this.nodes.air) this.nodes.air.gain.setTargetAtTime(p.gain * 0.55, t, 0.5);
-    } catch (e) { /* noop */ }
   }
 
   setRoom(roomId) {
@@ -209,6 +333,19 @@ export class RoomAudio {
       running: !!this.ctx, identity: this.identity, room: this.roomId, scene: this._sceneProfile(),
       muted: this.muted, volume: this.volume,
       ducked: this.ducked, ambientDb: this.ducked ? -6 : 0, events: this.events, accents: this.accents,
+      spatial: {
+        supported: !!(this.ctx && this.ctx.createPanner),
+        panningModel: 'HRTF',
+        occlusion: 'low-pass behind walls / tall furniture',
+        events: this.spatialEvents,
+        last: this.lastSpatial ? Object.assign({}, this.lastSpatial) : null,
+        listener: Object.assign({}, this.listener),
+        reverb: {
+          identity: this.identity,
+          seconds: this._reverbSeconds(this.identity),
+          convolver: !!(this.nodes && this.nodes.reverb)
+        }
+      },
       recordings: 'none — procedural WebAudio only (licensed recording set not bundled)',
       clipping: { compressor: true, masterGain: +(this.volume * 0.7).toFixed(2), peak: this.peak }
     };

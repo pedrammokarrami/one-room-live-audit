@@ -3700,6 +3700,16 @@ export class CharacterRuntime {
     return { ok: true, seat: seat.id, kind: seat.kind, x: seat.x, z: seat.z, sitter: sitter.id };
   }
 
+  /* True when a wall, column or tall furniture stands between the listener
+     and a sound source (used by the HRTF audio occlusion low-pass). */
+  audioOccluded(ax, ay, az, bx, by, bz) {
+    for (const collider of (this.physics && this.physics.statics) || []) {
+      if (!collider || collider.tag === 'floor') continue;
+      if (segmentHitsCollider(ax, az, ay, bx, bz, by, collider)) return true;
+    }
+    return false;
+  }
+
   /* ---------------- state for the debug overlay & tests ---------------- */
   snapshot() {
     const chars = [];
