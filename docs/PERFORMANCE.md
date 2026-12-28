@@ -61,7 +61,18 @@ until the animation FBX payload (about 60 MB of the assets) is compacted).
 **CI sharding.** The e2e suite (about 135 minutes in one job) now runs as two
 Playwright shards (`--shard=1/2` and `--shard=2/2`) in parallel matrix jobs;
 the NavMesh pipeline step runs on shard 1 and each shard uploads its own
-`playwright-results-<n>` artifact. Wall time is expected around 70 minutes.
+`playwright-results-<n>` artifact. Measured on commit `0f5a0b9`: shard 1
+39m 33s, shard 2 53m 45s (wall time about 54 minutes, both green).
+
+**Phase 1 status.**
+- Done: per-pass draw-call report, gzip static serving, IndexedDB clip cache,
+  self-hosted three.js + addons, CI sharding, first `main.js` extractions
+  (`app/util.js`, `qa/room-views.js`, `qa/motion-scenarios.js`, `app/labels.js`).
+- Blocked on the 100 MB publish limit: self-hosting Rapier/Recast/Basis WASM
+  until the animation FBX payload (~60 MB) is compacted.
+- Pending: splitting the dialogue/camera/tour blocks out of `main.js`
+  (needs the global-state refactor), visual-regression baselines, and a clip
+  compaction pipeline (FBX → compact pack) for the boot budget.
 
 **Texture memory (LOW, live).** `ONE_ROOM.qa.textureReport(14)` lists the
 largest maps: every one of the top entries is a **768 × 768 CanvasTexture**
