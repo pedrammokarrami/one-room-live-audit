@@ -174,7 +174,7 @@ export const ROLE_MAP = ROLE_BY_ID;
 export const STAFF_ROLE_IDS = ['ceo', 'project-manager', 'ux-designer', '3d-artist', 'marketing-lead', 'finance-lead', 'ai-researcher', 'software-engineer', 'customer-success-lead'];
 
 /* Peers: same department, direct manager, and one lead from each related department. */
-for (const r of ROLES) {
+function computePeers(r) {
   const peers = new Set();
   if (r.manager) peers.add(r.manager);
   for (const other of ROLES) if (other.dept === r.dept && other.id !== r.id) peers.add(other.id);
@@ -182,7 +182,47 @@ for (const r of ROLES) {
     const leadRole = ROLES.find((x) => x.dept === dept && x.id === x.lead) || ROLES.find((x) => x.dept === dept);
     if (leadRole && leadRole.id !== r.id) peers.add(leadRole.id);
   }
-  r.peers = [...peers];
+  return [...peers];
+}
+for (const r of ROLES) r.peers = computePeers(r);
+
+/* Runtime recruitment: a founder can add a virtual specialist (HR request +
+   owner approval). Custom roles join the same registry and are persisted by
+   the OS in state.customRoles, then re-registered on the next visit. */
+export function registerRole(def) {
+  if (!def || !def.id) return null;
+  if (ROLE_MAP[def.id]) return ROLE_MAP[def.id];
+  const list = (v, f) => (Array.isArray(v) ? v.map((x) => String(x)).filter(Boolean) : String(v || f || '').split('|').map((s) => s.trim()).filter(Boolean));
+  const role = {
+    id: String(def.id), title: String(def.title || def.id), dept: DEPARTMENTS.some((d) => d.id === def.dept) ? def.dept : 'executive',
+    level: ['L0', 'L1', 'L2', 'L3', 'L4'].includes(def.level) ? def.level : 'L2',
+    manager: def.manager && ROLE_MAP[def.manager] ? def.manager : null,
+    lead: STAFF_ROLE_IDS.includes(def.lead) ? def.lead : 'ceo',
+    personality: String(def.personality || 'Professional, precise and transparent about uncertainty'),
+    expertise: list(def.expertise, 'specialist analysis'),
+    duties: list(def.duties, 'Own the assigned scope in this department'),
+    tools: Array.from(new Set(list(def.tools, '').concat(TOOLS.free))),
+    kpis: list(def.kpis, 'Deliverables accepted | Evidence coverage'),
+    outputs: list(def.outputs, 'Specialist deliverable'),
+    memoryScope: String(def.memoryScope || 'Role-scoped company memory; cannot read other employees private facts'),
+    daily: [], canMultiRole: true, custom: true,
+    costMonthlyUsd: Number.isFinite(Number(def.costMonthlyUsd)) ? Number(def.costMonthlyUsd) : 0,
+    recruitedAt: def.recruitedAt || null, approvalId: def.approvalId || null
+  };
+  role.daily = role.duties.slice(0, 3).concat('Report KPI movement to the manager and the shared company memory');
+  ROLES.push(role);
+  ROLE_MAP[role.id] = role;
+  role.peers = computePeers(role);
+  return role;
+}
+export function unregisterRole(id) {
+  const r = ROLE_MAP[id];
+  if (!r || !r.custom) return false;
+  delete ROLE_MAP[id];
+  const i = ROLES.findIndex((x) => x.id === id);
+  if (i >= 0) ROLES.splice(i, 1);
+  for (const other of ROLES) other.peers = (other.peers || []).filter((p) => p !== id);
+  return true;
 }
 
 export function rolesForDept(deptId) { return ROLES.filter((r) => r.dept === deptId); }
@@ -406,6 +446,7 @@ export const MEETING_TYPES = [
   { id: 'product-planning', title: 'Product Planning', participants: ['product-manager', 'ux-designer', 'software-engineer', 'customer-success-lead'], purpose: 'Turn evidence into a product scope and task plan.' },
   { id: 'financial-review', title: 'Financial Review', participants: ['finance-lead', 'financial-analyst', 'budget-manager', 'ceo'], purpose: 'Compare actuals with plan and adjust the budget.' },
   { id: 'investment-review', title: 'Investment Review', participants: ['ceo', 'finance-lead', 'investor-relations-manager', 'fundraising-analyst'], purpose: 'Review fundraising readiness and investor narrative.' },
+  { id: 'board-review', title: 'Board Review', participants: ['ceo', 'cso', 'finance-lead', 'legal-researcher', 'customer-success-lead'], purpose: 'Independent board scrutiny: each director votes with reasons and conditions before the founder decides.' },
   { id: 'retrospective', title: 'Retrospective', participants: ['coo', 'project-manager', 'process-analyst', 'bi-specialist'], purpose: 'Capture lessons learned and propose process fixes.' }
 ];
 export const MEETING_TYPE_MAP = Object.fromEntries(MEETING_TYPES.map((m) => [m.id, m]));

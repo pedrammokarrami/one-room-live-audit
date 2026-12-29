@@ -24,13 +24,13 @@ Command Center overlay (`os.css`) and pill button.
 
 | File | Role |
 |---|---|
-| `src/startup/os/catalog.js` | Data: 14 departments, 63 specialist roles (9 live staff + 54 virtual), 29 lifecycle stages, 27 business-plan sections, 10 meeting types, Thinking Room specialist selection |
+| `src/startup/os/catalog.js` | Data: 14 departments, 63 specialist roles (9 live staff + 54 virtual), runtime recruitment helpers (`registerRole`/`unregisterRole`), 29 lifecycle stages, 27 business-plan sections, 11 meeting types incl. Board Review, Thinking Room specialist selection |
 | `src/startup/os/finance.js` | Deterministic finance engine: inputs, 6–60 month projection, runway, break-even, unit economics, CAC/LTV/payback, three scenarios, assumptions & validation |
 | `src/startup/os/petros.js` | OpenAI-compatible Petros AI client: `GET /models`, `POST /chat/completions` (JSON, tools, JSON mode), SSE streaming, sanitized errors, token/cost accounting |
-| `src/startup/os/engine.js` | `AutonomousOS`: state, lifecycle orchestration, shared TaskSystem integration, evidence/assumption registers, approvals, memory graph, Thinking Room, meetings, chat, business plan, finance, workforce, risks, next actions, persistence |
-| `src/startup/os/ui.js` | `OSCommandCenterUI`: the Global Startup Command Center sheet and OS pill (12 tabs, event delegation, polling, streaming chat display) |
+| `src/startup/os/engine.js` | `AutonomousOS`: state, lifecycle orchestration, shared TaskSystem integration, evidence/assumption registers, approvals, memory graph, Thinking Room, meetings (incl. Board Review), chat, business plan, finance, dynamic workforce (recruitment/retirement), analytics, investor centre, automation policy, risks, next actions, persistence |
+| `src/startup/os/ui.js` | `OSCommandCenterUI`: the Global Startup Command Center sheet and OS pill (14 tabs incl. Analytics and Investor Centre, event delegation, polling, streaming chat display) |
 | `os.css` | Architectural Liquid Glass styling for the Command Center (responsive phone first, readable without effects) |
-| `tests/e2e/autonomous-os.spec.js` | Deterministic lifecycle/governance tests + mocked Petros gateway + UI tab rendering |
+| `tests/e2e/autonomous-os.spec.js` | Deterministic lifecycle/governance tests + mocked Petros gateway + UI tab rendering + recruitment, Board Review, analytics, investor centre and automation tests |
 
 `index.html` links `os.css` and `src/main.js` mounts the OS after Startup World
 initialises. It never auto-opens and never calls the network at boot.
@@ -165,12 +165,65 @@ recommendation, decision requested, limits).
 `scheduleMeeting` + `runMeeting` implement the meeting types from the plan
 (Daily Standup, Strategy, Decision, Problem Solving, Performance Review,
 Crisis, Product Planning, Financial Review, Investment Review,
-Retrospective). A meeting runs as one grounded Petros JSON call (or the local
-deterministic facilitator), produces minutes, proposed decisions and action
-items, creates action tasks in the shared TaskSystem, and records a
-`meeting_minutes` document. Live employees mapped to participants show the
-InMeeting state in the room; no 3D movement is required for the company to
+Retrospective, plus **Board Review**). A meeting runs as one grounded Petros
+JSON call (or the local deterministic facilitator), produces minutes, proposed
+decisions and action items, creates action tasks in the shared TaskSystem, and
+records a `meeting_minutes` document. Live employees mapped to participants show
+the InMeeting state in the room; no 3D movement is required for the company to
 work.
+
+### Board Review
+
+`type: 'board-review'` is independent scrutiny before the founder decides.
+Every non-executive director on the panel (the CEO chairs and does not vote)
+returns a vote — `approve`, `conditional` or `reject` — with a rationale and,
+where conditional, concrete conditions. The deterministic rule computes the
+verdict: a majority of rejections is `rejected`, any condition or rejection is
+`conditional`, otherwise `approved`. Votes, verdict and conditions are stored on
+the meeting (`meeting.votes`, `meeting.verdict`), in a `board_minutes` document,
+recorded as `Observed` evidence, and turned into action tasks owned by the
+voting director. The Board Review can be started from the Thinking Room tab
+(“Take to Board Review”); AI votes are requested through Petros JSON mode and
+fall back to the deterministic board logic when offline.
+
+## Dynamic workforce (recruitment & retirement)
+
+`recruitRole({title, dept, level, expertise, duties, rationale, monthlyCostUsd})`
+creates an HR approval request (`type: 'recruitment'`). On owner approval the
+role is registered in the same catalog registry (`registerRole`), persisted in
+`state.customRoles`, and an onboarding task assigned to the new specialist is
+created. The role is immediately usable in Chat, Tasks, Meetings and the
+Thinking Room, and `workforce.roleCount` grows accordingly. `retireRole(id)`
+requests approval (`role-retirement`); on approval open tasks are reassigned to
+the role's visual lead and the role is removed from the registry. Costs are
+modelled estimates (L1–L4 defaults) — no external hiring or payment happens.
+
+## Analytics & Investor Centre
+
+`analytics()` returns the deterministic finance months (cash, revenue, gross
+profit), execution analytics (stages, tasks by department, evidence provenance
+counts, assumptions, workforce), a KPI register where each KPI carries value,
+target, status, provenance kind and formula, plus AI usage. `investorReport()`
+builds a 13-item data room checklist (each item linked to its document version
+and evidence count, `ready`/`stale`/`missing`), a funding ask calculated from
+the deterministic finance model (gap to an 18-month runway at the current net
+burn, with use-of-funds split), FAQ answers drawn only from company records,
+risks and open assumptions. `buildInvestorUpdate()` creates a versioned
+`investor_update_report` document; `exportInvestorUpdate()` returns its
+Markdown with a provenance section.
+
+## Automation policy
+
+`setAutomation({enabled, autoApprove, runStages, runReadyTasks, intervalMs,
+maxStagesPerTick, maxTasksPerTick})` stores an owner policy and starts a timer
+**only while the page is open** (2–60 s, default 8 s). Each `automationTick()`
+is bounded: it optionally approves the oldest pending gate, runs up to
+`maxTasksPerTick` ready tasks and advances up to `maxStagesPerTick` stages; it
+stops at an owner gate when auto-approve is off, obeys the emergency stop, and
+respects the AI budget (`aiBudgetUsd`) by falling back to deterministic
+specialists. The Command tab exposes the policy form, a “Run one tick now”
+button and the last tick result. No payment or external message is ever sent by
+a tick.
 
 ## Business Plan
 
@@ -202,12 +255,13 @@ placed below the Startup HQ pill in Startup World) or
 
 1. **Command** — company status, next best action, run next / autopilot /
    emergency stop, owner decisions, KPIs, live AI workforce states, risks,
+   automation policy form (enable, auto-approve, interval, caps, run one tick),
    activity feed.
 2. **Lifecycle** — 5 phases, 29 stage cards with owner, gate, dependencies,
    tasks, deliverable, success criteria and actions.
 3. **Thinking Room** — question form, session selector, perspectives,
-   assumptions/weaknesses, alternatives with score/risk/cost, recommendation
-   and approval actions.
+   assumptions/weaknesses, alternatives with score/risk/cost, recommendation,
+   approval actions and “Take to Board Review”.
 4. **Chat** — role selector (all 63 roles), optional invite for multi-role
    conversations, streaming replies from Petros (or local fallback), quick
    prompts, clear chat.
@@ -220,14 +274,22 @@ placed below the Startup HQ pill in Startup World) or
    projection table, ledger form/list, approval-gated spend proposal.
 8. **Memory** — search, add fact, knowledge graph counts/edges, recent facts,
    decisions, shared knowledge.
-9. **Meetings** — schedule form (type, participants, agenda), history, run,
-   minutes/decisions/action items detail.
+9. **Meetings** — schedule form (type incl. Board Review, participants,
+   agenda), history, run, minutes/decisions/action items detail, board votes
+   and verdict cards.
 10. **Approvals** — pending cards (summary, cost, risk, reversibility,
     requestedBy), approve/reject, decision history, emergency stop.
-11. **Workforce** — 14 departments, 63 roles with personality, expertise,
-    duties, daily focus, manager, peers, tools, access level, memory scope,
-    KPIs, outputs, live state and current task; nine live staff strip.
-12. **Settings** — Petros AI connection (base URL, model list, optional key,
+11. **Workforce** — 14 departments, 63 roles plus recruited specialists, with
+    personality, expertise, duties, daily focus, manager, peers, tools, access
+    level, memory scope, KPIs, outputs, live state and current task; nine live
+    staff strip; recruitment request form, custom role list and retire action.
+12. **Analytics** — SVG cash/revenue trajectory chart, KPI register with
+    provenance, execution analytics by department, evidence provenance bars,
+    AI usage and ledger actuals.
+13. **Investor** — data room checklist with completeness bar and document
+    links, calculated funding ask and use of funds, KPI snapshot, investor FAQ,
+    build/export investor update.
+14. **Settings** — Petros AI connection (base URL, model list, optional key,
     test/disconnect, usage stats), company profile, backup export/import,
     reset, provenance policy.
 
@@ -262,6 +324,11 @@ ONE_ROOM.os.addLedgerEntry(entry); ONE_ROOM.os.proposeFinancialAction({label, am
 ONE_ROOM.os.scheduleMeeting({type, topic, participants, agenda}); ONE_ROOM.os.runMeeting(id, {useAI}); ONE_ROOM.os.meetings()
 ONE_ROOM.os.memory.search(q, role); ONE_ROOM.os.memory.remember(...); ONE_ROOM.os.memory.graph()
 ONE_ROOM.os.workforce(); ONE_ROOM.os.departments(); ONE_ROOM.os.risks(); ONE_ROOM.os.nextActions()
+ONE_ROOM.os.recruitRole({title, dept, level, expertise, duties, rationale}); ONE_ROOM.os.retireRole(id); ONE_ROOM.os.customRoles()
+ONE_ROOM.os.analytics(); ONE_ROOM.os.investorReport()
+ONE_ROOM.os.buildInvestorUpdate(); ONE_ROOM.os.exportInvestorUpdate(id)
+ONE_ROOM.os.setAutomation({enabled, autoApprove, runStages, runReadyTasks, intervalMs, maxStagesPerTick, maxTasksPerTick})
+ONE_ROOM.os.automationTick({force}); ONE_ROOM.os.automation()
 ONE_ROOM.os.exportBackup(); ONE_ROOM.os.importBackup(raw); ONE_ROOM.os.reset()
 ONE_ROOM.openCommandCenter(); ONE_ROOM.closeCommandCenter(); ONE_ROOM.commandCenter
 ```
@@ -292,6 +359,14 @@ never includes API keys (a key lives in memory only).
 - State is browser-local; cross-device persistence requires the existing sync
   service or a future backend store (the Petros API is a model gateway, not a
   company data store).
+- The automation timer only runs while the page is open (no server-side cron);
+  a tick is bounded and stops at an owner gate unless auto-approve is enabled.
+- The funding ask, use-of-funds split and recruited-role monthly cost are
+  deterministic estimates from assumed inputs, not offers or payroll; every
+  spend or commitment still needs owner approval.
+- Custom recruited roles live in `state.customRoles` and are re-registered on
+  load; they are roles with prompts/configurations like the built-in virtual
+  specialists, not additional 3D characters.
 
 ## Tests
 
@@ -304,7 +379,12 @@ never includes API keys (a key lives in memory only).
    chat + multi-role fallback, memory, ledger + approved spend, emergency stop;
 3. mocked Petros gateway: `/models` connect, SSE streaming chat, grounded JSON
    AI task deliverable with AI metric downgraded to Estimated, and the Command
-   Center UI opening and rendering all 12 tabs on the phone viewport.
+   Center UI opening and rendering all 14 tabs on the phone viewport;
+4. scale-up: recruitment request → approval → registered role usable in chat →
+   onboarding task → retirement, Board Review votes/verdict/minutes/evidence,
+   analytics KPIs, investor data room/funding ask/investor update export, and
+   automation policy tick (including disable and emergency stop) with the new
+   UI tabs rendering cleanly.
 
 Run the suite in CI (two shards) as before. Live preview checks were also done
 by hand against the real gateway (`https://aipetros.xyz/v1`) with

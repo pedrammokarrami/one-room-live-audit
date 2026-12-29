@@ -19,10 +19,11 @@
 import {
   DEPARTMENTS, ROLES, ROLE_MAP, STAGES, STAGE_MAP, OS_PHASES,
   BUSINESS_PLAN_SECTIONS, MEETING_TYPES, MEETING_TYPE_MAP, defaultParticipantsFor,
-  selectThinkingRoles, leadStaffOf, deptOf, deptInfo, roleTitle, STAFF_ROLE_IDS
+  selectThinkingRoles, leadStaffOf, deptOf, deptInfo, roleTitle, STAFF_ROLE_IDS,
+  registerRole, unregisterRole
 } from './catalog.js';
 import { PetrosClient } from './petros.js';
-import { FINANCE_DEFAULTS, normaliseInputs, computeModel, computeScenarios, validateInputs } from './finance.js';
+import { FINANCE_DEFAULTS, normaliseInputs, computeModel, computeScenarios, validateInputs, formatMoney } from './finance.js';
 
 const STORAGE_KEY = 'oneRoom.startup.os.v1';
 const VERSION = 1;
@@ -103,6 +104,7 @@ export class AutonomousOS {
     this._chatRuns = new Map();
     this.state = this._defaultState();
     this._load();
+    this._restoreCustomRoles();
     this.client = new PetrosClient({
       baseUrl: this.state.settings.ai.baseUrl,
       model: this.state.settings.ai.model,
@@ -113,6 +115,7 @@ export class AutonomousOS {
     this._seedCompanyDefaults();
     this._initLifecycle();
     if (!this.state.evidence.some((e) => e.dedupeKey === 'fin:runway')) { try { this._syncFinanceEvidence(); } catch (e) { /* finance register optional */ } }
+    this._syncAutomationTimer();
     if (autoConnect) this.connectAI().catch(() => null);
   }
 
@@ -126,7 +129,7 @@ export class AutonomousOS {
         mission: 'Make every small team feel like a company with a world-class AI workforce.', updatedAt: null
       },
       lifecycle: { current: null, stages: {} },
-      goals: [],
+      goals: [], customRoles: [],
       documents: [], evidence: [], assumptions: [], decisions: [], approvals: [],
       meetings: [], thinking: [], chats: {}, memory: { facts: [], links: [] },
       finance: { inputs: Object.assign({}, FINANCE_DEFAULTS), ledger: [], updatedAt: null },
@@ -134,7 +137,8 @@ export class AutonomousOS {
       usage: { calls: 0, failures: 0, promptTokens: 0, completionTokens: 0, tokens: 0, costUsd: 0, ms: 0 },
       settings: {
         ai: { baseUrl: 'https://aipetros.xyz/v1', model: 'petros-auto', connected: false, checked: false, lastCheck: null, error: null },
-        requireApprovals: true, concurrency: 2, emergencyStop: false, language: 'en', aiBudgetUsd: 25
+        requireApprovals: true, concurrency: 2, emergencyStop: false, language: 'en', aiBudgetUsd: 25,
+        automation: { enabled: false, autoApprove: false, runReadyTasks: true, runStages: true, intervalMs: 8000, maxStagesPerTick: 1, maxTasksPerTick: 3, lastTick: null, lastResult: null }
       },
       counters: { task: 1, document: 1, evidence: 1, approval: 1, meeting: 1, thinking: 1, decision: 1, fact: 1, event: 1, ledger: 1, goal: 1 }
     };
@@ -175,6 +179,7 @@ export class AutonomousOS {
     for (const key of ['goals', 'documents', 'evidence', 'assumptions', 'decisions', 'approvals', 'meetings', 'thinking', 'risks', 'events']) {
       if (Array.isArray(data[key])) out[key] = data[key];
     }
+    if (Array.isArray(data.customRoles)) out.customRoles = data.customRoles.filter((r) => r && r.id && r.title).slice(0, 24);
     if (data.chats && typeof data.chats === 'object') out.chats = data.chats;
     if (data.memory && typeof data.memory === 'object') out.memory = { facts: arr(data.memory.facts), links: arr(data.memory.links) };
     if (data.finance && typeof data.finance === 'object') {
@@ -184,6 +189,7 @@ export class AutonomousOS {
     if (data.settings && typeof data.settings === 'object') {
       out.settings = Object.assign(out.settings, data.settings);
       out.settings.ai = Object.assign(base.settings.ai, data.settings.ai || {});
+      out.settings.automation = Object.assign(base.settings.automation, data.settings.automation || {});
     }
     if (data.counters && typeof data.counters === 'object') out.counters = Object.assign(out.counters, data.counters);
     out.savedAt = data.savedAt || null;
@@ -897,6 +903,10 @@ export class AutonomousOS {
         const p = a.payload;
         const entry = this.addLedgerEntry({ type: p.kind === 'expense' ? 'expense' : 'budget', label: p.label, amount: p.amount, status: 'approved', note: 'Approved financial commitment (recorded; no automatic transfer). Approval ' + a.id });
         result = { ok: true, entry: entry.entry, simulated: true };
+      } else if (a.type === 'recruitment' && a.payload && a.payload.roleDef) {
+        result = this._applyRecruitment(a.payload.roleDef, a);
+      } else if (a.type === 'role-retirement' && a.payload && a.payload.roleId) {
+        result = this._retireRoleNow(a.payload.roleId, a);
       }
     } else {
       if (a.stageId && STAGE_MAP[a.stageId]) {
@@ -904,6 +914,8 @@ export class AutonomousOS {
         if (st && st.status === 'awaiting-approval') { st.status = 'available'; st.note = 'Owner rejected the gate; revise and rerun.'; }
       } else if (a.thinkingId) {
         result = this._applyThinkingDecision(a.thinkingId, 'rejected');
+      } else if (a.type === 'recruitment') {
+        this._log('workforce.recruitment-rejected', 'Recruitment rejected: ' + a.title);
       }
     }
     this._persistAll(); this.emit();
@@ -1460,8 +1472,12 @@ export class AutonomousOS {
     this._persistAll(); this.emit();
     try {
       const useAI = opts.useAI !== undefined ? opts.useAI : this._aiReady();
+      const isBoard = m.type === 'board-review';
       let data = null, source = 'local-specialist', model = null;
-      if (useAI) {
+      if (isBoard) {
+        const pack = await this._boardReviewPack(m, useAI);
+        data = pack.data; source = pack.source; model = pack.model;
+      } else if (useAI) {
         try {
           const system = [
             'You are the meeting facilitator for ' + this.state.company.name + '.',
@@ -1473,12 +1489,32 @@ export class AutonomousOS {
           data = out.json; source = 'petros'; model = out.model; this._accountCall(true, out.usage);
         } catch (e) { this._accountCall(false, null); data = null; }
       }
-      if (!data) data = this._localMeetingData(m);
+      if (!data) data = isBoard ? this._localBoardData(m) : this._localMeetingData(m);
       const participants = new Set(m.participants);
       m.minutes = arr(data.minutes).map((x) => ({ role: participants.has(x.role) ? x.role : m.participants[0], text: cap(str(x && x.text, ''), 380) })).filter((x) => x.text).slice(0, 14);
-      if (!m.minutes.length) m.minutes = this._localMeetingData(m).minutes;
+      if (!m.minutes.length) m.minutes = (isBoard ? this._localBoardData(m) : this._localMeetingData(m)).minutes;
       m.decisions = arr(data.decisions).map((d) => ({ title: cap(str(d && d.title, 'Decision'), 200), rationale: cap(str(d && d.rationale, ''), 500), status: 'proposed' })).filter((d) => d.title).slice(0, 4);
-      m.actionItems = arr(data.actionItems).map((a) => ({ title: cap(str(a && a.title, 'Action'), 160), owner: participants.has(a && a.owner) ? a.owner : m.participants[0], expectedOutput: cap(str(a && a.expectedOutput), 200), priority: ['low', 'medium', 'high'].includes(a && a.priority) ? a.priority : 'medium', approvalRequired: false })).filter((a) => a.title).slice(0, 4);
+      m.actionItems = arr(data.actionItems).map((a) => ({ title: cap(str(a && a.title, 'Action'), 160), owner: participants.has(a && a.owner) ? a.owner : m.participants[0], expectedOutput: cap(str(a && a.expectedOutput), 200), priority: ['low', 'medium', 'high'].includes(a && a.priority) ? a.priority : 'medium', approvalRequired: false })).filter((a) => a.title).slice(0, 6);
+      if (isBoard) {
+        const voters = this._boardVoters(m);
+        const byRole = {};
+        for (const v of arr(data.votes)) {
+          if (!v || !voters.includes(v.role)) continue;
+          byRole[v.role] = {
+            role: v.role,
+            vote: ['approve', 'conditional', 'reject'].includes(v.vote) ? v.vote : 'conditional',
+            rationale: cap(str(v.rationale, 'No rationale given.'), 420),
+            conditions: arr(v.conditions).map((c) => cap(str(c, ''), 200)).filter(Boolean).slice(0, 4)
+          };
+        }
+        const localVotes = this._localBoardVotes(m);
+        m.votes = voters.map((r) => byRole[r] || { role: r, vote: localVotes[r].vote, rationale: localVotes[r].rationale, conditions: localVotes[r].conditions });
+        m.verdict = this._boardVerdict(m.votes);
+        const condTasks = [];
+        for (const v of m.votes) for (const c of v.conditions) condTasks.push({ title: 'Board condition: ' + oneLine(c, 110), owner: v.role, expectedOutput: 'Evidence that the board condition is met', priority: 'medium', approvalRequired: false });
+        if (condTasks.length) m.actionItems = m.actionItems.concat(condTasks).slice(0, 6);
+        m.decisions = [{ title: 'Board verdict: ' + m.verdict + ' on "' + oneLine(m.topic, 90) + '"', rationale: m.votes.map((v) => roleTitle(v.role) + ': ' + v.vote + ' — ' + oneLine(v.rationale, 150)).join(' | '), status: 'proposed' }].concat(m.decisions).slice(0, 4);
+      }
       m.source = source; m.model = model || null;
       for (const d of m.decisions) {
         const dec = this.recordDecision({ title: d.title, rationale: d.rationale, owner: m.participants[0], status: 'proposed', source: 'meeting', related: { meetingId: m.id } });
@@ -1489,11 +1525,13 @@ export class AutonomousOS {
         if (t && t.id) m.taskIds.push(t.id);
       }
       if (m.taskIds.length) this._registerEvidence({ claim: 'Meeting "' + m.topic + '" created ' + m.taskIds.length + ' action task(s)', value: m.taskIds.join(', '), unit: '', kind: 'Observed', source: 'Meeting record ' + m.id, method: 'Actions created in shared task system', owner: m.participants[0], confidence: 'High', meetingId: m.id });
+      if (isBoard && m.verdict) this._registerEvidence({ claim: 'Board review verdict on "' + oneLine(m.topic, 80) + '"', value: m.verdict, unit: '', kind: 'Observed', source: 'Board review ' + m.id, method: 'Votes of ' + ((m.votes || []).length) + ' non-executive director(s); founder retains the decision', owner: 'ceo', confidence: 'High (recorded vote)', meetingId: m.id });
       const doc = this._addDocument({
-        kind: 'meeting_minutes', title: 'Minutes — ' + m.typeTitle + ': ' + m.topic,
-        summary: m.typeTitle + ' with ' + m.participants.map(roleTitle).join(', ') + ': ' + m.minutes.length + ' contributions, ' + m.decisions.length + ' decision(s), ' + m.actionItems.length + ' action(s). Source: ' + source + '.',
+        kind: isBoard ? 'board_minutes' : 'meeting_minutes', title: (isBoard ? 'Board minutes — ' : 'Minutes — ') + m.typeTitle + ': ' + m.topic,
+        summary: m.typeTitle + ' with ' + m.participants.map(roleTitle).join(', ') + ': ' + m.minutes.length + ' contributions, ' + m.decisions.length + ' decision(s), ' + m.actionItems.length + ' action(s)' + (isBoard && m.verdict ? ' · board verdict: ' + m.verdict : '') + '. Source: ' + source + '.',
         sections: [
           { title: 'Purpose & agenda', content: m.purpose + '\n' + m.agenda.map((x) => '• ' + x).join('\n') },
+          ...(isBoard && m.votes ? [{ title: 'Board votes & verdict', content: 'Verdict: ' + m.verdict + '\n' + m.votes.map((v) => '• ' + roleTitle(v.role) + ' — ' + v.vote + ': ' + v.rationale + (v.conditions.length ? ' · Conditions: ' + v.conditions.join('; ') : '')).join('\n') }] : []),
           { title: 'Minutes', content: m.minutes.map((l) => roleTitle(l.role) + ': ' + l.text).join('\n') || 'No minutes recorded.' },
           { title: 'Decisions (proposed — owner approval needed for commitments)', content: m.decisions.map((d) => '• ' + d.title + ' — ' + d.rationale).join('\n') || 'No decisions recorded.' },
           { title: 'Action items', content: m.actionItems.map((a) => '• ' + roleTitle(a.owner) + ': ' + a.title + (a.expectedOutput ? ' → ' + a.expectedOutput : '')).join('\n') || 'No action items.' }
@@ -1502,7 +1540,7 @@ export class AutonomousOS {
       });
       m.documentId = doc.id; m.status = 'done'; m.endedAt = iso();
       for (const p of m.participants) this._setRoleState(p, 'Idle', 'meeting ' + m.id + ' ended');
-      this._log('meeting.completed', m.title + ' · ' + m.decisions.length + ' decision(s), ' + m.actionItems.length + ' action(s) (' + source + ')');
+      this._log('meeting.completed', m.title + ' · ' + m.decisions.length + ' decision(s), ' + m.actionItems.length + ' action(s)' + (isBoard && m.verdict ? ' · verdict ' + m.verdict : '') + ' (' + source + ')');
       this._persistAll(); this.emit();
       return { ok: true, meeting: clone(m), document: clone(doc), source, model };
     } catch (e) {
@@ -1543,6 +1581,143 @@ export class AutonomousOS {
     if (m.participants.includes('finance-lead')) actionItems.push({ title: 'Check the budget impact of the agreed next step', owner: 'finance-lead', expectedOutput: 'Budget note with deterministic finance figures', priority: 'medium' });
     void c;
     return { minutes, decisions, actionItems };
+  }
+
+  /* Board review: every non-executive director votes with reasons and conditions. */
+  _boardVoters(m) {
+    const v = (m.participants || []).filter((r) => r !== 'ceo' && ROLE_MAP[r]);
+    return v.length ? v : (m.participants || []).filter((r) => ROLE_MAP[r]);
+  }
+
+  _boardVerdict(votes) {
+    const list = arr(votes);
+    if (!list.length) return 'no-quorum';
+    const reject = list.filter((v) => v.vote === 'reject').length;
+    const cond = list.filter((v) => v.vote === 'conditional').length;
+    if (reject >= Math.ceil(list.length / 2)) return 'rejected';
+    if (cond || reject) return 'conditional';
+    return 'approved';
+  }
+
+  _localBoardVotes(m) {
+    const f = this._financeModel().summary;
+    const stages = this.state.lifecycle.stages;
+    const done = (id) => !!(stages[id] && stages[id].status === 'done');
+    const out = {};
+    for (const r of this._boardVoters(m)) {
+      const role = ROLE_MAP[r] || { dept: 'executive', duties: [] };
+      const dept = role.dept;
+      let vote = 'approve', rationale = '', conditions = [];
+      if (dept === 'legal') {
+        const ge = this.state.company.geography || 'the target market';
+        vote = 'conditional';
+        rationale = 'Entity, licensing and privacy obligations for ' + ge + ' are research notes, not legal advice; the board cannot approve obligations it has not verified.';
+        conditions = ['Confirm entity, licensing and privacy obligations for ' + ge + ' with a licensed local lawyer', 'Record the incorporation and contract checklist as an owner-approved document'];
+      } else if (dept === 'finance') {
+        const positive = f.runwayMonths === null || f.runwayStatus === 'cash-flow-positive';
+        const runway = positive ? null : f.runwayMonths;
+        if (runway !== null && runway < 12) {
+          vote = 'conditional';
+          rationale = 'Deterministic model shows ' + runway + ' months of runway at the current assumed inputs, below the 12-month board floor.';
+          conditions = ['Show a 12-month cash plan within the approved budget', 'Re-baseline pricing and cost assumptions with recorded actuals'];
+        } else if (f.grossMarginPct !== null && f.grossMarginPct < 50) {
+          vote = 'conditional';
+          rationale = 'Gross margin of ' + f.grossMarginPct + '% at the forecast horizon leaves little room for acquisition cost.';
+          conditions = ['Provide a margin improvement plan to at least 60%'];
+        } else {
+          vote = 'approve';
+          rationale = 'Forecast runway is ' + (positive ? 'positive under current assumptions' : (runway === null ? 'not computable' : runway + ' months')) + ' with ' + (f.grossMarginPct === null ? 'margin n/a' : 'gross margin ' + f.grossMarginPct + '%') + '; figures are Calculated from assumed inputs and need actuals to become evidence.';
+        }
+      } else if (dept === 'success') {
+        if (!done('customer-research') || !done('problem-validation')) {
+          vote = 'conditional';
+          rationale = 'Customer pain and willingness to pay have not yet been validated with direct customer evidence.';
+          conditions = ['Present direct customer evidence: interviews, pilot usage or signed design-partner letters', 'Tie every customer claim in the plan to its source and date'];
+        } else {
+          vote = 'approve';
+          rationale = 'Customer research and problem validation stages are complete; retention evidence after launch remains the open risk.';
+        }
+      } else if (dept === 'research') {
+        if (!done('market-research')) {
+          vote = 'conditional';
+          rationale = 'Market size and demand claims are still hypotheses without sourced market evidence.';
+          conditions = ['Attach sourced market evidence with dates and methods'];
+        } else {
+          vote = 'approve';
+          rationale = 'Market research stage is recorded; market claims still carry hypothesis labels until independently sourced.';
+        }
+      } else if (dept === 'product' || dept === 'technology') {
+        if (!done('quality-assurance')) {
+          vote = 'conditional';
+          rationale = 'The product has not passed an independent QA gate yet.';
+          conditions = ['Pass the quality assurance gate before committing launch spend'];
+        } else {
+          vote = 'approve';
+          rationale = 'Product scope and QA gate are on record.';
+        }
+      } else if (dept === 'business') {
+        if (!done('business-plan') || !done('business-model-design')) {
+          vote = 'conditional';
+          rationale = 'The business model and business plan are not complete.';
+          conditions = ['Complete the business model and 27-section business plan'];
+        } else {
+          vote = 'approve';
+          rationale = 'Business model and plan are on record with evidence labels.';
+        }
+      } else {
+        const pending = this.pendingApprovals().length;
+        if (pending) {
+          vote = 'conditional';
+          rationale = pending + ' decision(s) still wait for the founder; the board will not endorse unapproved commitments.';
+          conditions = ['Resolve pending owner approvals before the next board meeting'];
+        } else {
+          vote = 'approve';
+          rationale = 'No open governance exception found in the OS records; the decision remains with the founder.';
+        }
+      }
+      out[r] = { role: r, vote, rationale, conditions };
+    }
+    return out;
+  }
+
+  _localBoardData(m) {
+    const voters = this._boardVoters(m);
+    const map = this._localBoardVotes(m);
+    const votes = voters.map((r) => map[r]);
+    const verdict = this._boardVerdict(votes);
+    const minutes = [];
+    for (const p of m.participants) {
+      if (voters.includes(p)) {
+        const v = map[p];
+        minutes.push({ role: p, text: cap(roleTitle(p) + ' votes ' + v.vote + ': ' + v.rationale + (v.conditions.length ? ' Conditions: ' + v.conditions.join('; ') : ''), 380) });
+      } else {
+        minutes.push({ role: p, text: cap(roleTitle(p) + ' chairs the board review on "' + m.topic + '": each director votes with reasons and conditions; the founder retains the decision. Current board verdict: ' + verdict + '.', 380) });
+      }
+    }
+    const decisions = [{ title: 'Board verdict: ' + verdict + ' on "' + oneLine(m.topic, 90) + '"', rationale: votes.map((v) => roleTitle(v.role) + ': ' + v.vote + ' — ' + oneLine(v.rationale, 140)).join(' | ') }];
+    const actionItems = votes.reduce((list, v) => list.concat(v.conditions.map((c) => ({ title: 'Board condition: ' + oneLine(c, 110), owner: v.role, expectedOutput: 'Evidence that the board condition is met', priority: 'medium' }))), []);
+    if (!actionItems.length) actionItems.push({ title: 'Prepare the board decision record for "' + oneLine(m.topic, 80) + '"', owner: 'ceo', expectedOutput: 'Signed decision record with owner and review date', priority: 'high' });
+    return { minutes, votes, decisions, actionItems };
+  }
+
+  async _boardReviewPack(m, useAI) {
+    if (useAI && this._aiReady()) {
+      try {
+        const voters = this._boardVoters(m);
+        const system = [
+          'You are running an independent board review for ' + this.state.company.name + '.',
+          'Return ONE JSON object only: {"minutes":[{"role":string,"text":string}],"votes":[{"role":string,"vote":"approve"|"conditional"|"reject","rationale":string,"conditions":[string]}],"decisions":[{"title":string,"rationale":string}],"actionItems":[{"title":string,"owner":string,"expectedOutput":string,"priority":"low"|"medium"|"high"}]}.',
+          'Voting directors (must each vote once): ' + JSON.stringify(voters.map((r) => ({ role: r, title: roleTitle(r), expertise: (ROLE_MAP[r] || {}).expertise || [] }))),
+          'Non-voting chair: ' + JSON.stringify(m.participants.filter((r) => !voters.includes(r)).map((r) => ({ role: r, title: roleTitle(r) }))),
+          'Be skeptical and specific: conditional votes must list concrete conditions. Ground every statement in the context; never invent numbers or claim external actions happened. The founder decides after the vote.'
+        ].join('\n');
+        const out = await this.client.chatJson({ system, user: JSON.stringify({ boardReview: { topic: m.topic, agenda: m.agenda }, context: this._contextBlock('ceo', m.topic) }), temperature: 0.2, maxTokens: 1500, timeoutMs: 48000 });
+        this._accountCall(true, out.usage);
+        const d = out.json;
+        if (d && arr(d.votes).length) return { data: d, source: 'petros', model: out.model };
+      } catch (e) { this._accountCall(false, null); }
+    }
+    return { data: this._localBoardData(m), source: 'local-specialist', model: null };
   }
 
   /* ---------------- Thinking Room ---------------- */
@@ -1966,6 +2141,92 @@ export class AutonomousOS {
     return { state: 'Idle', label: 'Available', at: null };
   }
 
+  /* ---------------- dynamic workforce: recruitment & retirement ---------------- */
+  _restoreCustomRoles() {
+    for (const def of arr(this.state.customRoles)) { try { registerRole(def); } catch (e) { /* skip invalid role */ } }
+  }
+
+  recruitRole(input = {}) {
+    const title = cap(str(input.title), 120);
+    if (!title) return { ok: false, error: 'A role title is required' };
+    const dept = DEPARTMENTS.some((d) => d.id === input.dept) ? input.dept : 'executive';
+    const level = ['L1', 'L2', 'L3', 'L4'].includes(input.level) ? input.level : 'L2';
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'specialist';
+    let id = 'custom-' + slug;
+    let n = 2;
+    while (ROLE_MAP[id]) { id = 'custom-' + slug + '-' + n; n++; }
+    const DEPT_MANAGER = { executive: 'ceo', research: 'cso', business: 'cso', product: 'project-manager', technology: 'cto', marketing: 'marketing-lead', sales: 'sales-manager', finance: 'finance-lead', hr: 'hr-director', success: 'customer-success-lead', legal: 'ceo', data: 'ceo', operations: 'coo', investor: 'finance-lead' };
+    const DEPT_LEAD = { executive: 'ceo', research: 'ai-researcher', business: 'ceo', product: 'project-manager', technology: 'software-engineer', marketing: 'marketing-lead', sales: 'marketing-lead', finance: 'finance-lead', hr: 'ceo', success: 'customer-success-lead', legal: 'ceo', data: 'ai-researcher', operations: 'project-manager', investor: 'finance-lead' };
+    const DEPT_TOOLS = { research: 'research.notes,evidence.register', finance: 'finance.model,data.analyse,evidence.register', technology: 'repo.plan,test.plan,evidence.register', marketing: 'campaign.plan,content.draft,analytics.plan', sales: 'crm.plan,outreach.draft,sales.analyse', success: 'support.playbook,ticket.triage', legal: 'legal.checklist,evidence.register', hr: 'workforce.plan,role.spec', operations: 'tasks.plan,data.analyse', investor: 'finance.model,docs.write', data: 'data.analyse,evidence.register', business: 'tasks.plan,evidence.register', product: 'tasks.plan,evidence.register', executive: 'tasks.plan,evidence.register' };
+    const given = num(input.monthlyCostUsd, 0);
+    const cost = given > 0 ? given : ({ L1: 1200, L2: 2500, L3: 4500, L4: 7000 }[level] || 2500);
+    const manager = ROLE_MAP[input.manager] ? input.manager : (ROLE_MAP[DEPT_MANAGER[dept]] ? DEPT_MANAGER[dept] : 'ceo');
+    const roleDef = {
+      id, title, dept, level, manager, lead: DEPT_LEAD[dept] || 'ceo',
+      personality: str(input.personality, 'Professional, precise and transparent about uncertainty'),
+      expertise: str(input.expertise, 'specialist analysis'),
+      duties: str(input.duties, 'Own the assigned scope in ' + ((deptInfo(dept) || {}).name || dept)),
+      tools: str(input.tools, '') || (DEPT_TOOLS[dept] || ''),
+      kpis: str(input.kpis, 'Deliverables accepted | Evidence coverage'),
+      outputs: str(input.outputs, 'Specialist deliverable'),
+      costMonthlyUsd: cost,
+      rationale: cap(str(input.rationale, ''), 300)
+    };
+    const summary = roleTitle('hr-director') + ' requests a new ' + level + ' virtual specialist in ' + ((deptInfo(dept) || {}).name || dept) + ': ' + title + ' (~' + cost + ' ' + (this.state.company.currency || 'USD') + '/month modelled cost). Duties: ' + oneLine(roleDef.duties, 180) + '. ' + (roleDef.rationale ? 'Rationale: ' + oneLine(roleDef.rationale, 180) + '. ' : '') + 'Approving registers the role and creates an onboarding task; no external hiring or spend happens automatically.';
+    const a = this.requestApproval({ type: 'recruitment', title: 'Approve new specialist: ' + title, summary, requestedBy: 'hr-director', costUsd: cost, risk: 'low', reversible: true, payload: { roleDef } });
+    return { ok: true, approval: clone(a), roleId: id, roleDef: clone(roleDef) };
+  }
+
+  _applyRecruitment(def, approval) {
+    if (!def || !def.id) return { ok: false, error: 'Role definition missing' };
+    const role = registerRole(Object.assign({}, def, { recruitedAt: iso(), approvalId: approval ? approval.id : null }));
+    if (!role) return { ok: false, error: 'Could not register role' };
+    if (!this.state.customRoles.some((r) => r.id === role.id)) {
+      this._pushCapped(this.state.customRoles, Object.assign({}, def, { recruitedAt: role.recruitedAt, approvalId: role.approvalId }), 24);
+    }
+    const outputs = arr(role.outputs);
+    const t = this.createTask({
+      title: 'Onboarding: first deliverable for ' + role.title,
+      objective: 'As the newly recruited ' + role.title + ' (' + role.level + '), produce a first grounded deliverable: ' + (outputs[0] || 'specialist analysis') + '. Scope: ' + role.duties.join('; '),
+      role: role.id, priority: 'high', expectedOutput: outputs[0] || 'First specialist deliverable',
+      acceptance: ['Deliverable recorded with evidence labels', 'Manager review accepted the output'], source: 'recruitment'
+    }, { silent: true });
+    this._log('workforce.recruited', role.title + ' joined ' + ((deptInfo(role.dept) || {}).name || role.dept) + ' (approval ' + (approval ? approval.id : '—') + ')');
+    this._persistAll(); this.emit();
+    return { ok: true, roleId: role.id, roleTitle: role.title, taskId: t && t.id ? t.id : null };
+  }
+
+  retireRole(roleId) {
+    const r = ROLE_MAP[roleId];
+    if (!r) return { ok: false, error: 'Role not found' };
+    if (!r.custom) return { ok: false, error: 'Only recruited specialists can be retired from here' };
+    const pending = this.state.approvals.find((a) => a.status === 'pending' && a.type === 'role-retirement' && a.payload && a.payload.roleId === roleId);
+    if (pending) return { ok: true, approval: clone(pending), alreadyPending: true };
+    const a = this.requestApproval({
+      type: 'role-retirement', title: 'Retire specialist: ' + r.title,
+      summary: 'Removes the virtual role ' + r.title + ' from the workforce registry and reassigns open tasks to ' + roleTitle(r.lead) + '. Historical tasks and documents are kept.',
+      requestedBy: 'hr-director', risk: 'low', reversible: true, payload: { roleId }
+    });
+    return { ok: true, approval: clone(a) };
+  }
+
+  _retireRoleNow(roleId, approval) {
+    const r = ROLE_MAP[roleId];
+    if (!r || !r.custom) return { ok: false, error: 'Role not found or not a recruited role' };
+    const lead = ROLE_MAP[r.lead] ? r.lead : 'project-manager';
+    const open = this.listTasks({ role: roleId, activeOnly: true, limit: 50 });
+    let reassigned = 0;
+    for (const t of open) { const res = this.assignTask(t.id, lead); if (res && res.ok) reassigned++; }
+    const title = r.title;
+    unregisterRole(roleId);
+    this.state.customRoles = this.state.customRoles.filter((x) => x.id !== roleId);
+    this._log('workforce.retired', title + ' retired; ' + reassigned + ' open task(s) reassigned to ' + roleTitle(lead) + (approval ? ' (approval ' + approval.id + ')' : ''));
+    this._persistAll(); this.emit();
+    return { ok: true, roleId, reassigned };
+  }
+
+  customRoles() { return this.state.customRoles.map(clone); }
+
   /* ---------------- workforce, risks, next actions ---------------- */
   workforce() {
     const staffRoles = STAFF_ROLE_IDS;
@@ -1984,7 +2245,8 @@ export class AutonomousOS {
         personality: r.personality, expertise: r.expertise, duties: r.duties, tools: r.tools, kpis: r.kpis, outputs: r.outputs,
         memoryScope: r.memoryScope, daily: r.daily, peers: r.peers.map((p) => ({ id: p, title: roleTitle(p) })),
         state: st.state, stateLabel: st.label, currentTask: active[0] ? { id: active[0].id, title: active[0].title, status: active[0].status } : null,
-        multiRole: r.canMultiRole, presence: live.live[r.lead] || null
+        multiRole: r.canMultiRole, presence: live.live[r.lead] || null,
+        custom: !!r.custom, costMonthlyUsd: r.custom ? num(r.costMonthlyUsd, 0) : 0, recruitedAt: r.recruitedAt || null
       };
     });
     const staff = staffRoles.map((id) => {
@@ -1993,7 +2255,7 @@ export class AutonomousOS {
       const ss = roster[id] || null;
       return { id, name: ss ? ss.name : roleTitle(id), title: r ? r.title : roleTitle(id), dept: r ? r.dept : 'executive', room: r && this.org ? r.dept : null, state: st.state, stateLabel: st.label, live: ss && ss.live ? ss.live : null, currentTask: st.state !== 'Idle' ? st.label : null, kpis: r ? r.kpis : [], expertise: r ? r.expertise : [], taskCount: this.listTasks({ role: id, limit: 30 }).length };
     });
-    return { staff, roles, roleCount: roles.length, staffCount: staff.length, departments: DEPARTMENTS.length, live: live.live };
+    return { staff, roles, roleCount: roles.length, staffCount: staff.length, departments: DEPARTMENTS.length, live: live.live, customRoleCount: this.state.customRoles.length };
   }
 
   workforceStates() {
@@ -2059,6 +2321,249 @@ export class AutonomousOS {
     return ta.sort((a, b) => a.priority - b.priority);
   }
 
+  /* ---------------- analytics, investor centre, automation policy ---------------- */
+  analytics() {
+    const m = this._financeModel();
+    const f = m.summary;
+    const cur = f.currency;
+    const months = m.months.map((x) => ({ month: x.month, label: x.label, customers: x.customers, revenue: x.revenue, grossProfit: x.grossProfit, opex: x.opex, netCashFlow: x.netCashFlow, cashEnd: x.cashEnd }));
+    const lc = this.lifecycle();
+    const stages = lc.phases.flatMap((p) => p.stages);
+    const counts = this.taskCounts();
+    const tasks = this.listTasks({ limit: 500 });
+    const byDept = DEPARTMENTS.map((d) => {
+      const dt = tasks.filter((t) => t.dept === d.id);
+      return { dept: d.id, name: d.name, total: dt.length, completed: dt.filter((t) => t.status === 'completed').length, active: dt.filter((t) => !['completed', 'cancelled'].includes(t.status)).length };
+    }).filter((x) => x.total > 0 || x.active > 0);
+    const evidenceByKind = this.state.evidence.reduce((acc, e) => { acc[e.kind] = (acc[e.kind] || 0) + 1; return acc; }, {});
+    const untested = this.state.assumptions.filter((a) => a.status === 'untested').length;
+    const prog = this._progress();
+    const ai = this.aiStatus();
+    const burn = months.length ? Math.max(0, round(months[0].opex - months[0].revenue, 2)) : 0;
+    const positive = f.runwayMonths === null || f.runwayStatus === 'cash-flow-positive';
+    const kpis = [
+      { id: 'runway', label: 'Runway', value: positive ? null : f.runwayMonths, unit: 'months', target: 18, status: positive ? 'healthy' : (f.runwayMonths >= 18 ? 'on-track' : f.runwayMonths >= 9 ? 'watch' : 'at-risk'), kind: 'Calculated', formula: 'months until cash reaches zero at current assumed inputs' },
+      { id: 'arr', label: 'ARR at horizon (forecast)', value: f.arrEnd, unit: cur, target: null, status: 'forecast', kind: 'Calculated', formula: 'MRR at horizon × 12' },
+      { id: 'burn', label: 'Net monthly burn (M1)', value: burn, unit: cur, target: null, status: 'forecast', kind: 'Calculated', formula: 'M1 opex − M1 revenue (assumed inputs)' },
+      { id: 'breakeven', label: 'Break-even customers', value: f.breakEvenUnits, unit: 'customers', target: f.breakEvenUnits, status: f.breakEvenUnits === null ? 'unknown' : 'calculated', kind: 'Calculated', formula: 'ceil((fixed + AI cost) / (price − variable cost))' },
+      { id: 'margin', label: 'Gross margin at horizon', value: f.grossMarginPct, unit: '%', target: 60, status: f.grossMarginPct === null ? 'unknown' : f.grossMarginPct >= 60 ? 'on-track' : f.grossMarginPct >= 50 ? 'watch' : 'at-risk', kind: 'Calculated', formula: '(revenue − COGS) / revenue' },
+      { id: 'lifecycle', label: 'Lifecycle completion', value: prog.pct, unit: '%', target: 100, status: prog.pct >= 100 ? 'achieved' : 'in-progress', kind: 'Observed', formula: 'completed stages / ' + STAGES.length },
+      { id: 'tasks', label: 'Task completion rate', value: counts.total ? round((counts.completed / counts.total) * 100, 1) : null, unit: '%', target: 90, status: counts.total ? ((counts.completed / counts.total) >= 0.9 ? 'on-track' : 'watch') : 'unknown', kind: 'Observed', formula: 'completed tasks / all tasks' },
+      { id: 'evidence', label: 'Evidence items registered', value: this.state.evidence.length, unit: 'items', target: null, status: 'observed', kind: 'Observed', formula: 'count of evidence register rows' },
+      { id: 'assumptions', label: 'Untested assumptions', value: untested, unit: 'items', target: 0, status: untested === 0 ? 'achieved' : untested > 15 ? 'at-risk' : 'watch', kind: 'Observed', formula: 'assumptions without evidence review' }
+    ];
+    return {
+      finance: { summary: clone(f), months, currency: cur },
+      execution: {
+        stagesDone: prog.done, stagesTotal: stages.length, stagesAvailable: stages.filter((s) => s.status === 'available').length, stagesAwaitingApproval: stages.filter((s) => s.status === 'awaiting-approval').length,
+        tasks: Object.assign({}, counts), byDept, evidenceByKind, assumptions: { total: this.state.assumptions.length, untested }, documents: this.state.documents.length,
+        workforce: { roles: ROLES.length, staff: STAFF_ROLE_IDS.length, custom: this.state.customRoles.length }, lifecyclePct: prog.pct
+      },
+      kpis, ai: { connected: ai.connected, calls: ai.calls, failures: ai.failures, tokens: ai.tokens, costUsd: ai.costUsd, budgetUsd: ai.budgetUsd, model: ai.usedModel || ai.model },
+      ledgerTotals: this.financeSummary().ledgerTotals, generatedAt: iso()
+    };
+  }
+
+  _investorDataRoom() {
+    const stages = this.state.lifecycle.stages;
+    const items = [
+      ['business_plan', 'Business plan (27 sections)', 'business_plan', null],
+      ['financial_model', 'Financial model & runway', null, 'financial-planning'],
+      ['market_research', 'Market research', null, 'market-research'],
+      ['customer_validation', 'Customer validation', null, 'customer-research'],
+      ['legal_memo', 'Legal & formation memo', null, 'legal-company-formation'],
+      ['product_prd', 'Product strategy & PRD', null, 'product-strategy'],
+      ['build_plan', 'Build plan & architecture', null, 'software-development'],
+      ['qa_report', 'QA & release gate', null, 'quality-assurance'],
+      ['gtm_plan', 'Go-to-market plan', null, 'marketing-strategy'],
+      ['sales_playbook', 'Sales playbook', null, 'sales-crm'],
+      ['workforce_plan', 'Workforce plan', null, 'hiring-workforce'],
+      ['finance_report', 'Financial management report', null, 'financial-management'],
+      ['fundraising_pack', 'Fundraising pack', null, 'fundraising']
+    ];
+    return items.map(([id, title, kind, stageId]) => {
+      let doc = null;
+      if (kind) doc = this.latestDocument(kind);
+      else if (stageId) {
+        const st = stages[stageId] || {};
+        const ids = arr(st.documentIds);
+        const docs = this.state.documents.filter((d) => d.stageId === stageId || ids.includes(d.id));
+        doc = docs.length ? docs[docs.length - 1] : null;
+      }
+      const stageDone = stageId ? !!(stages[stageId] && stages[stageId].status === 'done') : !!doc;
+      const status = !doc ? 'missing' : (stageId && !stageDone ? 'stale' : 'ready');
+      const evidenceCount = doc ? this.state.evidence.filter((e) => e.documentId === doc.id || (stageId && e.stageId === stageId)).length : 0;
+      return { id, title, kind: kind || (STAGE_MAP[stageId] ? STAGE_MAP[stageId].deliverable.kind : ''), stageId, docId: doc ? doc.id : null, docTitle: doc ? doc.title : null, version: doc ? doc.version : null, status, evidenceCount };
+    });
+  }
+
+  investorReport() {
+    const fin = this.financeSummary();
+    const m = this.financeModel();
+    const f = fin.summary;
+    const cur = f.currency;
+    const a = this.analytics();
+    const dataRoom = this._investorDataRoom();
+    const ready = dataRoom.filter((d) => d.status === 'ready').length;
+    const targetRunwayMonths = 18;
+    const months = m.months || [];
+    const burn = months.length ? Math.max(0, round(months[0].opex - months[0].revenue, 2)) : 0;
+    const positive = f.runwayMonths === null || f.runwayStatus === 'cash-flow-positive';
+    let amount = 0, gapMonths = 0, note = '';
+    if (positive) note = 'Cash-flow positive under current assumptions; no raise is modelled. Any raise is an owner decision.';
+    else {
+      gapMonths = Math.max(0, round(targetRunwayMonths - f.runwayMonths, 1));
+      amount = gapMonths > 0 ? Math.ceil(gapMonths * burn / 100) * 100 : 0;
+      note = gapMonths > 0
+        ? 'Covers the ' + gapMonths + '-month gap to an 18-month runway at the current assumed net burn. Excludes buffer and dilution; terms need owner approval.'
+        : 'Current runway already meets the 18-month target under assumed inputs; no raise is modelled.';
+    }
+    const useOfFunds = [['Product & engineering', 45], ['Go-to-market & sales', 30], ['Operations, legal & compliance', 15], ['Working capital reserve', 10]].map(([label, pct]) => ({ label, pct, amount: round(amount * pct / 100, 2) }));
+    const untested = this.state.assumptions.filter((x) => x.status === 'untested').length;
+    const risks = this.risks();
+    const faq = [
+      { question: 'What does the product do?', answer: this.state.company.name + ': ' + this.state.company.idea },
+      { question: 'Who is the target customer?', answer: this.state.company.targetCustomer + ' · geography: ' + this.state.company.geography },
+      { question: 'How does the company make money?', answer: 'Subscription at ' + formatMoney(fin.inputs.price, cur) + ' per customer per month in the deterministic model; ARR at horizon ' + formatMoney(f.arrEnd, cur) + ' (Calculated from assumed inputs).' },
+      { question: 'How much is being raised and why?', answer: amount > 0 ? ('Target raise ' + formatMoney(amount, cur) + '. ' + note) : note },
+      { question: 'What is verified and what is only estimated?', answer: 'Evidence register: ' + this.state.evidence.length + ' item(s) — ' + (Object.entries(a.execution.evidenceByKind).map(([k, v]) => k + ': ' + v).join(', ') || 'none yet') + '. No external web search has been run; market claims remain hypotheses, and AI output is labelled Estimated unless deterministic or human-verified.' },
+      { question: 'What are the biggest risks?', answer: risks.length ? risks.slice(0, 3).map((r) => r.title + ' — ' + r.mitigation).join(' ') : 'No open risk flags in the OS register.' },
+      { question: 'What is the data room status?', answer: ready + ' of ' + dataRoom.length + ' documents are ready (' + (dataRoom.length ? round((ready / dataRoom.length) * 100, 1) : 0) + '%). Missing items are listed in the data room checklist.' },
+      { question: 'What happens next?', answer: this.nextActions().slice(0, 3).map((n) => n.title).join('; ') || 'Review the lifecycle and approve pending decisions.' }
+    ];
+    const upd = this.latestDocument('investor_update_report');
+    return {
+      dataRoom, completenessPct: dataRoom.length ? round((ready / dataRoom.length) * 100, 1) : 0,
+      fundingAsk: { targetRunwayMonths, currentRunwayMonths: positive ? null : f.runwayMonths, runwayStatus: f.runwayStatus, monthlyNetBurn: burn, amount, gapMonths, calculatedKind: 'Calculated', currency: cur, note, useOfFunds },
+      kpis: a.kpis, risks, faq, untestedAssumptions: untested, latestUpdateId: upd ? upd.id : null, generatedAt: iso()
+    };
+  }
+
+  buildInvestorUpdate() {
+    const rpt = this.investorReport();
+    const fin = this.financeSummary();
+    const f = fin.summary;
+    const cur = f.currency;
+    const a = this.analytics();
+    const date = iso().slice(0, 10);
+    const ready = rpt.dataRoom.filter((d) => d.status === 'ready').length;
+    const ledger = this.state.finance.ledger || [];
+    const pending = this.pendingApprovals();
+    const risks = rpt.risks;
+    const sections = [
+      { title: 'Highlights & execution', content: 'Lifecycle: ' + a.execution.stagesDone + '/' + a.execution.stagesTotal + ' stages complete (' + a.execution.lifecyclePct + '%). Tasks: ' + (a.execution.tasks.completed || 0) + ' completed of ' + (a.execution.tasks.total || 0) + '. Delivered ' + a.execution.documents + ' document(s). Data room ' + ready + '/' + rpt.dataRoom.length + ' ready (' + rpt.completenessPct + '%).' },
+      { title: 'Metrics (provenance labelled)', content: a.kpis.map((k) => '• ' + k.label + ': ' + (k.value === null || k.value === undefined ? 'Unknown' : k.value + ' ' + k.unit) + ' [' + k.kind + ']' + (k.target !== null && k.target !== undefined ? ' · target ' + k.target + ' ' + k.unit : '')).join('\n') },
+      { title: 'Financial position (deterministic model)', content: 'Inputs are assumptions; outputs are Calculated: price ' + formatMoney(fin.inputs.price, cur) + '/mo · starting customers ' + fin.inputs.customers + ' · fixed monthly cost ' + formatMoney(fin.inputs.fixedMonthly, cur) + ' · runway ' + (f.runwayMonths === null ? f.runwayStatus : f.runwayMonths + ' months') + ' · MRR at horizon ' + formatMoney(f.mrrEnd, cur) + ' · ARR ' + formatMoney(f.arrEnd, cur) + ' · gross margin ' + (f.grossMarginPct === null ? 'n/a' : f.grossMarginPct + '%') + ' · break-even customers ' + (f.breakEvenUnits === null ? 'n/a' : f.breakEvenUnits) + '.\nRecorded ledger (Observed): ' + ledger.length + ' entr(ies) · income ' + formatMoney(fin.ledgerTotals.income, cur) + ' · expense ' + formatMoney(fin.ledgerTotals.expense, cur) + ' · budget ' + formatMoney(fin.ledgerTotals.budget, cur) + '.\nFunding ask: ' + (rpt.fundingAsk.amount > 0 ? formatMoney(rpt.fundingAsk.amount, cur) + ' — ' + rpt.fundingAsk.note : rpt.fundingAsk.note) },
+      { title: 'Funding ask & use of funds', content: rpt.fundingAsk.useOfFunds.map((u) => '• ' + u.label + ': ' + u.pct + '% (' + formatMoney(u.amount, cur) + ')').join('\n') + '\n' + rpt.fundingAsk.note },
+      { title: 'Data room status', content: rpt.dataRoom.map((d) => '• [' + d.status + '] ' + d.title + (d.docId ? ' — ' + d.docId + ' v' + d.version : '')).join('\n') },
+      { title: 'Risks, assumptions & unknowns', content: (risks.length ? risks.slice(0, 8).map((r) => '• [' + r.severity + '] ' + r.title + ' — ' + r.mitigation).join('\n') : '• No open risk flags.') + '\nOpen assumptions: ' + rpt.untestedAssumptions + ' untested; evidence register has ' + this.state.evidence.length + ' item(s). Unverified market claims remain hypotheses.' },
+      { title: 'Asks & next steps', content: (pending.length ? pending.slice(0, 5).map((p) => '• Awaiting owner approval: ' + p.title).join('\n') : '• No approvals pending.') + '\n' + this.nextActions().slice(0, 5).map((n) => '• ' + n.title + ' — ' + n.detail).join('\n') }
+    ];
+    const doc = this._addDocument({
+      kind: 'investor_update_report', title: 'Investor update — ' + date,
+      summary: this.state.company.name + ' update for ' + date + ': ' + a.execution.stagesDone + '/' + a.execution.stagesTotal + ' stages, data room ' + rpt.completenessPct + '% ready, funding ask ' + (rpt.fundingAsk.amount > 0 ? formatMoney(rpt.fundingAsk.amount, cur) : 'not modelled') + '. Generated from company records with provenance labels.',
+      sections, status: 'draft', source: 'deterministic'
+    });
+    this._persistAll(); this.emit();
+    return clone(doc);
+  }
+
+  exportInvestorUpdateMarkdown(docId = null) {
+    const doc = docId ? this.documentById(docId) : this.latestDocument('investor_update_report');
+    if (!doc) return { ok: false, error: 'Build an investor update first.' };
+    const c = this.state.company;
+    const L = ['# ' + doc.title, '', '**Company:** ' + c.name + ' · **Version:** v' + doc.version + ' · **Status:** ' + doc.status + ' · **Source:** ' + doc.source, '', '> ' + doc.summary, ''];
+    for (const s of doc.sections) { L.push('## ' + s.title, '', s.content, ''); }
+    const dr = this._investorDataRoom();
+    L.push('## Provenance', '', '- Calculated: deterministic finance engine from editable, assumed inputs.', '- Observed: recorded in the OS ledger, task graph or meeting record.', '- Estimated / Hypothesis: specialist or AI output not independently verified.', '- Data room ' + dr.filter((d) => d.status === 'ready').length + '/' + dr.length + ' ready at export time.', '');
+    return { ok: true, filename: 'investor-update-' + c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-v' + doc.version + '.md', markdown: L.join('\n'), docId: doc.id, version: doc.version };
+  }
+
+  setAutomation(patch = {}) {
+    const a = this.state.settings.automation;
+    if (patch.enabled !== undefined) a.enabled = !!patch.enabled;
+    if (patch.autoApprove !== undefined) a.autoApprove = !!patch.autoApprove;
+    if (patch.runReadyTasks !== undefined) a.runReadyTasks = !!patch.runReadyTasks;
+    if (patch.runStages !== undefined) a.runStages = !!patch.runStages;
+    if (patch.intervalMs !== undefined) a.intervalMs = clamp(Math.round(num(patch.intervalMs, a.intervalMs)), 2000, 60000);
+    if (patch.maxStagesPerTick !== undefined) a.maxStagesPerTick = clamp(Math.round(num(patch.maxStagesPerTick, a.maxStagesPerTick)), 0, 2);
+    if (patch.maxTasksPerTick !== undefined) a.maxTasksPerTick = clamp(Math.round(num(patch.maxTasksPerTick, a.maxTasksPerTick)), 0, 6);
+    this._log('automation.policy', 'Automation policy updated: ' + (a.enabled ? 'enabled' : 'paused') + (a.autoApprove ? ' (auto-approve gates)' : ' (owner gates stay manual)') + ' · every ' + Math.round(a.intervalMs / 1000) + 's');
+    this._persistAll(); this.emit();
+    this._syncAutomationTimer();
+    return Object.assign(clone(a), { timer: !!this._autoTimer });
+  }
+
+  _stopAutomationTimer() { if (this._autoTimer) { clearInterval(this._autoTimer); this._autoTimer = null; } }
+
+  _syncAutomationTimer() {
+    const a = this.state.settings.automation;
+    this._stopAutomationTimer();
+    if (!a || !a.enabled || typeof setInterval === 'undefined') return;
+    const ms = clamp(Math.round(num(a.intervalMs, 8000)), 2000, 60000);
+    this._autoTimer = setInterval(() => { this.automationTick().catch(() => null); }, ms);
+  }
+
+  _aiBudgetLeft() {
+    const budget = num(this.state.settings.aiBudgetUsd, 25);
+    const st = this.client ? this.client.status() : {};
+    return num(st.costUsd, 0) < budget;
+  }
+
+  async automationTick(opts = {}) {
+    const a = this.state.settings.automation;
+    const actions = [];
+    if (this._autoRunning) return { ok: false, status: 'running', actions };
+    if (!a.enabled && !opts.force) return { ok: false, status: 'disabled', actions };
+    if (this.state.settings.emergencyStop) {
+      a.lastTick = iso(); a.lastResult = 'paused — emergency stop active';
+      return { ok: true, status: 'stopped', actions, progress: this._progress() };
+    }
+    this._autoRunning = true;
+    try {
+      const useAI = opts.useAI !== undefined ? opts.useAI : (this._aiReady() && this._aiBudgetLeft());
+      let waiting = null;
+      const pending = this.pendingApprovals();
+      if (a.autoApprove && pending.length) {
+        const p = pending[0];
+        const res = await this.decideApproval(p.id, 'approved', { by: 'automation policy', useAI });
+        actions.push({ type: 'approval', id: p.id, title: p.title, ok: !!(res && res.ok) });
+      }
+      if (a.runReadyTasks && a.maxTasksPerTick > 0) {
+        const res = await this.runReadyTasks({ limit: a.maxTasksPerTick, parallel: this.state.settings.concurrency || 2, useAI });
+        if (res && res.ran) actions.push({ type: 'tasks', ran: res.ran, completed: (res.results || []).filter((r) => r && r.ok).length });
+      }
+      if (a.runStages && a.maxStagesPerTick > 0) {
+        for (let i = 0; i < a.maxStagesPerTick; i++) {
+          if (this.state.settings.emergencyStop) break;
+          const cur = this._progress().current;
+          if (!cur) break;
+          const st = this.state.lifecycle.stages[cur];
+          if (!st || st.status === 'awaiting-approval' || st.status === 'active' || st.status === 'failed') {
+            if (st && st.status === 'awaiting-approval') waiting = { stageId: cur, status: 'awaiting-approval' };
+            break;
+          }
+          const res = await this.runStage(cur, { autoApprove: a.autoApprove, useAI });
+          if (res && res.ok && res.status === 'done') actions.push({ type: 'stage', id: cur, title: (STAGE_MAP[cur] || {}).title || cur });
+          else {
+            if (res && res.status === 'awaiting-approval') waiting = { stageId: cur, status: 'awaiting-approval' };
+            else if (res && (res.error || res.status === 'failed')) actions.push({ type: 'stage-wait', id: cur, status: res.status || 'error', error: res.error || null });
+            break;
+          }
+        }
+      }
+      const prog = this._progress();
+      a.lastTick = iso();
+      a.lastResult = waiting ? ('waiting at owner gate (' + waiting.stageId + ') · progress ' + prog.done + '/' + STAGES.length)
+        : (actions.length ? ('actions: ' + actions.map((x) => x.type + (x.id ? ' ' + x.id : '')).join(', ') + ' · progress ' + prog.done + '/' + STAGES.length) : ('idle · progress ' + prog.done + '/' + STAGES.length));
+      if (actions.length) {
+        this._log('automation.tick', 'Automation tick: ' + a.lastResult, { actions });
+        this._persistAll(); this.emit();
+      }
+      return { ok: true, status: waiting ? 'waiting' : (actions.length ? 'acted' : 'idle'), actions, waiting, progress: prog };
+    } finally { this._autoRunning = false; }
+  }
+
   /* ---------------- snapshot & API facade ---------------- */
   snapshot() {
     const lc = this.lifecycle();
@@ -2103,15 +2608,21 @@ export class AutonomousOS {
     try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { return { ok: false, error: 'Backup is not valid JSON' }; }
     if (!data || data.kind !== 'one-room-autonomous-os' || data.version !== VERSION) return { ok: false, error: 'Unsupported OS backup format' };
     try {
+      this._stopAutomationTimer();
+      for (const r of ROLES.filter((x) => x.custom)) { try { unregisterRole(r.id); } catch (e) { /* noop */ } }
       this.state = this._mergeState(data.state);
       if (data.tasksState && this._tasks()) { try { this._tasks().importState(data.tasksState); } catch (e) { /* keep current tasks */ } }
+      this._restoreCustomRoles();
       this._initLifecycle();
+      this._syncAutomationTimer();
       this._persistAll(); this.emit();
       return { ok: true, savedAt: this.state.savedAt };
     } catch (e) { return { ok: false, error: String(e && e.message ? e.message : e) }; }
   }
 
   reset() {
+    this._stopAutomationTimer();
+    for (const r of ROLES.filter((x) => x.custom)) { try { unregisterRole(r.id); } catch (e) { /* noop */ } }
     try { if (this.org && this.org.reset) this.org.reset(); } catch (e) { /* noop */ }
     const keepAI = this.state.settings.ai;
     this.state = this._defaultState();
@@ -2184,6 +2695,16 @@ export class AutonomousOS {
       assumptions: () => os.state.assumptions.slice().reverse().map(clone),
       workforce: () => os.workforce(),
       departments: () => os.departments(),
+      recruitRole: (input) => os.recruitRole(input || {}),
+      retireRole: (id) => os.retireRole(id),
+      customRoles: () => os.customRoles(),
+      analytics: () => os.analytics(),
+      investorReport: () => os.investorReport(),
+      buildInvestorUpdate: () => os.buildInvestorUpdate(),
+      exportInvestorUpdate: (id) => os.exportInvestorUpdateMarkdown(id || null),
+      setAutomation: (patch) => os.setAutomation(patch || {}),
+      automationTick: (opts) => os.automationTick(opts || {}),
+      automation: () => clone(os.state.settings.automation),
       risks: () => os.risks(),
       nextActions: () => os.nextActions(),
       events: () => os.state.events.slice().reverse().map(clone),

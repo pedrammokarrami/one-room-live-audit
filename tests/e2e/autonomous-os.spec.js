@@ -234,7 +234,7 @@ test('Petros AI gateway + Command Center UI: mocked OpenAI-compatible chat, stre
     await new Promise((res) => setTimeout(res, 500));
     const cc = R.commandCenter;
     const tabs = [];
-    for (const t of ['command', 'lifecycle', 'thinking', 'chat', 'tasks', 'plan', 'finance', 'memory', 'meetings', 'approvals', 'workforce', 'settings']) {
+    for (const t of ['command', 'lifecycle', 'thinking', 'chat', 'tasks', 'plan', 'finance', 'memory', 'meetings', 'approvals', 'workforce', 'analytics', 'investor', 'settings']) {
       cc.setTab(t);
       await new Promise((res) => setTimeout(res, 80));
       const body = document.getElementById('osBody');
@@ -284,4 +284,189 @@ test('Petros AI gateway + Command Center UI: mocked OpenAI-compatible chat, stre
   expect(r.chatUi.inviteOptions).toBeGreaterThan(50);
   expect(r.closed).toBe(true);
   expect(r.panelHidden).toBe(true);
+});
+
+test('OS scale-up: recruitment approval, board review votes, analytics, investor data room, investor update and automation policy', async ({ page }) => {
+  test.setTimeout(300000);
+  await boot(page, 'low');
+  const r = await page.evaluate(async () => {
+    const R = window.ONE_ROOM; const os = R.os;
+    os.reset();
+    os.initCompany('A subscription platform for independent clinics', { name: 'ScaleUp Test', currency: 'USD' });
+    os.setFinanceInputs({ price: 49, customers: 0, newCustomersPerMonth: 6, growthRatePct: 8, churnRatePct: 2, cogsPerCustomer: 4, cacPerCustomer: 120, fixedMonthly: 12000, aiCostMonthly: 1500, cash: 150000, headcount: 6, months: 24 });
+    const out = {};
+
+    // 1. Recruitment: HR request -> owner approval -> role registered -> onboarding task -> retire.
+    const before = os.workforce().roleCount;
+    const rc = os.recruitRole({ title: 'Pricing Analyst', dept: 'finance', level: 'L2', expertise: 'pricing experiments, willingness to pay', duties: 'Design pricing tests | Analyse willingness to pay', rationale: 'Pricing evidence is missing' });
+    const pendingAfterRequest = os.pendingApprovals().some((a) => a.id === rc.approval.id && a.type === 'recruitment');
+    const unknownBefore = await os.chat({ role: rc.roleId, message: 'What should we price at?', useAI: false });
+    const dec = await os.decideApproval(rc.approval.id, 'approved', { by: 'owner' });
+    const afterRecruit = os.workforce().roleCount;
+    const customAfter = os.customRoles();
+    const chatCustom = await os.chat({ role: rc.roleId, message: 'What should we price at?', useAI: false });
+    const onboarding = dec.result && dec.result.taskId ? await os.runTask(dec.result.taskId, { useAI: false }) : null;
+    const retireReq = os.retireRole(rc.roleId);
+    const retireDec = retireReq.ok ? await os.decideApproval(retireReq.approval.id, 'approved', { by: 'owner' }) : null;
+    out.recruit = {
+      ok: rc.ok, roleId: rc.roleId, approvalType: rc.approval.type, pendingAfterRequest, customBefore: before,
+      unknownBeforeRole: unknownBefore.role, decideOk: dec.ok, roleIdFromResult: dec.result && dec.result.roleId, afterRecruit, customCount: customAfter.length,
+      chatOk: chatCustom.ok, chatRole: chatCustom.role, selfRegistered: chatCustom.role === rc.roleId, onboardingStatus: onboarding && onboarding.status,
+      retireOk: retireReq.ok, retireApprovalType: retireReq.approval && retireReq.approval.type, retireDecided: !!(retireDec && retireDec.ok), customAfterRetire: os.customRoles().length, roleCountAfterRetire: os.workforce().roleCount
+    };
+
+    // 2. Board review: directors vote with reasons and conditions.
+    const br = os.scheduleMeeting({ type: 'board-review', topic: 'Approve the launch budget and go-to-market plan' });
+    const brRun = await os.runMeeting(br.meeting.id, { useAI: false });
+    const brDoc = brRun.document;
+    const brEv = os.evidence().find((e) => /Board review verdict/.test(e.claim));
+    out.board = {
+      scheduled: br.ok, ok: brRun.ok, verdict: brRun.meeting && brRun.meeting.verdict,
+      votes: ((brRun.meeting && brRun.meeting.votes) || []).map((v) => ({ role: v.role, vote: v.vote, rationaleLen: (v.rationale || '').length, conditions: v.conditions.length })),
+      votersAreDirectors: ((brRun.meeting && brRun.meeting.votes) || []).every((v) => v.role !== 'ceo'),
+      minutes: brRun.meeting && brRun.meeting.minutes.length, actions: brRun.meeting && brRun.meeting.actionItems.length, tasks: brRun.meeting && brRun.meeting.taskIds.length,
+      docKind: brDoc && brDoc.kind, docHasVotes: !!(brDoc && brDoc.sections.some((s) => /Board votes/.test(s.title))), evidence: brEv && brEv.kind
+    };
+
+    // 3. Analytics + Investor Centre (deterministic, no network).
+    const an = os.analytics();
+    const rep0 = os.investorReport();
+    os.buildBusinessPlan();
+    const rep1 = os.investorReport();
+    const upd = os.buildInvestorUpdate();
+    const ex = os.exportInvestorUpdate();
+    out.analytics = {
+      months: an.finance.months.length, stagesTotal: an.execution.stagesTotal, kpis: an.kpis.length,
+      kpiKinds: [...new Set(an.kpis.map((k) => k.kind))], hasKpiIds: an.kpis.every((k) => !!k.id && !!k.label), aiConnected: an.ai.connected
+    };
+    out.investor = {
+      dataRoom: rep0.dataRoom.length, readyBefore: rep0.dataRoom.filter((d) => d.status === 'ready').length,
+      completenessBefore: rep0.completenessPct, completenessAfterPlan: rep1.completenessPct,
+      planReady: rep1.dataRoom.find((d) => d.id === 'business_plan').status,
+      askAmount: rep0.fundingAsk.amount, askKind: rep0.fundingAsk.calculatedKind, burn: rep0.fundingAsk.monthlyNetBurn, gap: rep0.fundingAsk.gapMonths,
+      usePct: rep0.fundingAsk.useOfFunds.reduce((s, u) => s + u.pct, 0), faq: rep0.faq.length,
+      updateKind: upd.kind, updateSections: upd.sections.length, exportOk: ex.ok, exportHasProvenance: /Provenance/.test(ex.markdown || ''), exportFilename: ex.filename
+    };
+
+    // 4. Automation policy: one bounded tick advances the lifecycle, respects disable and emergency stop.
+    os.setAutomation({ enabled: true, autoApprove: true, runStages: true, runReadyTasks: true, intervalMs: 60000, maxStagesPerTick: 1, maxTasksPerTick: 3 });
+    const tick = await os.automationTick();
+    const progAfterTick = os.snapshot().progress;
+    os.setAutomation({ enabled: false });
+    const tickDisabled = await os.automationTick();
+    os.setAutomation({ enabled: true, intervalMs: 60000 });
+    os.setEmergencyStop(true);
+    const tickStopped = await os.automationTick();
+    os.setEmergencyStop(false);
+    os.setAutomation({ enabled: false });
+    out.automation = {
+      tickOk: tick.ok, tickStatus: tick.status, actionTypes: (tick.actions || []).map((x) => x.type), doneAfter: progAfterTick.done,
+      disabledStatus: tickDisabled.status, stoppedStatus: tickStopped.status, settingSaved: os.automation().enabled
+    };
+
+    // 5. UI tabs in the Command Center render cleanly with the new features.
+    R.enter();
+    await new Promise((res) => setTimeout(res, 1200));
+    const opened = R.openCommandCenter();
+    await new Promise((res) => setTimeout(res, 500));
+    const cc = R.commandCenter;
+    const tabs = [];
+    for (const t of ['command', 'lifecycle', 'thinking', 'chat', 'tasks', 'plan', 'finance', 'memory', 'meetings', 'approvals', 'workforce', 'analytics', 'investor', 'settings']) {
+      cc.setTab(t);
+      await new Promise((res) => setTimeout(res, 80));
+      const body = document.getElementById('osBody');
+      tabs.push({ t, chars: body ? body.innerText.length : 0, hasError: body ? /TypeError|undefined|NaN/.test(body.innerText) : true, html: body ? body.innerHTML.length : 0 });
+    }
+    cc.setTab('analytics');
+    await new Promise((res) => setTimeout(res, 80));
+    const analyticsUi = { chart: !!document.querySelector('#osBody .os-chart'), kpiRows: document.querySelectorAll('#osBody .os-kpi-row').length };
+    cc.setTab('investor');
+    await new Promise((res) => setTimeout(res, 80));
+    const investorUi = { faq: document.querySelectorAll('#osBody .os-faq-item').length, hasExport: !!document.querySelector('#osBody [data-os-action="export-investor-update"]') };
+    cc.setTab('workforce');
+    await new Promise((res) => setTimeout(res, 80));
+    const workforceUi = { recruitForm: !!document.querySelector('#osBody form[data-os-form="recruit"]') };
+    cc.setTab('command');
+    await new Promise((res) => setTimeout(res, 80));
+    const commandUi = { automationForm: !!document.querySelector('#osBody form[data-os-form="automation"]') };
+    R.closeCommandCenter();
+    out.ui = { opened, tabs, analyticsUi, investorUi, workforceUi, commandUi };
+    out.errors = R.errors.slice(0, 6);
+    return out;
+  });
+
+  expect(r.errors).toEqual([]);
+  expect(r.recruit.ok).toBe(true);
+  expect(r.recruit.approvalType).toBe('recruitment');
+  expect(r.recruit.pendingAfterRequest).toBe(true);
+  expect(r.recruit.unknownBeforeRole).toBe('ceo');
+  expect(r.recruit.decideOk).toBe(true);
+  expect(r.recruit.roleIdFromResult).toBe(r.recruit.roleId);
+  expect(r.recruit.afterRecruit).toBe(r.recruit.customBefore + 1);
+  expect(r.recruit.customCount).toBe(1);
+  expect(r.recruit.chatOk).toBe(true);
+  expect(r.recruit.selfRegistered).toBe(true);
+  expect(r.recruit.onboardingStatus).toBe('completed');
+  expect(r.recruit.retireOk).toBe(true);
+  expect(r.recruit.retireApprovalType).toBe('role-retirement');
+  expect(r.recruit.retireDecided).toBe(true);
+  expect(r.recruit.customAfterRetire).toBe(0);
+  expect(r.recruit.roleCountAfterRetire).toBe(r.recruit.customBefore);
+
+  expect(r.board.scheduled).toBe(true);
+  expect(r.board.ok).toBe(true);
+  expect(['approved', 'conditional', 'rejected']).toContain(r.board.verdict);
+  expect(r.board.votes.length).toBeGreaterThanOrEqual(3);
+  expect(r.board.votersAreDirectors).toBe(true);
+  for (const v of r.board.votes) {
+    expect(['approve', 'conditional', 'reject']).toContain(v.vote);
+    expect(v.rationaleLen).toBeGreaterThan(30);
+  }
+  expect(r.board.minutes).toBeGreaterThanOrEqual(3);
+  expect(r.board.actions).toBeGreaterThanOrEqual(1);
+  expect(r.board.tasks).toBeGreaterThanOrEqual(1);
+  expect(r.board.docKind).toBe('board_minutes');
+  expect(r.board.docHasVotes).toBe(true);
+  expect(r.board.evidence).toBe('Observed');
+
+  expect(r.analytics.months).toBe(24);
+  expect(r.analytics.stagesTotal).toBe(29);
+  expect(r.analytics.kpis).toBeGreaterThanOrEqual(8);
+  expect(r.analytics.hasKpiIds).toBe(true);
+  for (const k of r.analytics.kpiKinds) expect(['Calculated', 'Observed', 'Estimated', 'Hypothesis']).toContain(k);
+  expect(r.investor.dataRoom).toBe(13);
+  expect(r.investor.readyBefore).toBe(0);
+  expect(r.investor.completenessBefore).toBe(0);
+  expect(r.investor.completenessAfterPlan).toBeGreaterThan(0);
+  expect(r.investor.planReady).toBe('ready');
+  expect(r.investor.askKind).toBe('Calculated');
+  expect(r.investor.askAmount).toBeGreaterThan(0);
+  expect(r.investor.burn).toBeGreaterThan(0);
+  expect(r.investor.gap).toBeGreaterThan(0);
+  expect(r.investor.usePct).toBe(100);
+  expect(r.investor.faq).toBeGreaterThanOrEqual(5);
+  expect(r.investor.updateKind).toBe('investor_update_report');
+  expect(r.investor.updateSections).toBeGreaterThanOrEqual(5);
+  expect(r.investor.exportOk).toBe(true);
+  expect(r.investor.exportHasProvenance).toBe(true);
+  expect(r.investor.exportFilename).toMatch(/^investor-update-.*\.md$/);
+
+  expect(r.automation.tickOk).toBe(true);
+  expect(r.automation.actionTypes).toContain('stage');
+  expect(r.automation.doneAfter).toBeGreaterThanOrEqual(1);
+  expect(r.automation.disabledStatus).toBe('disabled');
+  expect(r.automation.stoppedStatus).toBe('stopped');
+  expect(r.automation.settingSaved).toBe(false);
+
+  expect(r.ui.opened).toBe(true);
+  for (const tab of r.ui.tabs) {
+    expect(tab.chars, 'tab ' + tab.t + ' rendered content').toBeGreaterThan(60);
+    expect(tab.hasError, 'tab ' + tab.t + ' has no error text').toBe(false);
+  }
+  expect(r.ui.analyticsUi.chart).toBe(true);
+  expect(r.ui.analyticsUi.kpiRows).toBeGreaterThanOrEqual(8);
+  expect(r.ui.investorUi.faq).toBeGreaterThanOrEqual(5);
+  expect(r.ui.investorUi.hasExport).toBe(true);
+  expect(r.ui.workforceUi.recruitForm).toBe(true);
+  expect(r.ui.commandUi.automationForm).toBe(true);
 });

@@ -4,9 +4,10 @@
    One glass surface over the existing 3D room. It never replaces
    the ONE ROOM HUD or the Startup World HQ; it adds an OS pill
    and a full-screen command sheet with the company operating
-   system: Command, Lifecycle, Thinking Room, Chat, Tasks,
-   Business Plan, Finance, Memory, Meetings, Approvals,
-   Workforce and Settings.
+   system: Command (with automation policy), Lifecycle, Thinking
+   Room, Chat, Tasks, Business Plan, Finance, Memory, Meetings,
+   Approvals, Workforce (recruitment), Analytics, Investor Centre
+   and Settings.
 
    All data comes from AutonomousOS; all AI calls go through the
    Petros gateway client. When the gateway is offline every action
@@ -25,7 +26,8 @@ const pct = (v) => (v === null || v === undefined || !Number.isFinite(Number(v))
 const TABS = [
   ['command', 'Command'], ['lifecycle', 'Lifecycle'], ['thinking', 'Thinking Room'], ['chat', 'Chat'],
   ['tasks', 'Tasks'], ['plan', 'Business Plan'], ['finance', 'Finance'], ['memory', 'Memory'],
-  ['meetings', 'Meetings'], ['approvals', 'Approvals'], ['workforce', 'Workforce'], ['settings', 'Settings']
+  ['meetings', 'Meetings'], ['approvals', 'Approvals'], ['workforce', 'Workforce'], ['analytics', 'Analytics'],
+  ['investor', 'Investor'], ['settings', 'Settings']
 ];
 
 const STATUS_CLASS = { done: 'ok', completed: 'ok', approved: 'ok', ready: 'ok', connected: 'ok', active: 'live', working: 'live', running: 'live', pending: 'warn', 'awaiting-approval': 'warn', 'waiting-approval': 'warn', blocked: 'bad', failed: 'bad', rejected: 'bad', locked: 'dim', available: 'info', draft: 'info', 'needs-evidence': 'warn' };
@@ -207,6 +209,8 @@ export class OSCommandCenterUI {
       case 'meetings': body.innerHTML = this._meetingsHtml(snap); break;
       case 'approvals': body.innerHTML = this._approvalsHtml(snap); break;
       case 'workforce': body.innerHTML = this._workforceHtml(snap); break;
+      case 'analytics': body.innerHTML = this._analyticsHtml(snap); break;
+      case 'investor': body.innerHTML = this._investorHtml(snap); break;
       case 'settings': body.innerHTML = this._settingsHtml(snap); break;
       default: body.innerHTML = '';
     }
@@ -216,6 +220,7 @@ export class OSCommandCenterUI {
   _commandHtml(snap) {
     const f = snap.finance.summary; const c = snap.company;
     const na = snap.nextActions || [];
+    const auto = snap.settings.automation || {};
     const kpis = [
       ['Cash', formatMoney(f.startCash, f.currency), 'Assumption input'],
       ['Runway', f.runwayMonths === null ? 'Positive cash flow' : formatNumber(f.runwayMonths, 1) + ' mo', 'Deterministic model'],
@@ -273,6 +278,22 @@ export class OSCommandCenterUI {
           <div class="os-evidence-strip">${Object.entries(snap.evidence.byKind || {}).map(([k, v]) => `<span class="os-tag">${esc(k)} · ${v}</span>`).join('')}</div>
         </section>
       </div>
+
+      <section class="os-card">
+        <div class="os-card-head"><h3>Automation policy</h3>${badge(auto.enabled ? 'active' : 'dim', auto.enabled ? 'Autonomous tick on' : 'Manual mode')}</div>
+        <p class="os-muted">When enabled, the OS runs one bounded tick on a timer while this page is open: it can auto-approve owner gates (only if you allow it), run ready tasks and advance the next lifecycle stage. Emergency stop pauses every tick; no payment, contract or external message is ever sent automatically.</p>
+        <form data-os-form="automation" class="os-form os-form-grid" autocomplete="off">
+          <label class="os-check"><input type="checkbox" name="enabled" ${auto.enabled ? 'checked' : ''}> Enable autonomous tick</label>
+          <label class="os-check"><input type="checkbox" name="autoApprove" ${auto.autoApprove ? 'checked' : ''}> Auto-approve owner gates</label>
+          <label class="os-check"><input type="checkbox" name="runStages" ${auto.runStages !== false ? 'checked' : ''}> Advance lifecycle stages</label>
+          <label class="os-check"><input type="checkbox" name="runReadyTasks" ${auto.runReadyTasks !== false ? 'checked' : ''}> Run ready tasks</label>
+          <label>Interval<select name="intervalMs">${[4000, 8000, 15000, 30000].map((ms) => `<option value="${ms}" ${Number(auto.intervalMs) === ms ? 'selected' : ''}>${ms / 1000}s</option>`).join('')}</select></label>
+          <label>Max stages / tick<select name="maxStagesPerTick">${[0, 1, 2].map((n) => `<option value="${n}" ${Number(auto.maxStagesPerTick) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          <label>Max tasks / tick<select name="maxTasksPerTick">${[0, 1, 3, 6].map((n) => `<option value="${n}" ${Number(auto.maxTasksPerTick) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          <div class="os-span os-row-actions"><button type="submit" class="os-btn primary">Save policy</button><button type="button" class="os-btn" data-os-action="auto-tick" ${this.busy ? 'disabled' : ''}>Run one tick now</button></div>
+        </form>
+        <p class="os-dim">${auto.lastTick ? 'Last tick ' + esc(shortTime(auto.lastTick)) + ' · ' + esc(auto.lastResult || '') : 'No automation tick has run yet.'}</p>
+      </section>
 
       <section class="os-card">
         <div class="os-card-head"><h3>Activity</h3><span class="os-dim">${snap.events.length} recent event(s)</span></div>
@@ -388,6 +409,7 @@ export class OSCommandCenterUI {
       ${th.recommendation ? `<section class="os-card os-reco"><div class="os-card-kicker">RECOMMENDATION · CONFIDENCE ${Math.round((th.recommendation.confidence || 0) * 100)}%</div><h3>${esc(th.recommendation.title)}</h3><p>${esc(th.recommendation.rationale)}</p>
         <p class="os-subhead">Next steps if approved</p><ol class="os-list">${(th.recommendation.nextSteps || []).map((s) => `<li><b>${esc(roleTitle(s.role))}</b> — ${esc(s.title)} → ${esc(s.expectedOutput)}</li>`).join('')}</ol>
         ${appr && appr.status === 'pending' ? `<div class="os-row-actions"><button type="button" class="os-btn ok" data-os-action="approve" data-id="${esc(appr.id)}">Approve & create tasks</button><button type="button" class="os-btn" data-os-action="reject" data-id="${esc(appr.id)}">Reject</button></div>` : `<p class="os-dim">Decision: ${esc(th.status)}${appr ? ' · ' + esc(appr.id) : ''}</p>`}
+        <div class="os-row-actions"><button type="button" class="os-btn" data-os-action="board-review" data-id="${esc(th.id)}" ${this.busy ? 'disabled' : ''}>Take to Board Review</button><span class="os-dim">Independent directors vote with reasons and conditions before you decide.</span></div>
       </section>` : ''}`;
   }
 
@@ -654,6 +676,8 @@ export class OSCommandCenterUI {
       ${sel ? `<section class="os-card"><div class="os-card-head"><div><div class="os-card-kicker">${esc(sel.id)} · ${esc(sel.typeTitle)} · ${esc(sel.status)}</div><h3>${esc(sel.title)}</h3></div>${badge(sel.status)}</div>
         <div class="os-detail-grid"><div><span>Participants</span><b>${esc(sel.participants.map(roleTitle).join(', '))}</b></div><div><span>Source</span><b>${esc(sel.source || 'not run')}${sel.model ? ' · ' + esc(sel.model) : ''}</b></div><div><span>In room</span><b>${sel.inRoom ? 'yes — live employees shown in meeting state' : 'virtual room'}</b></div><div><span>Action tasks</span><b>${(sel.taskIds || []).join(', ') || '—'}</b></div></div>
         ${sel.minutes && sel.minutes.length ? `<p class="os-subhead">Minutes</p>${sel.minutes.map((l) => `<div class="os-minutes-row"><b>${esc(roleTitle(l.role))}</b><span>${esc(l.text)}</span></div>`).join('')}` : ''}
+        ${sel.verdict ? `<p class="os-subhead">Board verdict: <span class="os-badge ${sel.verdict === 'approved' ? 'ok' : sel.verdict === 'rejected' ? 'bad' : 'warn'}">${esc(sel.verdict)}</span></p>` : ''}
+        ${sel.votes && sel.votes.length ? `<div class="os-votes">${sel.votes.map((v) => `<article class="os-vote ${esc(v.vote)}"><header><b>${esc(roleTitle(v.role))}</b><span class="os-badge ${v.vote === 'approve' ? 'ok' : v.vote === 'reject' ? 'bad' : 'warn'}">${esc(v.vote)}</span></header><p>${esc(v.rationale)}</p>${v.conditions && v.conditions.length ? `<ul class="os-list">${v.conditions.map((c) => `<li>☐ ${esc(c)}</li>`).join('')}</ul>` : ''}</article>`).join('')}</div>` : ''}
         ${sel.decisions && sel.decisions.length ? `<p class="os-subhead">Decisions (proposed)</p><ul class="os-list">${sel.decisions.map((d) => `<li><b>${esc(d.title)}</b> — ${esc(d.rationale)}</li>`).join('')}</ul>` : ''}
         ${sel.actionItems && sel.actionItems.length ? `<p class="os-subhead">Action items</p><ul class="os-list">${sel.actionItems.map((a) => `<li><b>${esc(roleTitle(a.owner))}</b>: ${esc(a.title)} → ${esc(a.expectedOutput || '')}</li>`).join('')}</ul>` : ''}
       </section>` : ''}`;
@@ -680,22 +704,160 @@ export class OSCommandCenterUI {
       </section>`;
   }
 
+  /* ===================== ANALYTICS ===================== */
+  _lineChart(series, labels) {
+    const W = 560, H = 150, padX = 10, padY = 14;
+    const all = series.reduce((acc, s) => acc.concat(s.values || []), []);
+    const max = Math.max(1, ...all);
+    const min = Math.min(0, ...all);
+    const n = Math.max(1, (series[0] && series[0].values ? series[0].values.length : 1) - 1);
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const x = (i) => padX + (i / n) * (W - padX * 2);
+    const y = (v) => H - padY - ((v - min) / Math.max(1e-9, max - min)) * (H - padY * 2);
+    const paths = series.map((s, si) => {
+      const d = (s.values || []).map((v, i) => (i ? 'L' : 'M') + r1(x(i)) + ' ' + r1(y(v))).join(' ');
+      return `<path class="os-chart-line ${si === 0 ? 'is-primary' : 'is-secondary'}" d="${d}" fill="none" stroke-width="2" />`;
+    }).join('');
+    const grid = [0.25, 0.5, 0.75].map((t) => `<line class="os-chart-grid" x1="${padX}" x2="${W - padX}" y1="${r1(padY + t * (H - padY * 2))}" y2="${r1(padY + t * (H - padY * 2))}" />`).join('');
+    const legend = series.map((s, si) => `<span class="os-chart-key ${si === 0 ? 'is-primary' : 'is-secondary'}"><i></i>${esc(s.label)}</span>`).join('');
+    const ls = labels || [];
+    return `<div class="os-chart-wrap"><svg class="os-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map((s) => s.label).join(' and ') + ' over ' + ls.length + ' months')}">${grid}${paths}</svg><div class="os-chart-axis"><span>${esc(ls[0] || '')}</span><span>${esc(ls[ls.length - 1] || '')}</span></div><div class="os-chart-legend">${legend}</div></div>`;
+  }
+
+  _analyticsHtml() {
+    let a;
+    try { a = this.os.analytics(); } catch (e) { return `<section class="os-card"><h3>Analytics unavailable</h3><p>${esc(String(e && e.message ? e.message : e))}</p></section>`; }
+    const months = a.finance.months || [];
+    const labels = months.map((m) => m.label);
+    const chart = this._lineChart([
+      { label: 'Cash balance', values: months.map((m) => m.cashEnd) },
+      { label: 'Revenue', values: months.map((m) => m.revenue) }
+    ], labels);
+    const evTotal = Object.values(a.execution.evidenceByKind || {}).reduce((s, v) => s + v, 0) || 1;
+    const kpiClass = (s) => (s === 'on-track' || s === 'achieved' || s === 'healthy' ? 'ok' : (s === 'at-risk' ? 'bad' : (s === 'watch' ? 'warn' : 'dim')));
+    const fmtVal = (k) => (k.value === null || k.value === undefined ? 'Unknown' : (k.unit === 'USD' ? formatMoney(k.value, 'USD') : formatNumber(k.value, 1) + (k.unit ? ' ' + k.unit : '')));
+    return `
+      <div class="os-grid os-grid-2">
+        <section class="os-card">
+          <div class="os-card-kicker">COMPANY ANALYTICS · DETERMINISTIC + RECORDED DATA</div>
+          <h3>Financial trajectory</h3>
+          ${chart}
+          <p class="os-dim">Forecast horizon ${months.length} months · currency ${esc(a.finance.currency)}. Calculated from the editable finance inputs (assumptions), not actuals.</p>
+        </section>
+        <section class="os-card">
+          <div class="os-card-kicker">KPI REGISTER</div>
+          <h3>Performance signals with provenance</h3>
+          <div class="os-kpi-table">
+            ${a.kpis.map((k) => `<div class="os-kpi-row"><div><b>${esc(k.label)}</b><span class="os-dim">${esc(k.formula)}</span></div><div class="os-kpi-val"><strong>${esc(fmtVal(k))}</strong>${k.target !== null && k.target !== undefined ? `<span class="os-dim">target ${esc(String(k.target))} ${esc(k.unit)}</span>` : ''}</div><div class="os-kpi-tags"><span class="os-badge ${kpiClass(k.status)}">${esc(k.status)}</span><span class="os-tag ${esc(String(k.kind).toLowerCase())}">${esc(k.kind)}</span></div></div>`).join('')}
+          </div>
+        </section>
+      </div>
+      <div class="os-grid os-grid-2">
+        <section class="os-card">
+          <div class="os-card-kicker">EXECUTION ANALYTICS</div>
+          <h3>${a.execution.stagesDone}/${a.execution.stagesTotal} stages · ${a.execution.tasks.completed || 0}/${a.execution.tasks.total || 0} tasks completed</h3>
+          <div class="os-fin-grid">${[['Stages available', a.execution.stagesAvailable], ['Awaiting approval', a.execution.stagesAwaitingApproval], ['Active tasks', (a.execution.tasks.open || 0) + (a.execution.tasks.assigned || 0) + (a.execution.tasks.working || 0)], ['Blocked / waiting', (a.execution.tasks.blocked || 0) + (a.execution.tasks.waitingApproval || 0)], ['Documents', a.execution.documents], ['Roles', a.execution.workforce.roles + ' (' + a.execution.workforce.custom + ' recruited)']].map(([l, v]) => `<div><span>${esc(l)}</span><b>${esc(String(v))}</b></div>`).join('')}</div>
+          ${a.execution.byDept.length ? `<div class="os-table-wrap"><table class="os-table"><thead><tr><th>Department</th><th>Tasks</th><th>Completed</th><th>Active</th><th>Rate</th></tr></thead><tbody>${a.execution.byDept.map((d) => `<tr><td>${esc(d.name)}</td><td>${d.total}</td><td>${d.completed}</td><td>${d.active}</td><td>${d.total ? Math.round(d.completed / d.total * 100) : 0}%</td></tr>`).join('')}</tbody></table></div>` : '<p class="os-muted">No tasks recorded yet. Run a lifecycle stage to generate execution data.</p>'}
+        </section>
+        <section class="os-card">
+          <div class="os-card-kicker">EVIDENCE & AI USAGE</div>
+          <h3>How much is verified?</h3>
+          <div class="os-evidence-bars">${Object.entries(a.execution.evidenceByKind || {}).map(([k, v]) => `<div class="os-evidence-bar"><span class="os-tag ${esc(k.toLowerCase())}">${esc(k)}</span><div class="os-bar"><i style="width:${Math.max(4, Math.round(v / evTotal * 100))}%"></i></div><b>${v}</b></div>`).join('') || '<p class="os-muted">No evidence registered yet.</p>'}</div>
+          <p class="os-dim">Untested assumptions: ${a.execution.assumptions.untested} of ${a.execution.assumptions.total}. Ledger actuals: income ${formatMoney(a.ledgerTotals.income, a.finance.currency)} · expense ${formatMoney(a.ledgerTotals.expense, a.finance.currency)}.</p>
+          <div class="os-fin-grid">${[['Petros AI', a.ai.connected ? 'connected' : 'local fallback'], ['Model', a.ai.model || 'petros-auto'], ['Calls', a.ai.calls], ['Failures', a.ai.failures], ['Tokens', formatNumber(a.ai.tokens || 0, 0)], ['AI cost', formatMoney(a.ai.costUsd || 0, 'USD')]].map(([l, v]) => `<div><span>${esc(l)}</span><b>${esc(String(v))}</b></div>`).join('')}</div>
+        </section>
+      </div>`;
+  }
+
+  /* ===================== INVESTOR CENTRE ===================== */
+  _investorHtml() {
+    let r;
+    try { r = this.os.investorReport(); } catch (e) { return `<section class="os-card"><h3>Investor Centre unavailable</h3><p>${esc(String(e && e.message ? e.message : e))}</p></section>`; }
+    const cur = r.fundingAsk.currency;
+    const upd = r.latestUpdateId ? this.os.documentById(r.latestUpdateId) : null;
+    const stClass = (s) => (s === 'ready' ? 'ok' : s === 'stale' ? 'warn' : 'bad');
+    const readyCount = r.dataRoom.filter((d) => d.status === 'ready').length;
+    return `
+      <div class="os-grid os-grid-2">
+        <section class="os-card">
+          <div class="os-card-kicker">INVESTOR CENTRE · DATA ROOM</div>
+          <h3>${esc(String(r.completenessPct))}% complete</h3>
+          <div class="os-progress"><div class="os-progress-bar"><i style="width:${Math.round(r.completenessPct)}%"></i></div><span>${readyCount}/${r.dataRoom.length} documents ready</span></div>
+          <p class="os-muted">Every item points to an existing document with its version and evidence count. Missing items name the lifecycle stage that produces them.</p>
+          <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Item</th><th>Status</th><th>Document</th><th>Evidence</th></tr></thead><tbody>
+            ${r.dataRoom.map((d) => `<tr><td><b>${esc(d.title)}</b></td><td><span class="os-badge ${stClass(d.status)}">${esc(d.status)}</span></td><td>${d.docId ? `<button type="button" class="os-link" data-os-action="view-doc" data-id="${esc(d.docId)}">${esc(d.docId)} v${esc(String(d.version))}</button>` : `<span class="os-dim">${esc(d.stageId || d.kind)}</span>`}</td><td>${d.evidenceCount}</td></tr>`).join('')}
+          </tbody></table></div>
+        </section>
+        <section class="os-card">
+          <div class="os-card-kicker">FUNDING ASK · CALCULATED</div>
+          <h3>${r.fundingAsk.amount > 0 ? formatMoney(r.fundingAsk.amount, cur) : 'No raise modelled'}</h3>
+          <div class="os-fin-grid">${[['Target runway', r.fundingAsk.targetRunwayMonths + ' months'], ['Current runway', r.fundingAsk.currentRunwayMonths === null ? r.fundingAsk.runwayStatus : formatNumber(r.fundingAsk.currentRunwayMonths, 1) + ' months'], ['Net monthly burn', formatMoney(r.fundingAsk.monthlyNetBurn, cur)], ['Gap', r.fundingAsk.gapMonths + ' months']].map(([l, v]) => `<div><span>${esc(l)}</span><b>${esc(String(v))}</b></div>`).join('')}</div>
+          <p class="os-muted">${esc(r.fundingAsk.note)}</p>
+          <p class="os-subhead">Use of funds</p>
+          ${r.fundingAsk.useOfFunds.map((u) => `<div class="os-evidence-bar"><span>${esc(u.label)} · ${u.pct}%</span><div class="os-bar"><i style="width:${u.pct}%"></i></div><b>${formatMoney(u.amount, cur)}</b></div>`).join('')}
+          <p class="os-dim">Derived from the deterministic finance model (Calculated, inputs assumed). Any raise, term sheet or spend requires owner approval.</p>
+        </section>
+      </div>
+      <div class="os-grid os-grid-2">
+        <section class="os-card">
+          <div class="os-card-kicker">INVESTOR UPDATE</div>
+          <h3>${upd ? esc(upd.title) + ' v' + esc(String(upd.version)) : 'No investor update generated yet'}</h3>
+          <p class="os-muted">Builds a grounded update from verified metrics: lifecycle progress, KPI register with provenance, deterministic finance, ledger actuals, risks, open assumptions and asks. AI never writes the numbers.</p>
+          <div class="os-actions"><button type="button" class="os-btn primary" data-os-action="investor-update" ${this.busy ? 'disabled' : ''}>${upd ? 'Rebuild investor update' : 'Build investor update'}</button>${upd ? `<button type="button" class="os-btn" data-os-action="export-investor-update" data-id="${esc(upd.id)}">Download Markdown</button><button type="button" class="os-btn" data-os-action="view-doc" data-id="${esc(upd.id)}">Open</button>` : ''}</div>
+          ${upd ? `<p class="os-dim">${esc(upd.id)} · v${esc(String(upd.version))} · ${esc(upd.status)} · ${esc(shortDate(upd.updatedAt))}</p><p>${esc(capText(upd.summary, 300))}</p>` : ''}
+        </section>
+        <section class="os-card">
+          <div class="os-card-kicker">KPI SNAPSHOT</div>
+          <h3>Metrics shared with investors</h3>
+          <div class="os-kpi-table">${r.kpis.map((k) => `<div class="os-kpi-row"><div><b>${esc(k.label)}</b><span class="os-dim">${esc(k.kind)}</span></div><div class="os-kpi-val"><strong>${esc(k.value === null || k.value === undefined ? 'Unknown' : (k.unit === 'USD' ? formatMoney(k.value, 'USD') : formatNumber(k.value, 1) + (k.unit ? ' ' + k.unit : '')))}</strong></div></div>`).join('')}</div>
+          <p class="os-dim">${r.untestedAssumptions} untested assumption(s) remain · ${r.risks.length} open risk flag(s).</p>
+        </section>
+      </div>
+      <section class="os-card">
+        <div class="os-card-head"><h3>Investor FAQ</h3><span class="os-dim">generated from company records · no invented claims</span></div>
+        <div class="os-faq">${r.faq.map((q) => `<details class="os-faq-item"><summary>${esc(q.question)}</summary><p>${esc(q.answer)}</p></details>`).join('')}</div>
+      </section>`;
+  }
+
   /* ===================== WORKFORCE ===================== */
   _workforceHtml(snap) {
     const wf = this.os.workforce();
     const departments = this.os.departments();
+    const customRoles = this.os.customRoles();
     return `
       <section class="os-card"><div class="os-card-kicker">COMPANY ORGANIZATION</div><h3>${departments.length} departments · ${wf.roleCount} specialist roles · ${wf.staffCount} live 3D employees</h3>
         <p class="os-muted">Every role has a personality, expertise, duties, access level, manager, peers, tools, memory scope, daily focus, KPIs and outputs. Live 3D employees (${wf.staff.map((s) => s.name.split(' ')[0]).join(', ')}) represent the roles visually; virtual specialists are callable without adding more 3D characters, keeping runtime cost low.</p>
         <div class="os-staff-strip">${wf.staff.map((s) => `<div class="os-staff ${s.state !== 'Idle' ? 'busy' : ''}"><span class="os-staff-dot"></span><b>${esc(s.name)}</b><i>${esc(s.state)}</i><em>${esc(capText(s.stateLabel || s.title, 44))}</em></div>`).join('')}</div>
       </section>
+      <div class="os-grid os-grid-2">
+        <section class="os-card">
+          <div class="os-card-kicker">DYNAMIC WORKFORCE · RECRUIT A SPECIALIST</div>
+          <h3>Add a virtual specialist</h3>
+          <p class="os-muted">Recruitment is an HR request that waits for your approval. Approving registers the role in the same registry (chat, tasks, meetings and Thinking Room can use it immediately) and opens an onboarding task. Cost is a modelled estimate; no external hiring or payment happens.</p>
+          <form data-os-form="recruit" class="os-form os-form-grid" autocomplete="off">
+            <label class="os-span">Role title<input name="title" type="text" maxlength="120" placeholder="e.g. Pricing Analyst" required></label>
+            <label>Department<select name="dept">${DEPARTMENTS.map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select></label>
+            <label>Level<select name="level">${['L1', 'L2', 'L3', 'L4'].map((l) => `<option value="${l}" ${l === 'L2' ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+            <label>Modelled monthly cost (${esc(snap.company.currency || 'USD')}, optional)<input name="monthlyCostUsd" type="number" min="0" step="1" placeholder="2500"></label>
+            <label class="os-span">Expertise (comma or | separated)<input name="expertise" type="text" maxlength="240" placeholder="pricing experiments, willingness to pay"></label>
+            <label class="os-span">Duties ( | separated)<input name="duties" type="text" maxlength="300" placeholder="Design pricing tests | Analyse willingness to pay"></label>
+            <label class="os-span">Rationale<input name="rationale" type="text" maxlength="300" placeholder="Why does the company need this role now?"></label>
+            <div class="os-span os-row-actions"><button type="submit" class="os-btn primary" ${this.busy ? 'disabled' : ''}>Request recruitment</button><span class="os-dim">Waits in Approvals · HR request</span></div>
+          </form>
+        </section>
+        <section class="os-card">
+          <div class="os-card-kicker">RECRUITED SPECIALISTS</div>
+          <h3>${customRoles.length} custom role(s)</h3>
+          ${customRoles.length ? customRoles.map((r) => `<div class="os-doc-row"><div><b>${esc(r.title)}</b><span class="os-dim">${esc(r.level)} · ${esc((DEPARTMENTS.find((d) => d.id === r.dept) || {}).name || r.dept)} · ${esc(formatMoney(r.costMonthlyUsd || 0, snap.company.currency || 'USD'))}/mo modelled · ${esc(shortDate(r.recruitedAt))}</span><p>${esc(capText(r.duties, 200))}</p></div><div class="os-row-actions"><button type="button" class="os-btn small" data-os-action="retire-role" data-id="${esc(r.id)}" ${this.busy ? 'disabled' : ''}>Retire</button></div></div>`).join('') : '<p class="os-muted">No recruited specialists yet. New roles appear here after approval and can be retired the same way.</p>'}
+        </section>
+      </div>
       <div class="os-dept-grid">${departments.map((d) => `
         <section class="os-card os-dept">
           <div class="os-card-head"><div><div class="os-card-kicker">${esc(d.id.toUpperCase())} · ROOM ${esc(String(d.room).toUpperCase())}</div><h3>${esc(d.name)}</h3></div><span class="os-dim">${d.roleCount} roles · ${d.tasksActive} active · ${d.tasksDone} done</span></div>
           <p class="os-muted">${esc(d.purpose)}</p>
           <div class="os-evidence-strip">${d.kpis.map((k) => `<span class="os-tag">${esc(k)}</span>`).join('')}</div>
           <div class="os-role-list">${wf.roles.filter((r) => r.dept === d.id).map((r) => `
-            <details class="os-role"><summary><span class="os-role-state ${esc(r.state.replace(/\s+/g, '-'))}"></span><b>${esc(r.title)}</b><span class="os-dim">${r.staff ? 'live 3D' : 'virtual'} · ${esc(r.level)} · ${esc(r.state)}</span></summary>
+            <details class="os-role"><summary><span class="os-role-state ${esc(r.state.replace(/\s+/g, '-'))}"></span><b>${esc(r.title)}</b><span class="os-dim">${r.staff ? 'live 3D' : (r.custom ? 'recruited virtual' : 'virtual')} · ${esc(r.level)} · ${esc(r.state)}</span></summary>
               <div class="os-role-body">
                 <p><b>Personality:</b> ${esc(r.personality)}</p>
                 <p><b>Expertise:</b> ${esc(r.expertise.join(', '))}</p>
@@ -706,6 +868,7 @@ export class OSCommandCenterUI {
                 <p><b>Tools:</b> ${esc(r.tools.join(', '))}</p>
                 <p><b>Memory:</b> ${esc(r.memoryScope)}</p>
                 <div class="os-detail-grid"><div><span>KPIs</span><b>${esc(r.kpis.join(' · '))}</b></div><div><span>Outputs</span><b>${esc(r.outputs.join(' · '))}</b></div><div><span>Visual lead</span><b>${esc(r.leadName)}</b></div><div><span>Current</span><b>${esc(r.currentTask ? r.currentTask.id + ' ' + r.currentTask.title : r.stateLabel)}</b></div></div>
+                ${r.custom ? `<p class="os-dim">Recruited ${esc(shortDate(r.recruitedAt))} · modelled cost ${esc(formatMoney(r.costMonthlyUsd, snap.company.currency || 'USD'))}/month · <button type="button" class="os-link" data-os-action="retire-role" data-id="${esc(r.id)}">Retire role</button></p>` : ''}
               </div>
             </details>`).join('')}</div>
         </section>`).join('')}</div>`;
@@ -797,6 +960,38 @@ export class OSCommandCenterUI {
       if (action === 'clear-chat') { this.os.clearChat(this._chatKey()); this._notice('Chat history cleared.'); this.render(); return; }
       if (action === 'run-meeting') { this._busy('Running meeting ' + btn.dataset.id + '…'); const res = await this.os.runMeeting(btn.dataset.id, { useAI: this.noAI ? false : undefined }); this._unbusy(); this._openMeeting = btn.dataset.id; this._notice(res.ok ? ('Meeting finished: ' + (res.meeting.decisions || []).length + ' decision(s), ' + (res.meeting.actionItems || []).length + ' action task(s).') : ('Meeting failed: ' + (res.error || 'error')), res.ok ? 'ok' : 'warn'); return; }
       if (action === 'view-meeting') { this._openMeeting = btn.dataset.id; this.render(); return; }
+      if (action === 'auto-tick') {
+        this._busy('Running one automation tick…');
+        const res = await this.os.automationTick({ force: true, useAI: this.noAI ? false : undefined });
+        this._unbusy();
+        const msg = res.status === 'stopped' ? 'Automation paused: emergency stop is active.'
+          : res.status === 'running' ? 'An automation tick is already running.'
+            : (res.actions && res.actions.length ? 'Automation tick acted: ' + res.actions.map((x) => x.type).join(', ') + ' · progress ' + (res.progress ? res.progress.done : '?') + '/' + STAGES.length + '.'
+              : (res.waiting ? 'Automation is waiting at the owner gate: ' + ((STAGE_MAP[res.waiting.stageId] || {}).title || res.waiting.stageId) + '.' : 'Automation tick found nothing ready to run.'));
+        this._notice(msg, res.status === 'stopped' ? 'warn' : 'ok');
+        return;
+      }
+      if (action === 'investor-update') {
+        this._busy('Building investor update…');
+        try {
+          const doc = this.os.buildInvestorUpdate();
+          this._unbusy();
+          this._notice('Investor update built: ' + doc.id + ' v' + doc.version + ' (' + doc.sections.length + ' sections, provenance labelled).', 'ok');
+        } catch (e) { this._unbusy(); throw e; }
+        return;
+      }
+      if (action === 'export-investor-update') {
+        const ex = this.os.exportInvestorUpdate(btn.dataset.id || null);
+        if (ex.ok) { this._download(ex.filename, ex.markdown, 'text/markdown'); this._notice('Investor update Markdown downloaded (' + ex.filename + ').', 'ok'); }
+        else this._notice(ex.error || 'Build an investor update first.', 'warn');
+        return;
+      }
+      if (action === 'board-review') { await this._runBoardReview(btn.dataset.id); return; }
+      if (action === 'retire-role') {
+        const res = this.os.retireRole(btn.dataset.id);
+        this._notice(res.ok ? 'Retirement request ' + res.approval.id + ' created — approve it in Approvals to retire ' + roleTitle(btn.dataset.id) + '.' : ('Retire failed: ' + (res.error || 'unknown')), res.ok ? 'ok' : 'warn');
+        this.render(); return;
+      }
       if (action === 'export-backup') { this._download('one-room-os-backup-' + new Date().toISOString().slice(0, 10) + '.json', this.os.exportBackup(), 'application/json'); this._notice('OS backup downloaded.', 'ok'); return; }
       if (action === 'reset-os') {
         if (typeof window !== 'undefined' && window.confirm && !window.confirm('Reset the Autonomous OS and the shared Startup World task history? This clears company memory, evidence, tasks and deliverables stored in this browser.')) return;
@@ -854,6 +1049,22 @@ export class OSCommandCenterUI {
     this._notice(res.ok ? (id + ' completed (' + res.source + ')') : (id + ': ' + (res.error || res.status)), res.ok ? 'ok' : 'warn');
   }
 
+  async _runBoardReview(thinkingId) {
+    const th = this.os.thinkingSessions().find((s) => s.id === thinkingId);
+    const topic = capText(th && th.recommendation ? th.recommendation.title : (th ? th.question : 'Proposal for board review'), 160);
+    const sch = this.os.scheduleMeeting({ type: 'board-review', topic });
+    if (!sch || !sch.ok) { this._notice('Could not schedule board review: ' + ((sch && sch.error) || 'unknown'), 'warn'); return; }
+    const id = sch.meeting.id;
+    this._busy('Board review: directors are voting…');
+    try {
+      const res = await this.os.runMeeting(id, { useAI: this.noAI ? false : undefined });
+      this._unbusy();
+      this.tab = 'meetings'; this._openMeeting = id;
+      this._notice(res.ok ? ('Board verdict: ' + (res.meeting.verdict || 'recorded') + ' · ' + (res.meeting.votes || []).length + ' vote(s), ' + (res.meeting.actionItems || []).length + ' action(s). The decision stays with you.') : ('Board review failed: ' + (res.error || 'error')), res.ok ? 'ok' : 'warn');
+      this.render();
+    } catch (e) { this._unbusy(); this._notice('Board review failed: ' + String(e && e.message ? e.message : e), 'bad'); }
+  }
+
   async _decide(id, decision) {
     this._busy(decision + ' ' + id + '…');
     try {
@@ -861,7 +1072,13 @@ export class OSCommandCenterUI {
       this._unbusy();
       if (!res.ok) { this._notice(res.error || 'Approval failed', 'bad'); return; }
       const a = res.approval;
-      if (decision === 'approved') this._notice('Approved: ' + a.title + (res.result && res.result.status === 'done' ? ' — stage complete.' : '.') , 'ok');
+      if (a.type === 'recruitment') {
+        if (decision === 'approved') { this.tab = 'workforce'; this._notice('Recruited: ' + ((res.result && res.result.roleTitle) || a.title) + (res.result && res.result.taskId ? ' — onboarding task ' + res.result.taskId + ' created. The role is now available in Chat, Tasks and Meetings.' : '.'), 'ok'); }
+        else this._notice('Recruitment rejected: ' + a.title, 'info');
+      } else if (a.type === 'role-retirement') {
+        if (decision === 'approved') { this.tab = 'workforce'; this._notice('Role retired' + (res.result && res.result.reassigned ? ' · ' + res.result.reassigned + ' open task(s) reassigned.' : '.'), 'ok'); }
+        else this._notice('Retirement rejected: ' + a.title, 'info');
+      } else if (decision === 'approved') this._notice('Approved: ' + a.title + (res.result && res.result.status === 'done' ? ' — stage complete.' : '.') , 'ok');
       else this._notice('Rejected: ' + a.title, 'info');
       if (a.stageId) this.tab = 'lifecycle'; else if (a.thinkingId) this.tab = 'thinking';
       this.render();
@@ -978,8 +1195,24 @@ export class OSCommandCenterUI {
         else this._notice('Meeting failed: ' + (res.error || 'unknown'), 'warn');
         this.render(); return;
       }
-      if (kind === 'ai') {
-        const baseUrl = String(data.get('baseUrl') || '').trim();
+      if (kind === 'automation') {
+        const a = this.os.setAutomation({
+          enabled: !!data.get('enabled'), autoApprove: !!data.get('autoApprove'), runStages: !!data.get('runStages'), runReadyTasks: !!data.get('runReadyTasks'),
+          intervalMs: Number(data.get('intervalMs')), maxStagesPerTick: Number(data.get('maxStagesPerTick')), maxTasksPerTick: Number(data.get('maxTasksPerTick'))
+        });
+        this._notice('Automation policy saved: ' + (a.enabled ? 'enabled every ' + Math.round(a.intervalMs / 1000) + 's' : 'paused') + (a.autoApprove ? ' · auto-approve gates on' : ' · owner gates stay manual') + '.', 'ok');
+        this.render(); return;
+      }
+      if (kind === 'recruit') {
+        const res = this.os.recruitRole({
+          title: String(data.get('title') || ''), dept: String(data.get('dept') || 'executive'), level: String(data.get('level') || 'L2'),
+          monthlyCostUsd: Number(data.get('monthlyCostUsd') || 0), expertise: String(data.get('expertise') || ''), duties: String(data.get('duties') || ''), rationale: String(data.get('rationale') || '')
+        });
+        if (res.ok) { this._notice('Recruitment request ' + res.approval.id + ' for "' + res.roleDef.title + '" created — approve it in Approvals to register the role.', 'ok'); form.reset(); }
+        else this._notice('Recruitment failed: ' + (res.error || 'unknown'), 'warn');
+        this.render(); return;
+      }
+      if (kind === 'ai') {        const baseUrl = String(data.get('baseUrl') || '').trim();
         const model = String(data.get('model') || 'petros-auto');
         const apiKey = String(data.get('apiKey') || '');
         this._busy('Connecting to Petros API…');
