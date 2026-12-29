@@ -2403,18 +2403,40 @@ export class CharacterRuntime {
     return _ftAnkle.distanceTo(_ftTarget);
   }
 
-  /* Keep a seated Rocketbox character's soles on the floor. */
-  _plantFeet(ch, ankleY) {
+  /* Keep a seated Rocketbox character's soles on the floor. A deep lounge
+     armchair has a solid base under the whole cushion, so feet tucked from the
+     neutral clip would pass through the seat front: blend the ankle target
+     forward onto the floor in front of the cushion edge before solving the leg
+     (blended by the seat factor, so sit-down and stand-up stay continuous). */
+  _plantFeet(ch, ankleY, factor = 1) {
     const B = ch.bones, group = ch.group;
     if (!B || !B.Bip01_L_Thigh || !group) return;
     group.updateMatrixWorld(true);
+    const seat = ch.seat, sg = seat && seat.geometry;
+    const solidFront = sg && sg.family === 'lounge-armchair'
+      ? (sg.frontZ || 0.375) + 0.12 : null;
+    const k = Math.max(0, Math.min(1, factor));
     for (const s of ['L', 'R']) {
       const thigh = B['Bip01_' + s + '_Thigh'], calf = B['Bip01_' + s + '_Calf'], foot = B['Bip01_' + s + '_Foot'];
       if (!thigh || !calf || !foot) continue;
       _ftAnkle.setFromMatrixPosition(foot.matrixWorld);
-      if (Math.abs(_ftAnkle.y - ankleY) < 0.003) continue;
+      let tx = _ftAnkle.x, tz = _ftAnkle.z;
+      if (solidFront !== null) {
+        const ry = seat.ry || 0;
+        const fx = Math.sin(ry), fz = Math.cos(ry);
+        const rx = Math.cos(ry), rz = -Math.sin(ry);
+        const dx = _ftAnkle.x - seat.x, dz = _ftAnkle.z - seat.z;
+        const fwd = dx * fx + dz * fz;
+        const right = dx * rx + dz * rz;
+        if (fwd < solidFront) {
+          const f = fwd + (solidFront - fwd) * k;
+          tx = seat.x + fx * f + rx * right;
+          tz = seat.z + fz * f + rz * right;
+        }
+      }
+      if (Math.abs(_ftAnkle.y - ankleY) < 0.003 && tx === _ftAnkle.x && tz === _ftAnkle.z) continue;
       _ftQFoot.setFromRotationMatrix(_ftMatrix.extractRotation(foot.matrixWorld));
-      this._solveLegTo(ch, s, { x: _ftAnkle.x, y: ankleY, z: _ftAnkle.z }, _ftQFoot, 1);
+      this._solveLegTo(ch, s, { x: tx, y: ankleY, z: tz }, _ftQFoot, 1);
     }
   }
 
@@ -3420,7 +3442,7 @@ export class CharacterRuntime {
       // Seated feet stay on the floor (a taller chair extends the legs).
       if (ch.seat && factor > 0.001) {
         this._releaseFootContacts(ch, 'seated');
-        this._plantFeet(ch, baseY + 0.105 * (ch.scale || 1));
+        this._plantFeet(ch, baseY + 0.105 * (ch.scale || 1), factor);
       } else if (ch.anim) {
         // Walking / turning contact solve (heel and toe locked in world space).
         this._plantWalkFeet(ch, baseY);

@@ -533,35 +533,37 @@ export function createFurnitureKit(mats, screenManager) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0, w = o.w || 0.86;
     // A chair is a seat: register where a sitter's hips rest (the cushion
     // centre, the same point the seated pelvis is aligned to), the facing and
-    // the cushion top height.
-    if (typeof o.seat === 'function') o.seat(x + 0.04 * Math.sin(ry), z + 0.04 * Math.cos(ry), ry, 'armchair', 0.625, {
+    // the cushion top height. The seat surface is 0.48 m (a real lounge chair
+    // height, not a bar-stool perch) so a seated rider's knees stay at cushion
+    // level and the feet reach the floor in front of the solid base.
+    if (typeof o.seat === 'function') o.seat(x + 0.04 * Math.sin(ry), z + 0.04 * Math.cos(ry), ry, 'armchair', 0.48, {
       family: 'lounge-armchair', halfWidth: w / 2, cushionHalfWidth: (w - 0.2) / 2, depth: 0.67,
-      cushionTop: 0.625, frontZ: 0.375, backZ: -0.30, backHeight: 0.62,
-      armHalf: w / 2, armY: 0.79, armWidth: 0.07, footDepth: 0.38, high: true,
+      cushionTop: 0.48, frontZ: 0.375, backZ: -0.30, backHeight: 0.62,
+      armHalf: w / 2, armY: 0.66, armWidth: 0.07, footDepth: 0.38, high: true,
       backAngle: -0.15, pillow: o.pillow ? { side: o.pillowSide || 1, half: 0.18 } : null
     });
     const fab = K.matOf(o.fabric || 'fabricCream'); const wood = K.matOf(o.wood || 'walnut'); const legMat = K.matOf(o.legs || 'brass');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     // frame sides
     for (const s of [-1, 1]) {
-      K.add(g, K.rbox(0.07, 0.6, 0.84, 0.03, wood, true, true, 3), s * (w / 2 - 0.005), 0.52, -0.02);
-      K.add(g, K.rbox(0.055, 0.055, 0.86, 0.025, wood, true, true), s * (w / 2 - 0.005), 0.79, -0.04, 0, -0.13);
-      K.add(g, K.taperedLeg(0.2, 0.03, 0.022, legMat), s * (w / 2 - 0.06), 0.1, 0.32);
-      K.add(g, K.taperedLeg(0.2, 0.03, 0.022, legMat), s * (w / 2 - 0.06), 0.1, -0.35);
+      K.add(g, K.rbox(0.07, 0.5, 0.84, 0.03, wood, true, true, 3), s * (w / 2 - 0.005), 0.4, -0.02);
+      K.add(g, K.rbox(0.055, 0.055, 0.86, 0.025, wood, true, true), s * (w / 2 - 0.005), 0.66, -0.04, 0, -0.13);
+      K.add(g, K.taperedLeg(0.24, 0.03, 0.022, legMat), s * (w / 2 - 0.06), 0.12, 0.32);
+      K.add(g, K.taperedLeg(0.24, 0.03, 0.022, legMat), s * (w / 2 - 0.06), 0.12, -0.35);
       // rear legs angled
-      const rl = K.add(g, K.taperedLeg(0.44, 0.028, 0.018, legMat), s * (w / 2 - 0.06), 0.22, -0.5, 0, -0.22);
+      const rl = K.add(g, K.taperedLeg(0.42, 0.028, 0.018, legMat), s * (w / 2 - 0.06), 0.205, -0.5, 0, -0.22);
     }
     // base & seat
-    K.add(g, K.rbox(w - 0.12, 0.17, 0.72, 0.06, K.darken(fab), true, true, 3), 0, 0.39, 0.03);
-    K.add(g, K.rbox(w - 0.2, 0.17, 0.67, 0.07, fab, true, true, 3), 0, 0.54, 0.04);
+    K.add(g, K.rbox(w - 0.12, 0.14, 0.72, 0.06, K.darken(fab), true, true, 3), 0, 0.3, 0.03);
+    K.add(g, K.rbox(w - 0.2, 0.15, 0.67, 0.07, fab, true, true, 3), 0, 0.405, 0.04);
     // back
-    const back = new THREE.Group(); back.position.set(0, 0.58, -0.36); back.rotation.x = -0.15; g.add(back);
+    const back = new THREE.Group(); back.position.set(0, 0.43, -0.36); back.rotation.x = -0.15; g.add(back);
     K.add(back, K.rbox(w - 0.06, 0.62, 0.1, 0.045, wood, true, true, 3), 0, 0.36, -0.05);
     K.add(back, K.rbox(w - 0.2, 0.59, 0.16, 0.06, fab, true, true, 3), 0, 0.35, 0.045);
     K.add(back, K.rbox(w - 0.2, 0.22, 0.14, 0.06, fab, true, true, 3), 0, 0.54, 0.07);
     if (o.pillow) {
       const pMat = K.matOf(o.pillow);
-      K.add(g, K.rbox(0.36, 0.36, 0.14, 0.06, pMat, true, true, 3), (o.pillowSide || 1) * (w / 2 - 0.26), 0.76, -0.18, 0, -0.2, (o.pillowSide || 1) * 0.22);
+      K.add(g, K.rbox(0.36, 0.36, 0.14, 0.06, pMat, true, true, 3), (o.pillowSide || 1) * (w / 2 - 0.26), 0.61, -0.18, 0, -0.2, (o.pillowSide || 1) * 0.22);
     }
     if (o.ctx && o.ctx.col && o.col !== false) o.ctx.col(x, z, w / 2 + 0.02, 0.46, ry);
     return g;

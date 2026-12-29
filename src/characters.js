@@ -40,7 +40,7 @@ const A_POSE_ARM = 0.52;     // radians from the A-pose rest to a vertical arm
 const SEAT_CLIPS = ['Sit', 'SitIdle', 'StandUp', 'SitType'];
 export const SEAT_POSE = {
   refY: 0.495, refTilt: 0.059,    // desk / executive / conference / meeting chair
-  highY: 0.56, highTilt: 0.367,   // the 0.625 m lounge armchair
+  highY: 0.56, highTilt: 0.367,   // taller seats (legacy high variant)
   thighLen: 0.457, sitDrop: SIT_DROP, hipAboveSeat: 0.085
 };
 const SEAT_VARIANTS = [
