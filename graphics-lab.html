@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ONE ROOM — Graphics Benchmark Lab</title>
+  <meta name="description" content="Opt-in graphics benchmark lab: mountain valley, lake, aircraft, sky/cloud shader, materials gallery, lighting presets and measured performance HUD.">
+  <link rel="stylesheet" href="graphics.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.min.js",
+        "three/addons/": "./vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="lab">
+    <canvas id="labCanvas" aria-label="Graphics benchmark render"></canvas>
+    <div id="labLabels" aria-hidden="true"></div>
+
+    <div id="labHud">
+      <header class="lab-top">
+        <div class="lab-brand"><b>ONE ROOM</b><span>GRAPHICS BENCHMARK LAB</span></div>
+        <div class="lab-status">
+          <i id="statDot" class="lab-dot"></i>
+          <span id="labStatus">BOOT</span>
+          <button id="hudToggle" class="lab-btn" type="button" aria-label="Toggle HUD">HUD</button>
+        </div>
+      </header>
+
+      <aside class="lab-stats" aria-label="Live measurements">
+        <div class="lab-stat"><span>FPS</span><b id="statFps">0.0</b></div>
+        <div class="lab-stat"><span>Frame</span><b id="statFrame">0 ms</b></div>
+        <div class="lab-stat"><span>Draw calls</span><b id="statCalls">0</b></div>
+        <div class="lab-stat"><span>Triangles</span><b id="statTris">0k</b></div>
+        <div class="lab-stat is-wide"><span>Textures / geometry</span><b id="statTextures">0 / 0</b></div>
+        <div class="lab-stat is-wide"><span>Render target</span><b id="statRes">0×0</b></div>
+        <div class="lab-stat is-wide"><span>Mode</span><b id="statMode">benchmark</b></div>
+        <div class="lab-stat is-wide"><span>GPU</span><b id="statGpu">unknown</b></div>
+      </aside>
+
+      <section class="lab-panel" aria-label="Benchmark controls">
+        <div class="lab-row"><span class="lab-k">SCENE</span><div id="labModes" class="lab-chips"></div></div>
+        <div class="lab-row"><span class="lab-k">LIGHT</span><div id="labPresets" class="lab-chips"></div></div>
+        <div class="lab-row"><span class="lab-k">QUALITY</span><div id="labQuality" class="lab-chips"></div></div>
+        <div class="lab-row"><span class="lab-k">CAMERA</span><div id="labCameras" class="lab-chips"></div></div>
+        <div class="lab-row"><span class="lab-k">RENDER</span><div id="labResolutions" class="lab-chips"></div><button id="runBench" class="lab-btn is-primary" type="button">Run 4s benchmark</button></div>
+        <div id="labMeta" class="lab-meta"></div>
+        <div id="labResult" class="lab-result is-hidden" role="status"></div>
+      </section>
+    </div>
+
+    <div id="labErrors" class="lab-errors is-hidden" role="alert"></div>
+  </div>
+  <script type="module" src="src/qa/graphics-lab.js"></script>
+</body>
+</html>

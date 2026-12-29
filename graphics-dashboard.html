@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ONE ROOM — Graphics Capability Dashboard</title>
+  <meta name="description" content="Automated graphics capability registry and quality dashboard for ONE ROOM: counts, honesty-weighted scores, recorded benchmark rows and prioritized remaining work.">
+  <link rel="stylesheet" href="graphics.css">
+</head>
+<body>
+  <main class="dash">
+    <header class="dash-head">
+      <div>
+        <div class="dash-kicker">ONE ROOM · GRAPHICS QA</div>
+        <h1 class="dash-title">Graphics Capability Dashboard</h1>
+        <p class="dash-sub">Derived from <code>src/qa/graphics-registry.js</code>. Scores count only what each record proves: PASS needs source + test/screenshot evidence, PARTIAL is half, FAIL and MISSING are zero, N/A is excluded. Nothing on this page is a photorealism claim.</p>
+      </div>
+      <nav class="dash-links" aria-label="Graphics QA pages">
+        <a class="is-primary" href="graphics-lab.html">Open benchmark lab</a>
+        <a href="index.html">Back to ONE ROOM</a>
+      </nav>
+    </header>
+
+    <section class="dash-scores" id="dashScores" aria-label="Scores"></section>
+    <section class="dash-counts" id="dashCounts" aria-label="Status counts"></section>
+
+    <section class="dash-section">
+      <div class="dash-section-head"><h2>Recorded benchmarks</h2><small id="dashBenchMeta">local to this browser</small></div>
+      <div class="dash-body">
+        <div id="dashBench" class="dash-table-wrap"></div>
+        <p class="dash-note" id="dashBenchNote"></p>
+      </div>
+    </section>
+
+    <section class="dash-section">
+      <div class="dash-section-head"><h2>Capabilities by category (34)</h2><small>status mix per category</small></div>
+      <div class="dash-body">
+        <div id="dashCats" class="dash-cat-grid"></div>
+      </div>
+    </section>
+
+    <section class="dash-section">
+      <div class="dash-section-head"><h2>Registry records</h2><small id="dashRegCount"></small></div>
+      <div class="dash-filters">
+        <input id="dashSearch" type="search" placeholder="Search id, feature, plan, evidence" aria-label="Search registry">
+        <div id="dashStatusFilter" class="lab-chips"></div>
+        <div id="dashPriorityFilter" class="lab-chips"></div>
+      </div>
+      <div id="dashTable" class="dash-table-wrap"></div>
+    </section>
+
+    <section class="dash-section">
+      <div class="dash-section-head"><h2>Next recommended work</h2><small>priority ordered, open records only</small></div>
+      <div class="dash-body">
+        <div id="dashNext" class="dash-table-wrap"></div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="src/qa/graphics-dashboard.js"></script>
+</body>
+</html>

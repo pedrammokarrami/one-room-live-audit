@@ -58,6 +58,8 @@ Walk close to a desk, screen, vitrine or display wall: a prompt appears. Inspect
   - If sustained FPS drops below 24 after the intro, the engine steps the whole profile down one level, re-applies it and reports the change in the HUD and a toast.
   - Full architecture decisions, measurements, licences and **honest limitations** (no ray-traced GI, no planar floor reflector, no KTX2, camera-authoring caveats) are in `docs/REALISM.md` and `docs/PERFORMANCE.md`. This is Unreal Engine 5-*inspired archviz*, not parity.
 
+- **Graphics QA (opt-in, never loaded by the room)** — [graphics-lab.html](graphics-lab.html) is a benchmark lab built with the same vendored Three.js r164 build: a procedural mountain valley, animated water shader (four sine waves, fresnel sky reflection, sun specular, fog), procedural fBm cloud/sky shader, one flying procedural aircraft with an exhaust smoke trail (pooled GPU points), 7 lighting presets (Daylight, Sunset, Night, Rain, Fog, Overcast, Indoor), 4 cameras (Hero, Cinematic orbit, Low over water, Wide valley), 3 quality tiers, internal render targets 1080p/1440p/4K, and a measured benchmark API (`window.GRAPHICS_LAB.benchmark({ warmupMs, durationMs })` returning avg/p50/p95/p99 frame time, FPS, draw calls, triangles, textures, JS heap when exposed). An **Indoor** preset switches to a 10-material gallery (metal, glass, rubber, plastic, wood, stone, concrete, water, fabric, skin) with parameter labels. [graphics-dashboard.html](graphics-dashboard.html) renders the capability registry ([src/qa/graphics-registry.js](src/qa/graphics-registry.js), 34 categories, 159 records) with derived counts, evidence-weighted scores, recorded benchmark rows from this browser and the prioritized remaining work. Everything in the lab is a **benchmark fixture** (procedural geometry, not production art); the audit and measured results are in [docs/GRAPHICS_AAA_AUDIT.md](docs/GRAPHICS_AAA_AUDIT.md).
+
 ## Project layout
 
 ```
@@ -102,6 +104,13 @@ docs/NPC_DIALOGUE.md   Dedicated section NPC cast + in-room click/tap game dialo
 docs/QA_REPORT_36_TASKS.md  Petros free-plan 36-task QA report (honest PASS / PARTIAL / BLOCKED per task)
 docs/ASSET_MANIFEST.md Licence manifest and verified Poly Haven metadata (source of truth: src/qa/asset-manifest.js)
 src/pbr.js             Poly Haven CC0 PBR loader from the official files API, with procedural fallback
+graphics-lab.html      opt-in graphics benchmark lab page (not loaded by the room)
+graphics-dashboard.html  opt-in graphics capability dashboard page
+graphics.css           styles for the lab, gallery labels and dashboard
+src/qa/graphics-registry.js      34 category / 159 record capability registry + derived scores
+src/qa/graphics-lab-scene.js     valley terrain, water/sky shaders, aircraft, smoke/rain, presets, material gallery
+src/qa/graphics-lab.js           lab HUD, controls, measured benchmark API (window.GRAPHICS_LAB)
+src/qa/graphics-dashboard.js     dashboard rendering from registry + stored benchmark rows
 src/audio.js           Procedural WebAudio room tone, event sounds, dialogue duck, HRTF spatial sources, wall occlusion and identity reverb
 src/sync.js            Local-first sync client (offline queue, conflict surfacing) for /api/sync/*
 tools/sync-service.mjs Optional authorized server sync endpoints (stable Node host; SYNC_TOKEN/SYNC_STORE_PATH)
