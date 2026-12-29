@@ -533,37 +533,37 @@ export function createFurnitureKit(mats, screenManager) {
     const x = o.x || 0, z = o.z || 0, ry = o.ry || 0, w = o.w || 0.86;
     // A chair is a seat: register where a sitter's hips rest (the cushion
     // centre, the same point the seated pelvis is aligned to), the facing and
-    // the cushion top height. The seat surface is 0.48 m (a real lounge chair
-    // height, not a bar-stool perch) so a seated rider's knees stay at cushion
-    // level and the feet reach the floor in front of the solid base.
-    if (typeof o.seat === 'function') o.seat(x + 0.04 * Math.sin(ry), z + 0.04 * Math.cos(ry), ry, 'armchair', 0.48, {
+    // the cushion top height. The seat surface is 0.42 m (a real lounge chair
+    // height) so a seated rider's knees clear the cushion front even at the
+    // shortest body scales, and the feet reach the floor in front of the base.
+    if (typeof o.seat === 'function') o.seat(x + 0.04 * Math.sin(ry), z + 0.04 * Math.cos(ry), ry, 'armchair', 0.42, {
       family: 'lounge-armchair', halfWidth: w / 2, cushionHalfWidth: (w - 0.2) / 2, depth: 0.67,
-      cushionTop: 0.48, frontZ: 0.375, backZ: -0.30, backHeight: 0.62,
-      armHalf: w / 2, armY: 0.66, armWidth: 0.07, footDepth: 0.38, high: true,
+      cushionTop: 0.42, frontZ: 0.375, baseFront: 0.39, baseTop: 0.31, backZ: -0.30, backHeight: 0.62,
+      armHalf: w / 2, armY: 0.60, armWidth: 0.07, footDepth: 0.38, high: true,
       backAngle: -0.15, pillow: o.pillow ? { side: o.pillowSide || 1, half: 0.18 } : null
     });
     const fab = K.matOf(o.fabric || 'fabricCream'); const wood = K.matOf(o.wood || 'walnut'); const legMat = K.matOf(o.legs || 'brass');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     // frame sides
     for (const s of [-1, 1]) {
-      K.add(g, K.rbox(0.07, 0.5, 0.84, 0.03, wood, true, true, 3), s * (w / 2 - 0.005), 0.4, -0.02);
-      K.add(g, K.rbox(0.055, 0.055, 0.86, 0.025, wood, true, true), s * (w / 2 - 0.005), 0.66, -0.04, 0, -0.13);
+      K.add(g, K.rbox(0.07, 0.5, 0.84, 0.03, wood, true, true, 3), s * (w / 2 - 0.005), 0.34, -0.02);
+      K.add(g, K.rbox(0.055, 0.055, 0.86, 0.025, wood, true, true), s * (w / 2 - 0.005), 0.6, -0.04, 0, -0.13);
       K.add(g, K.taperedLeg(0.24, 0.03, 0.022, legMat), s * (w / 2 - 0.06), 0.12, 0.32);
       K.add(g, K.taperedLeg(0.24, 0.03, 0.022, legMat), s * (w / 2 - 0.06), 0.12, -0.35);
       // rear legs angled
       const rl = K.add(g, K.taperedLeg(0.42, 0.028, 0.018, legMat), s * (w / 2 - 0.06), 0.205, -0.5, 0, -0.22);
     }
     // base & seat
-    K.add(g, K.rbox(w - 0.12, 0.14, 0.72, 0.06, K.darken(fab), true, true, 3), 0, 0.3, 0.03);
-    K.add(g, K.rbox(w - 0.2, 0.15, 0.67, 0.07, fab, true, true, 3), 0, 0.405, 0.04);
+    K.add(g, K.rbox(w - 0.12, 0.14, 0.72, 0.06, K.darken(fab), true, true, 3), 0, 0.24, 0.03);
+    K.add(g, K.rbox(w - 0.2, 0.15, 0.67, 0.07, fab, true, true, 3), 0, 0.345, 0.04);
     // back
-    const back = new THREE.Group(); back.position.set(0, 0.43, -0.36); back.rotation.x = -0.15; g.add(back);
+    const back = new THREE.Group(); back.position.set(0, 0.37, -0.36); back.rotation.x = -0.15; g.add(back);
     K.add(back, K.rbox(w - 0.06, 0.62, 0.1, 0.045, wood, true, true, 3), 0, 0.36, -0.05);
     K.add(back, K.rbox(w - 0.2, 0.59, 0.16, 0.06, fab, true, true, 3), 0, 0.35, 0.045);
     K.add(back, K.rbox(w - 0.2, 0.22, 0.14, 0.06, fab, true, true, 3), 0, 0.54, 0.07);
     if (o.pillow) {
       const pMat = K.matOf(o.pillow);
-      K.add(g, K.rbox(0.36, 0.36, 0.14, 0.06, pMat, true, true, 3), (o.pillowSide || 1) * (w / 2 - 0.26), 0.61, -0.18, 0, -0.2, (o.pillowSide || 1) * 0.22);
+      K.add(g, K.rbox(0.36, 0.36, 0.14, 0.06, pMat, true, true, 3), (o.pillowSide || 1) * (w / 2 - 0.26), 0.55, -0.18, 0, -0.2, (o.pillowSide || 1) * 0.22);
     }
     if (o.ctx && o.ctx.col && o.col !== false) o.ctx.col(x, z, w / 2 + 0.02, 0.46, ry);
     return g;
@@ -574,35 +574,41 @@ export function createFurnitureKit(mats, screenManager) {
     const fab = K.matOf(o.fabric || 'fabricGray'); const wood = K.matOf(o.wood || 'walnut');
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; parent.add(g);
     const armW = 0.17;
-    // plinth / legs
-    for (const sx of [-1, 0, 1]) for (const sz of [-1, 1]) K.add(g, K.taperedLeg(0.17, 0.026, 0.018, wood), sx * (width / 2 - 0.18), 0.085, sz * (depth / 2 - 0.14));
-    K.add(g, K.rbox(width, 0.17, depth, 0.04, K.darken(fab), true, true), 0, 0.245, 0);
+    // plinth / legs: short back legs under the recessed plinth, taller front
+    // legs that reach the seat cushion underside (its front edge overhangs).
+    for (const sx of [-1, 0, 1]) for (const sz of [-1, 1]) {
+      const legH = sz > 0 ? 0.28 : 0.15;
+      K.add(g, K.taperedLeg(legH, 0.026, 0.018, wood), sx * (width / 2 - 0.18), legH / 2, sz * (depth / 2 - 0.14));
+    }
+    // The plinth is recessed behind the cushion front so seated shins hang in
+    // front of a real sofa base instead of passing through it.
+    K.add(g, K.rbox(width, 0.15, depth - 0.24, 0.04, K.darken(fab), true, true), 0, 0.22, -0.09);
     // seat cushions
     const cw = (width - armW * 2) / seats;
     for (let i = 0; i < seats; i++) {
-      K.add(g, K.rbox(cw - 0.025, 0.18, depth - 0.28, 0.06, fab, true, true, 3), -width / 2 + armW + cw * (i + 0.5), 0.43, 0.09);
+      K.add(g, K.rbox(cw - 0.025, 0.16, depth - 0.28, 0.06, fab, true, true, 3), -width / 2 + armW + cw * (i + 0.5), 0.36, 0.09);
     }
     // back cushions
-    const back = new THREE.Group(); back.position.set(0, 0.5, -depth / 2 + 0.16); back.rotation.x = -0.12; g.add(back);
+    const back = new THREE.Group(); back.position.set(0, 0.42, -depth / 2 + 0.16); back.rotation.x = -0.12; g.add(back);
     K.add(back, K.rbox(width - 0.03, 0.64, 0.09, 0.04, wood, true, true, 3), 0, 0.36, -0.06);
     for (let i = 0; i < seats; i++) {
       K.add(back, K.rbox(cw - 0.03, 0.52, 0.2, 0.07, fab, true, true, 3), -width / 2 + armW + cw * (i + 0.5), 0.31, 0.03);
     }
     // arms
     for (const s of [-1, 1]) {
-      K.add(g, K.rbox(armW, 0.52, depth, 0.055, fab, true, true, 3), s * (width / 2 - armW / 2), 0.52, 0);
-      K.add(g, K.rbox(armW + 0.02, 0.06, depth - 0.06, 0.03, wood, true, true), s * (width / 2 - armW / 2), 0.795, 0);
+      K.add(g, K.rbox(armW, 0.52, depth, 0.055, fab, true, true, 3), s * (width / 2 - armW / 2), 0.42, 0);
+      K.add(g, K.rbox(armW + 0.02, 0.06, depth - 0.06, 0.03, wood, true, true), s * (width / 2 - armW / 2), 0.695, 0);
     }
     // throw pillows
     const pil = (o.pillows || ['fabricRust', 'fabricCream']);
     for (let i = 0; i < 2; i++) {
       const pMat = K.matOf(pil[i % pil.length]);
       const s = i === 0 ? -1 : 1;
-      K.add(g, K.rbox(0.4, 0.4, 0.15, 0.07, pMat, true, true, 3), s * (width / 2 - 0.44), 0.72, -0.14, s * 0.15, -0.25, s * 0.32);
+      K.add(g, K.rbox(0.4, 0.4, 0.15, 0.07, pMat, true, true, 3), s * (width / 2 - 0.44), 0.64, -0.14, s * 0.15, -0.25, s * 0.32);
     }
     if (o.chaise) {
-      K.add(g, K.rbox(0.86, 0.17, 0.9, 0.06, fab, true, true, 3), width / 2 - armW - 0.42, 0.43, depth / 2 + 0.45);
-      K.add(g, K.taperedLeg(0.17, 0.026, 0.018, wood), width / 2 - 0.26, 0.085, depth / 2 + 0.78);
+      K.add(g, K.rbox(0.86, 0.16, 0.9, 0.06, fab, true, true, 3), width / 2 - armW - 0.42, 0.36, depth / 2 + 0.45);
+      K.add(g, K.taperedLeg(0.28, 0.026, 0.018, wood), width / 2 - 0.26, 0.14, depth / 2 + 0.78);
     }
     if (o.ctx && o.ctx.col && o.col !== false) o.ctx.col(x, z, width / 2 + 0.02, depth / 2 + (o.chaise ? 0.45 : 0.02) + 0.04, ry);
     // Every cushion of the sofa is a seat, in world coordinates.
@@ -610,10 +616,10 @@ export function createFurnitureKit(mats, screenManager) {
       const cs = Math.cos(ry), sn = Math.sin(ry);
       for (let i = 0; i < seats; i++) {
         const lx = -width / 2 + armW + cw * (i + 0.5), lz = 0.09;
-        o.seat(x + lx * cs + lz * sn, z - lx * sn + lz * cs, ry, 'sofa', 0.52, {
+        o.seat(x + lx * cs + lz * sn, z - lx * sn + lz * cs, ry, 'sofa', 0.44, {
           family: 'sofa', halfWidth: width / 2, cushionHalfWidth: (cw - 0.025) / 2, depth: depth - 0.28,
-          cushionTop: 0.52, frontZ: 0.09 + (depth - 0.28) / 2, backZ: -0.21, backHeight: 0.52,
-          armHalf: width / 2, armY: 0.795, armWidth: armW, footDepth: 0.42, high: false,
+          cushionTop: 0.44, frontZ: 0.09 + (depth - 0.28) / 2, baseFront: depth / 2 - 0.21, baseTop: 0.295, backZ: -0.21, backHeight: 0.52,
+          armHalf: width / 2, armY: 0.695, armWidth: armW, footDepth: 0.42, high: false,
           backAngle: -0.12, cushionIndex: i, cushionCount: seats,
           pillow: { side: i === 0 ? -1 : (i === seats - 1 ? 1 : 0), half: 0.2 },
           chaise: !!o.chaise

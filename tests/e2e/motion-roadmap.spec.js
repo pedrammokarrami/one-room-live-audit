@@ -255,6 +255,93 @@ test('06 seat geometry and reserve/occupied separation are exposed', async ({ pa
   expect(r.phases).toContain('seated');
 });
 
+test('06 seated legs clear armchair and sofa cushions and bases at both scales', async ({ page }) => {
+  await boot(page, 'low');
+  const r = await page.evaluate(() => {
+    const R = window.ONE_ROOM;
+    const rows = [];
+    const measure = (label) => {
+      const rt = R.runtime;
+      for (const ch of rt.list) {
+        if (ch.isPlayer || !ch.seat || !ch.bones) continue;
+        const seat = ch.seat, g = seat.geometry;
+        if (!g || seat.occupiedBy !== ch || !['lounge-armchair', 'sofa'].includes(g.family)) continue;
+        ch.group.updateMatrixWorld(true);
+        const ry = seat.ry || 0, fx = Math.sin(ry), fz = Math.cos(ry);
+        const rel = (b) => {
+          const m = b.matrixWorld.elements;
+          return { fwd: (m[12] - seat.x) * fx + (m[14] - seat.z) * fz, y: m[13] };
+        };
+        for (const side of ['L', 'R']) {
+          const kneeBone = ch.bones['Bip01_' + side + '_Calf'], footBone = ch.bones['Bip01_' + side + '_Foot'];
+          if (!kneeBone || !footBone) continue;
+          const knee = rel(kneeBone), foot = rel(footBone);
+          // A knee inside the cushion footprint must rest on or above the cushion top.
+          const sunk = knee.fwd < g.frontZ - 0.02 ? seat.y - 0.03 - knee.y : 0;
+          // Where the shin crosses the base's top plane it must hang in front of the base.
+          let shin = null;
+          if (Number.isFinite(g.baseFront) && Number.isFinite(g.baseTop) && knee.y > g.baseTop && foot.y < g.baseTop) {
+            const t = (knee.y - g.baseTop) / Math.max(0.0001, knee.y - foot.y);
+            shin = knee.fwd + (foot.fwd - knee.fwd) * t - g.baseFront;
+          }
+          rows.push({
+            room: label, side, kind: seat.kind, scale: +(ch.scale || 1).toFixed(3), seatY: seat.y,
+            kneeFwd: +knee.fwd.toFixed(3), kneeY: +knee.y.toFixed(3),
+            footFwd: +foot.fwd.toFixed(3), footY: +foot.y.toFixed(3),
+            sunk: +sunk.toFixed(3), shin: shin === null ? null : +shin.toFixed(3)
+          });
+        }
+      }
+    };
+    const release = (c, seat) => {
+      if (!c || c.seat !== seat) return;
+      if (seat.occupiedBy === c) seat.occupiedBy = null;
+      if (seat.reservedBy === c) seat.reservedBy = null;
+      if (!seat.occupiedBy && !seat.reservedBy) seat.phase = 'free';
+      c.seat = null;
+      c.goal = null; c.hold = true; c.sm = null;
+    };
+    const trial = (label, kind) => {
+      const rt = R.runtime;
+      const free = rt.seats.filter(s => s.kind === kind && !s.reservedBy && !s.occupiedBy);
+      const chars = rt.list.filter(c => !c.isPlayer).slice().sort((a, b) => (a.scale || 1) - (b.scale || 1));
+      if (!free.length || chars.length < 2) return;
+      const seat = free[0];
+      for (const c of [chars[0], chars[chars.length - 1]]) {
+        const start = R.seatKind(kind, { charId: c.id, seatId: seat.id });
+        if (!start || !start.ok) continue;
+        const st = rt.seats.find(s => s.id === start.seat);
+        let g = 0;
+        while (g++ < 600 && st.occupiedBy !== c) rt._fixedStep(1 / 60);
+        if (st.occupiedBy !== c) continue;
+        R.simulate(1.5);
+        measure(label);
+        c.sm.go('standUp', true);
+        g = 0;
+        while (g++ < 300 && st.occupiedBy === c) rt._fixedStep(1 / 60);
+        g = 0;
+        while (g++ < 120 && c.sm && c.sm.currentName !== 'idle') rt._fixedStep(1 / 60);
+        release(c, st);
+      }
+    };
+    R.switchInstant('startup', 'rnd');
+    R.switchInstant('startup', 'all');
+    trial('startup/all', 'armchair');
+    R.switchInstant('startup', 'rnd');
+    R.switchInstant('startup', 'strategy');
+    trial('startup/strategy', 'sofa');
+    return { rows, errors: R.errors.slice(0, 5) };
+  });
+  expect(r.errors).toEqual([]);
+  for (const label of ['startup/all', 'startup/strategy']) {
+    expect(r.rows.some(x => x.room === label), label + ' has a seated measurement').toBe(true);
+  }
+  const sunk = r.rows.filter(x => x.sunk > 0.005);
+  expect(sunk, 'knees sunk into the cushion: ' + JSON.stringify(sunk)).toEqual([]);
+  const through = r.rows.filter(x => (x.shin !== null && x.shin < -0.005) || x.footY < 0.05 || x.footY > 0.16);
+  expect(through, 'shins inside the seat base or feet off the floor: ' + JSON.stringify(through)).toEqual([]);
+});
+
 test('07 desk hands reach real keyboard/mouse targets and seated work keeps the pelvis', async ({ page }) => {
   await boot(page, 'low');
   const r = await page.evaluate(() => {

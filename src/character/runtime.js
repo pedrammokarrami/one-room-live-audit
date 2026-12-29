@@ -2414,7 +2414,7 @@ export class CharacterRuntime {
     group.updateMatrixWorld(true);
     const seat = ch.seat, sg = seat && seat.geometry;
     const solidFront = sg && sg.family === 'lounge-armchair'
-      ? (sg.frontZ || 0.375) + 0.12 : null;
+      ? (Number.isFinite(sg.baseFront) ? sg.baseFront + 0.105 : (sg.frontZ || 0.375) + 0.12) : null;
     const k = Math.max(0, Math.min(1, factor));
     for (const s of ['L', 'R']) {
       const thigh = B['Bip01_' + s + '_Thigh'], calf = B['Bip01_' + s + '_Calf'], foot = B['Bip01_' + s + '_Foot'];
