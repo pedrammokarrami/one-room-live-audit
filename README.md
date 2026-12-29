@@ -37,6 +37,7 @@ Walk close to a desk, screen, vitrine or display wall: a prompt appears. Inspect
   4. **Business Management Headquarters** — blue-hour executive HQ with dark walnut, marble and bronze, ten divisions.
 - **Ten startup departments** (bottom dock; `All` shows the whole company as ten populated pods):
   `Think Tank & Strategy`, `Product Development`, `R&D Lab`, `Marketing & Growth`, `Sales & Business Development`, `Customer Support`, `Finance & Operations`, `Human Resources & Talent`, `Meeting & Conference`, `CEO & Founder Office`.
+- **Autonomous Startup OS — Global Startup Command Center** (the OS pill after entering, or `ONE_ROOM.openCommandCenter()`): a 29-stage startup lifecycle (idea discovery → market/customer validation → business model, financial planning, legal research, brand → product/tech/QA → go-to-market, sales, support → operations, hiring, investor relations, fundraising, partnerships, international expansion, BI, optimisation), 14 departments and 63 specialist roles (the 9 live 3D employees plus virtual specialists), shared-task orchestration with dependencies/approvals/independent review, Thinking Room, meetings, multi-role AI chat, 27-section evidence-labelled Business Plan, deterministic finance engine with scenarios, organisational memory/knowledge graph, owner approval governance and emergency stop. The model backend is the Petros AI API (`https://aipetros.xyz/v1`, OpenAI-compatible, keyless `petros-open`, `petros-auto`, SSE streaming); when offline every feature still runs with local deterministic specialists. Details: [docs/AUTONOMOUS_OS.md](docs/AUTONOMOUS_OS.md).
 - **Transformation** — selecting an identity or department starts a cinematic camera move and a veil sweep. The old layout sinks into the floor, the room's materials, glazing frames, LEDs, light colours, exposure, environment intensity, fog, sky, city lights, sun shafts and dust are retuned, and the new layout rises into place in the same geometry. The character receives a new outfit palette.
 - **People** — one controllable third-person character plus NPCs, drawn and animated with the **Microsoft Rocketbox** Business cast (MIT, `microsoft/Microsoft-Rocketbox`):
   - **Ten employees, ten professions, ten brains.** The room is staffed by a named workforce (`src/character/roster.js`): an AI researcher, software engineer, robotics engineer, 3D artist, cybersecurity expert, data scientist, hardware engineer, project manager, UX designer and QA engineer. Each owns a Rocketbox model of its own, a palette, a build, worn equipment (research tablet, test clipboard, headphones, headset, tool pouch, glasses, lab badge), a personality, expertise, goals, a work schedule, relationships and a department. Every employee is assigned to its department's registered workstation; in the Startup overview all ten pods are staffed, in the Technology R&D Lab they occupy the six groups' benches. See `docs/WORKFORCE.md`.
@@ -94,6 +95,7 @@ docs/CHARACTERS.md     character engine architecture, test plan and final report
 docs/WORKFORCE.md      the ten employees: identities, brains, behaviours, equipment, limitations
 docs/WORKFORCE_M06.md  Mission 06: real task execution, NVIDIA AI-native brain, tools, tasks, workflow, tests
 docs/STARTUP_WORLD.md  Mission 07: unified Startup World — six rooms, nine specialists, shared brain, workflow
+docs/AUTONOMOUS_OS.md  Autonomous Startup OS — lifecycle, 63 roles, tasks, Thinking Room, finance, business plan, Petros AI gateway, Command Center UI
 docs/METAHUMAN_CAST.md MetaHuman-style PBR GLB cast for the main room, per-person face/behaviour, NVIDIA key mode
 docs/LIVE_SCENARIO.md  Live PetCare Hub website scenario: idea intake → 11 live stages → CEO launch decision
 docs/NPC_DIALOGUE.md   Dedicated section NPC cast + in-room click/tap game dialogue with camera close-up
@@ -106,6 +108,8 @@ tools/sync-service.mjs Optional authorized server sync endpoints (stable Node ho
 tools/blender/         Blender conversion and indirect-bake scripts (run outside the agent environment)
 petcare.html/.js/.css  Isolated interactive PetCare Hub prototype (sample data, no payment/external send)
 src/startup/           Mission 07 StartupOrg (data, roster, rooms, scenarios, org, ui) — shared company brain + HQ overlay
+src/startup/os/        Autonomous Startup OS (catalog, finance, petros client, engine, Command Center UI)
+os.css                Global Startup Command Center — Architectural Liquid Glass styles
 dialogue.css           Game-style in-room NPC dialogue overlay styles
 startup.css           Startup World HQ overlay styles
 ```
@@ -155,6 +159,19 @@ ONE_ROOM.startup              // Mission 07: six-room Startup World — snapshot
                               //   assign(role,title,brief), runProductDecision(idea), dialogue(a,b,topic),
                               //   companyReport(), contextFor(role), memoryOf(role), aiStatus(), speak(role,text),
                               //   openHQ(), setTab(tab); see docs/STARTUP_WORLD.md
+ONE_ROOM.os                   // Autonomous Startup OS API: snapshot(), initCompany(), updateCompany(),
+                              //   connectAI({baseUrl,model,apiKey}) (Petros AI), aiStatus(), lifecycle(),
+                              //   runStage(id,{autoApprove,useAI}), runAll({autoApprove,useAI}),
+                              //   tasks(), createTask(), runTask(), runReadyTasks(), taskDetail(),
+                              //   approvals(), decideApproval(), pendingApprovals(), setEmergencyStop(),
+                              //   startThinking(), thinkingSessions(), chat({role,message,invite,onDelta}),
+                              //   chatMulti(), buildBusinessPlan(), exportBusinessPlan(), finance(),
+                              //   setFinanceInputs(), addLedgerEntry(), proposeFinancialAction(),
+                              //   scheduleMeeting(), runMeeting(), memory.search/remember/graph(),
+                              //   workforce(), departments(), risks(), nextActions(), exportBackup(),
+                              //   importBackup(), reset(); see docs/AUTONOMOUS_OS.md
+ONE_ROOM.openCommandCenter()  // open the Global Startup Command Center sheet (or closeCommandCenter())
+ONE_ROOM.commandCenter        // { mounted, open, tab, setTab }
 ONE_ROOM.allIdentities        // all five identities (the public identities list stays the original four)
 ONE_ROOM.setPlanner(fn)       // optional async high-level planner; never required
 ONE_ROOM.timing               // load marks in ms (materials, architecture, ... ready)

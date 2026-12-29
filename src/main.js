@@ -19,6 +19,8 @@ import { probeCapabilities, decideProfile, getProfile, describeProfile, storeOve
 import { RealismEngine } from './realism.js';
 import { StartupOrg } from './startup/org.js';
 import { StartupWorldUI } from './startup/ui.js';
+import { AutonomousOS } from './startup/os/engine.js';
+import { OSCommandCenterUI } from './startup/os/ui.js';
 import { STARTUP_STAFF_MAP } from './startup/roster.js';
 import { STARTUP_WORLD_ROOMS } from './startup/data.js';
 import { NpcDialoguePanel } from './dialogue.js';
@@ -63,7 +65,7 @@ function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'und
 
 let renderer, scene, camera, realism, caps, profileInfo;
 let mats, K, arch, screenManager, characters, runtime;
-let startupOrg = null, startupUI = null, dialogueUI = null, peopleUI = null, portraitStudio = null, boardUI = null;
+let startupOrg = null, startupUI = null, startupOS = null, osUI = null, dialogueUI = null, peopleUI = null, portraitStudio = null, boardUI = null;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
 let loopStarted = false;
@@ -333,6 +335,24 @@ async function init() {
   } catch (err) {
     console.warn('[ONE ROOM] Startup World unavailable.', err);
     dbg.warnings.push('startup world: ' + String(err && err.message ? err.message : err));
+  }
+
+  // Autonomous Startup OS — the Global Startup Command Center on top of the
+  // existing Startup World. Company lifecycle, shared task orchestration,
+  // Thinking Room, business plan, deterministic finance, approvals, memory and
+  // Petros AI chat. It never auto-opens and never calls the network at boot;
+  // the Petros gateway is checked lazily when the founder opens the panel.
+  try {
+    if (startupOrg && runtime && runtime.work) {
+      startupOS = new AutonomousOS({ org: startupOrg, runtime, storage: typeof localStorage !== 'undefined' ? localStorage : null });
+      osUI = new OSCommandCenterUI(startupOS, {
+        showPill: !STILL_MODE,
+        getState: () => ({ entered: state.entered, identity: state.identityId, dept: state.deptId, transitioning: state.transitioning, ready: dbg.ready })
+      });
+    }
+  } catch (err) {
+    console.warn('[ONE ROOM] Autonomous OS unavailable.', err);
+    dbg.warnings.push('autonomous os: ' + String(err && err.message ? err.message : err));
   }
 
   // camera parked at the outside establishing shot until Enter
@@ -3000,9 +3020,15 @@ window.ONE_ROOM = {
       runDayMatrix: () => runDayMatrix(),
       workday: (role, opts) => simulateWorkday(role, opts || {}),
       liveBar: () => (org.workflow && org.workflow.liveBar) || null,
-      ui: () => ({ mounted: !!startupUI, open: !!(startupUI && startupUI.panelOpen), tab: startupUI ? startupUI.tab : null, selectedRole: startupUI ? startupUI.selectedRole : null, ttsOn: !!(startupUI && startupUI.ttsOn) })
+      ui: () => ({ mounted: !!startupUI, open: !!(startupUI && startupUI.panelOpen), tab: startupUI ? startupUI.tab : null, selectedRole: startupUI ? startupUI.selectedRole : null, ttsOn: !!(startupUI && startupUI.ttsOn) }),
+      os: () => (startupOS ? startupOS.api() : null)
     };
   },
+  /* Autonomous Startup Operating System — full API (same facade as startup.os()). */
+  get os() { return startupOS ? startupOS.api() : null; },
+  openCommandCenter: () => { if (osUI) osUI.openPanel(); return !!(osUI && osUI.panelOpen); },
+  closeCommandCenter: () => { if (osUI) osUI.closePanel(); return !(osUI && osUI.panelOpen); },
+  get commandCenter() { return osUI ? { mounted: true, open: !!osUI.panelOpen, tab: osUI.tab, setTab: (t) => osUI.setTab(t) } : { mounted: false, open: false, tab: null, setTab: () => false }; },
   get runtime() { return runtime; },
   get snapshot() { return runtime ? runtime.snapshot() : null; },
   get navInfo() { return runtime ? runtime.snapshot().nav : null; },
