@@ -49,7 +49,10 @@ device, and what is still missing. Nothing here is a photoreal/AAA claim.
 - No volumetric fog/clouds in the room; the new lab has 2.5D fBm clouds and analytic water only (no planar reflection).
 - No scanned GLB furniture/terrain (pending roadmap item `da04aa75`), no cloth/hair simulation, no destruction/ragdoll, no facial SSS.
 - No texture streaming; no clip-pack compaction (pending `9d4a96d4`).
-- **FAIL — WebGL 1 fallback:** `decideProfile()` still reports `low` with reason "WebGL1 only", but three r163+ requires WebGL 2. A WebGL1-only device gets a blank canvas instead of an explicit "WebGL 2 required" gate (record `PLT-02`).
+- **WebGL 1 devices:** three r163+ requires WebGL 2. `main.js` now probes
+  `getContext('webgl2')` before creating the renderer and reports "ONE ROOM needs WebGL 2…"
+  in the fatal panel; `decideProfile()` no longer claims WebGL1 works (record `PLT-02`
+  moved FAIL → PARTIAL; not verified on a real WebGL1-only device).
 - Accessibility: reduced-motion only partially covered; no effect/photosensitivity toggle.
 
 ### Device / environment limitations of this audit
@@ -78,16 +81,17 @@ Current derived status counts (from the module; the dashboard prints the same):
 | Status | Count |
 | --- | --- |
 | PASS | 90 |
-| PARTIAL | 28 |
-| FAIL | 1 |
-| MISSING | 37 |
+| PARTIAL | 30 |
+| FAIL | 0 |
+| MISSING | 36 |
 | NOT_APPLICABLE | 3 |
 | **Total** | **159** (156 applicable) |
 
-Honest coverage index: `(PASS + 0.5 × PARTIAL) / (total − N/A) × 100` = **66.7 %**.
+Honest coverage index: `(PASS + 0.5 × PARTIAL) / (total − N/A) × 100` = **67.3 %**.
 This is a capability-coverage score backed by the audit evidence, **not** a visual-fidelity or
 photorealism score. Performance/stability scores on the dashboard are computed only from recorded
-benchmark rows in that browser (currently 85.4 % / 100 % with 13 runs; "unmeasured" when empty).
+benchmark rows in that browser (86.2 % / 100 % with 16 runs in the last check; "unmeasured" when
+empty).
 
 | Category | Records | PASS | PARTIAL | FAIL | MISSING | N/A |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -99,7 +103,7 @@ benchmark rows in that browser (currently 85.4 % / 100 % with 13 runs; "unmeasur
 | Advanced Shaders | 6 | 4 | 2 | 0 | 0 | 0 |
 | Texture Quality | 6 | 3 | 1 | 0 | 2 | 0 |
 | Reflections & Refractions | 5 | 2 | 1 | 0 | 2 | 0 |
-| Post Processing | 11 | 6 | 0 | 0 | 5 | 0 |
+| Post Processing | 11 | 6 | 1 | 0 | 4 | 0 |
 | Atmospheric Effects | 3 | 1 | 1 | 0 | 1 | 0 |
 | Sky & Weather | 4 | 1 | 2 | 0 | 1 | 0 |
 | Water Rendering | 3 | 0 | 1 | 0 | 2 | 0 |
@@ -122,7 +126,7 @@ benchmark rows in that browser (currently 85.4 % / 100 % with 13 runs; "unmeasur
 | CPU Optimization | 4 | 2 | 2 | 0 | 0 | 0 |
 | Memory Management | 5 | 3 | 2 | 0 | 0 | 0 |
 | Asset Streaming | 5 | 3 | 0 | 0 | 2 | 0 |
-| Cross-platform Rendering | 5 | 1 | 2 | 1 | 0 | 1 |
+| Cross-platform Rendering | 5 | 1 | 3 | 0 | 0 | 1 |
 | Accessibility | 3 | 1 | 2 | 0 | 0 | 0 |
 | Automated Visual QA | 6 | 3 | 2 | 0 | 1 | 0 |
 
@@ -164,14 +168,33 @@ product's boot cost and runtime are unchanged.
 - **Cameras**: Hero, Cinematic orbit (slow orbit around the aircraft), Low over water, Wide valley;
   gallery: Studio.
 - **Quality tiers** (lab-local): LOW (pr 1.0, 1024² shadow, 3 fBm octaves, 96² water, 90 smoke, 500
-  rain), MEDIUM (pr 1.25, 2048², 4, 128², 130, 900), HIGH (pr 1.5, 4096², 4, 160², 170, 1400).
+  rain, post chain **off**), MEDIUM (pr 1.25, 2048², 4, 128², 130, 900, post **on**), HIGH (pr 1.5,
+  4096², 4, 160², 170, 1400, post **on** with stronger bloom).
 - **Render resolution selector**: Viewport, 1920×1080, 2560×1440, 3840×2160 (internal target, canvas
   CSS-scaled; `renderer.setPixelRatio(1)` for fixed targets).
-- **HUD**: live FPS, EMA frame time, draw calls, triangles, textures/geometries, render target and
-  pixel ratio, mode, GPU string; HUD toggle (`H`); errors banner; result line after benchmark.
+- **HUD**: live FPS, EMA frame time, draw calls (whole frame, all passes), triangles, textures/
+  geometries, render target and pixel ratio, mode, GPU string; HUD toggle (`H`); **POST on/off**
+  button (`aria-pressed`); errors banner; result line after benchmark.
 - **API**: `window.GRAPHICS_LAB` → `ready`, `whenReady()`, `info()`, `stats()`, `snapshot()`,
-  `setMode/setPreset/setQuality/setCamera/setResolution/setHud`, `benchmark({durationMs, warmupMs})`,
-  `records()`, `clearRecords()`, `errors`, `lastBenchmark`.
+  `setMode/setPreset/setQuality/setCamera/setResolution/setHud/setPost/postEnabled`,
+  `benchmark({durationMs, warmupMs})`, `records()`, `clearRecords()`, `errors`, `lastBenchmark`.
+
+### Cinematic post chain (second pass, lab only)
+
+- `EffectComposer` → `RenderPass` → `UnrealBloomPass` (half-resolution internal blur, strength
+  0.38–0.52, threshold 0.95–1.35) → `OutputPass` (ACES + sRGB) → `LabGradeShader` ShaderPass
+  (split-tone grade, contrast 1.06, saturation 1.09, lift, gamma, vignette 0.2, 24 fps film grain
+  0.022, 4-tap unsharp mask 0.35) → `SMAAPass`.
+- Auto-off on LOW (matching the room profile), auto-on MEDIUM/HIGH, overridable from the HUD button
+  or `GRAPHICS_LAB.setPost(true|false|null)`; `?post=0|1` query override.
+- `renderer.info.autoReset = false` with a reset per frame, so HUD/benchmark draw calls are the
+  whole-frame sum (27 → 56–58 calls with post at MEDIUM, +1 with rain).
+- Terrain in the valley now uses a seeded 256² grain/strata detail map + bump map (repeat 52)
+  multiplying the linear vertex colours, which removes the flat vertex-colour slab look.
+- **WebGL 2 gate:** `src/main.js init()` probes `canvas.getContext('webgl2')` before creating the
+  renderer and throws a readable "ONE ROOM needs WebGL 2…" message into the fatal panel;
+  `src/quality.js` reason text updated. Untested on a real WebGL1-only device (record `PLT-02` is
+  PARTIAL, not PASS).
 
 ### Material gallery (`MaterialGallery`, Indoor preset)
 
@@ -211,38 +234,55 @@ run in the sharded CI suite.)
 ## 4. Phase 5–7 — Measurements (real, single-device)
 
 Device: in-app preview browser, **Apple GPU**, WebGL2, desktop viewport 1280×800 CSS px.
-`jsHeapMB` unavailable (`n/a`). Errors: 0 in every run. All rows below are also stored in the
-preview's localStorage and shown on `graphics-dashboard.html` (13 runs).
+`jsHeapMB` unavailable (`n/a`). GPU timer queries unavailable. Errors: 0 in every run. Rows below
+are from the second pass (post chain + detail map, commit after `125562f`) and are stored in the
+preview's localStorage; `graphics-dashboard.html` showed 16 runs at the last check.
 
-| Mode / preset | Quality | Internal render | FPS avg | p50 ms | p95 ms | Draw calls | Triangles |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| benchmark / daylight | LOW | 1280×800 @1.0 | 60.0 | 17 | 17 | 22 | 84,216 |
-| benchmark / daylight | MEDIUM | 1280×800 @1.25 | 60.0 | 17 | 23 | 22 | 84,216 |
-| benchmark / daylight | HIGH | 1280×800 @1.5 | 57.9 | 17 | 21 | 20 | 82,984 |
-| benchmark / daylight | MEDIUM | 1920×1080 | 59.9 | 16 | 21 | 22 | 84,216 |
-| benchmark / daylight | MEDIUM | 2560×1440 | 31.7 | 33 | 34 | 22 | 84,216 |
-| benchmark / daylight | MEDIUM | 3840×2160 | 15.0 | 67 | 68 | 22 | 84,216 |
-| benchmark / sunset | MEDIUM | 1280×800 @1.25 | 60.0 | 17 | 21 | 22 | 84,216 |
-| benchmark / night | MEDIUM | 1280×800 @1.25 | 60.0 | 16 | 21 | 21 | 84,180 |
-| benchmark / rain | MEDIUM | 1280×800 @1.25 | 60.0 | 17 | 21 | 23 | 84,216 |
-| benchmark / fog | MEDIUM | 1280×800 @1.25 | 59.9 | 17 | 21 | 22 | 84,216 |
-| benchmark / overcast | MEDIUM | 1280×800 @1.25 | 60.2 | 16 | 21 | 22 | 84,216 |
-| gallery / indoor | LOW | 1280×800 @1.0 | 60.0 | 17 | 17 | 41 | 25,028 |
-| gallery / indoor | MEDIUM | 1280×800 @1.25 | 46.5 | 22 | 25 | 41 | 25,028 |
+Short runs are burst measurements (0.65–1.1 s sample). The `sustained` rows are 6–8 s samples after
+2–2.5 s warm-up and are the numbers to trust for sustained load.
+
+| Mode / preset | Quality | Post | Internal render | FPS avg | p50 ms | p95 ms | Draw calls | Triangles |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| benchmark / daylight | LOW | off | 1280×800 @1.0 | 59.9 | 17 | 20 | 39 | 89,540 |
+| benchmark / daylight | MEDIUM | on | 1280×800 @1.25 | 52.0 | 19 | 23 | 57 | 89,558 |
+| benchmark / daylight | HIGH | on | 1280×800 @1.5 | 32.7 | 31 | 34 | 57 | 89,558 |
+| benchmark / daylight | MEDIUM | off | 1280×800 @1.25 | 60.0 | 17 | 17 | 39 | 89,558 |
+| benchmark / daylight | MEDIUM | on | 1920×1080 | 40.3 | 25 | 27 | 57 | 89,558 |
+| benchmark / daylight | MEDIUM | on | 2560×1440 | 25.9 | 38 | 44 | 57 | 89,558 |
+| benchmark / daylight | MEDIUM | on | 3840×2160 | 11.8 | 84 | 89 | 57 | 89,558 |
+| benchmark / sunset | MEDIUM | on | 1280×800 @1.25 | 52.6 | 18 | 24 | 57 | 89,558 |
+| benchmark / night | MEDIUM | on | 1280×800 @1.25 | 53.1 | 18 | 23 | 56 | 89,558 |
+| benchmark / rain | MEDIUM | on | 1280×800 @1.25 | 51.7 | 19 | 24 | 58 | 89,600 |
+| benchmark / fog | MEDIUM | on | 1280×800 @1.25 | 51.4 | 19 | 24 | 57 | 89,600 |
+| benchmark / overcast | MEDIUM | on | 1280×800 @1.25 | 53.4 | 18 | 23 | 57 | 89,600 |
+| gallery / indoor | LOW | off | 1280×800 @1.0 | 59.7 | 17 | 20 | 61 | 38,100 |
+| gallery / indoor | MEDIUM | on | 1280×800 @1.25 | 29.8 | 33 | 34 | 79 | 38,200 |
+| **sustained** benchmark / daylight | LOW | off | 1280×800 @1.0 | **59.8** | 17 | 19 | 39 | 89,540 |
+| **sustained** benchmark / daylight | MEDIUM | on | 1280×800 @1.25 | **36.0** | 27 | 34 | 57 | 89,558 |
+
+Sustained detail: LOW 359 frames, p99 20 ms, max 39 ms; MEDIUM 288 frames, p99 34 ms, max 35 ms
+(no long spikes — a steady lower plateau, not hitching).
+
+For reference, the first pass (no post chain, no terrain detail map) measured: LOW 60.0 / MEDIUM
+60.0 / HIGH 57.9 at 1280×800; 1080p 59.9 / 1440p 31.7 / 4K 15.0 at MEDIUM; gallery MEDIUM 46.5.
+The post chain costs roughly 8 FPS in burst runs at MEDIUM and pulls the sustained MEDIUM frame
+rate down to ≈36 FPS on this GPU; disabling POST restores the ~60 FPS direct path.
 
 Interpretation (targets are targets, not assumptions):
 
-- At the 1280×800 viewport, the benchmark meets the 60 FPS desktop target at LOW and MEDIUM and is
-  within 4 % at HIGH (57.9).
-- **1920×1080 MEDIUM meets 60 FPS (59.9). 2560×1440 lands at 31.7 FPS and 3840×2160 at 15 FPS on
-  this Apple GPU** — the higher resolutions do **not** meet the 60 FPS target here. Fill-rate-bound
-  (draw calls/triangles identical across resolutions).
-- The gallery at MEDIUM is 46.5 FPS (transmission glass costs a scene re-render); at LOW 60 FPS.
-- All 6 valley lighting presets hold ≈60 FPS at MEDIUM; rain adds 1 draw call.
-- No memory growth test was run beyond short runs; JS heap is not exposed by this browser.
-- No real desktop-GPU / Android / Windows measurements; mobile lab measurements were not taken —
-  the phone numbers in `docs/PERFORMANCE.md` belong to the main room, not this lab.
-- The 4K row shows HUD "Render target 3840×2160"; canvas remains CSS-scaled to the window.
+- **LOW holds the 60 FPS target sustained (59.8 avg, p95 19 ms) at 1280×800** with post off.
+- MEDIUM with the full post chain holds ~52 FPS in short bursts but **≈36 FPS sustained** at
+  1280×800 on this Apple GPU — below the 60 FPS desktop target. POST can be turned off for the
+  direct 60 FPS path (observed 60.0 burst / post-off).
+- HIGH with post is 32.7 FPS at 1280×800 (pr 1.5). 1080p MEDIUM with post is 40.3 FPS; 1440p 25.9;
+  4K 11.8 — higher resolutions do **not** meet 60 FPS here (fill-rate bound; identical draw calls/
+  triangles across resolutions).
+- Gallery: LOW 59.7 FPS; MEDIUM with post + transmission glass 29.8 FPS (transmission re-renders the
+  scene; post adds 38 draw calls).
+- All six valley lighting presets are within 51–53 FPS at MEDIUM with post; rain adds 1 draw call.
+- No memory growth test beyond these runs; JS heap is not exposed in this WebKit context.
+- No real desktop-GPU / Android / Windows measurements; phone lab numbers were not taken — the
+  phone numbers in `docs/PERFORMANCE.md` belong to the main room, not this lab.
 
 ---
 
@@ -266,7 +306,9 @@ the tuned build.
 | Aircraft diagnostic close-up (orbit) | `/scratchpad/screenshots/aircraft-close-up-in-orbit-camera-diagnostic.jpg` |
 | Gallery — before tuning | `/scratchpad/screenshots/material-gallery-10-labelled-pbr-materials-under-indoor-stud.jpg` |
 | Gallery — after tuning (LOW/MEDIUM check) | `/scratchpad/screenshots/material-gallery-10-labelled-pbr-materials-medium-indoor-aft.jpg` |
-| Dashboard with 11 real benchmark rows | `/scratchpad/screenshots/graphics-capability-dashboard-with-real-benchmark-rows.jpg` |
+| After — valley + aircraft + smoke trail with cinematic post chain (daylight, medium) | `/scratchpad/screenshots/lab-with-cinematic-post-chain-bloom-grade-vignette-sharpen-s.jpg` |
+| Dashboard with first 11 benchmark rows | `/scratchpad/screenshots/graphics-capability-dashboard-with-real-benchmark-rows.jpg` |
+| Dashboard after post-FX pass with 16 runs (67.3 %, 0 FAIL) | `/scratchpad/screenshots/graphics-capability-dashboard-after-post-fx-pass-and-sustain.jpg` |
 
 CI's `graphics-lab.spec.js` also writes `graphics-lab-gallery.png` and
 `graphics-capability-dashboard.png` into the Playwright artifact.
@@ -275,7 +317,7 @@ CI's `graphics-lab.spec.js` also writes `graphics-lab-gallery.png` and
 
 ## 6. Phase 8 — Remaining missing features (prioritized)
 
-Open records in the registry (66 items: 28 PARTIAL, 1 FAIL, 37 MISSING; 3 N/A). Highest priority:
+Open records in the registry (66 items: 30 PARTIAL, 36 MISSING; 3 N/A; FAIL is 0). Highest priority:
 
 1. `STR-03` — **Animation clip pack compaction** (pending roadmap item `9d4a96d4`): 34 FBX clips
    (~60 MB) → compact pack. Blocked on a build script/Node step outside the phone environment.
@@ -286,13 +328,15 @@ Open records in the registry (66 items: 28 PARTIAL, 1 FAIL, 37 MISSING; 3 N/A). 
 4. `GI-01` — interior probe GI is static approximation; `GI-02` real-time GI not feasible on target.
 5. `SHD-05/06` — CSM and static shadow-map caching missing.
 6. `QA-05` — pixel-diff visual regression gate; `QA-06` performance budget assertion in CI.
-7. `PLT-02` — WebGL1 devices get a blank canvas (three r164 requires WebGL2); needs an explicit gate.
-8. `TEX-04` — texture streaming/KTX2 build pipeline; `MEM-02` LOW texture memory 136.2 MB.
-9. `REF-03/04/05` — planar reflections/refraction missing (water is analytic only).
-10. `POST-07..11` — DOF, motion blur, lens flare, sharpening, TAA all missing.
-11. `ACC-01/03` — full reduced-motion coverage and a single reduce-effects/photosensitivity toggle.
-12. `ANI-03/04`, `CHR-04/05`, `CLO-01/02` — layered upper/lower body blending, motion matching,
+7. `TEX-04` — texture streaming/KTX2 build pipeline; `MEM-02` LOW texture memory 136.2 MB.
+8. `REF-03/04/05` — planar reflections/refraction missing (water is analytic only).
+9. `POST-07/08/09/11` — DOF, motion blur, lens flare and TAA missing (`POST-10` sharpening is
+   PARTIAL: lab only, not ported to the room).
+10. `ACC-01/03` — full reduced-motion coverage and a single reduce-effects/photosensitivity toggle.
+11. `ANI-03/04`, `CHR-04/05`, `CLO-01/02` — layered upper/lower body blending, motion matching,
     skin SSS, cloth/hair simulation.
+12. `PLT-02` — WebGL 2 message gate added (PARTIAL); confirm on a real WebGL1-only device or pin a
+    legacy three build if WebGL1 support is required.
 
 ---
 
@@ -303,12 +347,13 @@ Open records in the registry (66 items: 28 PARTIAL, 1 FAIL, 37 MISSING; 3 N/A). 
   spatial audio and physics. It is ahead of a typical WebGL demo, but it is **not AAA/photoreal**:
   procedural textures/meshes, no scanned assets, no ray-traced GI, no reflections beyond IBL/probe.
 - **Benchmark lab:** a functional technical fixture with custom sky/cloud/water shaders, sun
-  shadows, a clearcoat aircraft, smoke and rain particles and measured telemetry. Its terrain is
-  visibly low-poly vertex-coloured geometry and its aircraft is a smooth primitive assembly. It does
-  **not** reach AAA visual quality and is not intended to pass as game art.
-- Coherence: the lab and room share the vendored three r164.1 renderer and tone mapping, so lighting
-  behaviour transfers, but art assets do not transfer.
-- The 66.7 % registry index measures **evidence-backed capability coverage**, not image fidelity.
+  shadows, a clearcoat aircraft, smoke and rain particles, a bloom/grade/vignette/sharpen/SMAA post
+  chain, a grain/strata terrain detail map and measured telemetry. Its terrain is still visibly
+  procedural/low-poly and its aircraft is a smooth primitive assembly. It does **not** reach AAA
+  visual quality and is not intended to pass as game art.
+- Coherence: the lab and room share the vendored three r164.1 renderer, ACES/sRGB pipeline and
+  matching grade/SSAA structure, so lighting behaviour transfers, but art assets do not transfer.
+- The 67.3 % registry index measures **evidence-backed capability coverage**, not image fidelity.
   Reaching a photoreal/AAA look on this stack and target hardware requires scanned/decimated assets
   with proper texture budgets, baked lighting/reflection probes, better geometry density, and
   dedicated art direction — not more post effects.
@@ -318,8 +363,11 @@ Open records in the registry (66 items: 28 PARTIAL, 1 FAIL, 37 MISSING; 3 N/A). 
 ## 8. How to verify
 
 1. Open `graphics-lab.html` (or tap Run on the preview). Use the chips to switch scene, light,
-   quality, camera, render target; press **Run 4s benchmark**; open **Material gallery** (Indoor).
+   quality, camera, render target and the POST toggle; press **Run 4s benchmark**; open **Material
+   gallery** (Indoor).
 2. Open `graphics-dashboard.html` in the same browser: counts come from the registry, benchmark rows
    from localStorage.
-3. CI: `npx playwright test tests/e2e/graphics-lab.spec.js` (runs in the existing sharded e2e job).
-4. `index.html` is untouched by the new QA pages; `ONE_ROOM` runtime and its tests are unchanged.
+3. CI: `npx playwright test tests/e2e/graphics-lab.spec.js` (runs in the existing sharded e2e job;
+   the spec now also checks the POST toggle and registry counts).
+4. The room runtime changed only by the WebGL 2 probe in `src/main.js init()` and the reason text in
+   `src/quality.js`; layouts, materials, character tests and the OS layer are unchanged.

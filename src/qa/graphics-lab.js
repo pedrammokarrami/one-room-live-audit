@@ -6,7 +6,69 @@
    ========================================================= */
 
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { BenchmarkWorld, MaterialGallery, PRESETS, LAB_QUALITY, presetById } from './graphics-lab-scene.js';
+
+/* Display-referred cinematic finishing pass (runs after OutputPass, so it sees
+   tone-mapped sRGB): split-tone grade, contrast/saturation, vignette, 24 fps
+   film grain and a 4-tap unsharp mask. Mirrors the room's GradeShader and adds
+   the sharpening that the product does not have yet. */
+const LabGradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    time: { value: 0 },
+    uTexel: { value: new THREE.Vector2(1 / 1280, 1 / 800) },
+    contrast: { value: 1.06 },
+    saturation: { value: 1.09 },
+    lift: { value: 0.002 },
+    gamma: { value: 1.0 },
+    vignette: { value: 0.2 },
+    grain: { value: 0.022 },
+    sharpen: { value: 0.35 },
+    shadowTint: { value: new THREE.Vector3(0.965, 1.0, 1.045) },
+    highlightTint: { value: new THREE.Vector3(1.055, 1.012, 0.955) }
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform sampler2D tDiffuse;
+    uniform float time, contrast, saturation, lift, gamma, vignette, grain, sharpen;
+    uniform vec2 uTexel;
+    uniform vec3 shadowTint, highlightTint;
+    varying vec2 vUv;
+    void main() {
+      vec4 src = texture2D(tDiffuse, vUv);
+      vec3 c = src.rgb;
+      // unsharp mask against the 4-tap neighbourhood
+      vec3 blur = (
+        texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
+        texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
+        texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb +
+        texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
+      ) * 0.25;
+      c += (c - blur) * sharpen;
+      float l0 = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c *= mix(shadowTint, highlightTint, smoothstep(0.12, 0.82, l0));
+      c = (c - 0.5) * contrast + 0.5;
+      c += lift * (1.0 - clamp(l0, 0.0, 1.0));
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(vec3(l), c, saturation);
+      c = pow(max(c, 0.0), vec3(gamma));
+      vec2 q = (vUv - 0.5) * vec2(1.0, 1.15);
+      float r = length(q);
+      c *= mix(1.0, 1.0 - smoothstep(0.18, 0.8, r), vignette);
+      float n = fract(sin(dot(vUv * vec2(1291.7, 977.3) + time * 0.7, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      c += n * grain * (0.4 + 0.6 * (1.0 - clamp(l, 0.0, 1.0)));
+      gl_FragColor = vec4(clamp(c, 0.0, 1.0), src.a);
+    }`
+};
 
 const STORAGE_KEY = 'oneRoom.graphics.benchmarks.v1';
 const RESOLUTIONS = [
@@ -22,12 +84,13 @@ const CAMERAS = {
 
 const state = {
   mode: 'benchmark', preset: 'daylight', quality: 'medium', camera: 'hero',
-  resolution: 'viewport', hud: true, running: true
+  resolution: 'viewport', hud: true, running: true, post: null
 };
 const errors = [];
 const errorsEl = () => document.getElementById('labErrors');
 
 let renderer, canvas, world, gallery;
+let composer = null, renderPass = null, bloomPass = null, gradePass = null, smaaPass = null;
 let renderW = 1, renderH = 1;
 let lastT = 0, frameEma = 0, fpsEma = 0;
 const frameRing = new Float32Array(120); let ringIndex = 0, ringFilled = 0;
@@ -49,6 +112,15 @@ window.addEventListener('unhandledrejection', (ev) => reportError(ev.reason));
 
 function quality() { return LAB_QUALITY[state.quality] || LAB_QUALITY.medium; }
 function preset() { return presetById(state.preset); }
+/* Post chain auto: off on LOW (matching the room profile), on for MEDIUM/HIGH;
+   an explicit toggle overrides until changed. */
+function postEnabled() { return state.post === null ? state.quality !== 'low' : !!state.post; }
+function setPost(on) {
+  state.post = (on === null || on === undefined) ? null : !!on;
+  if (composer) applySize();
+  renderControls();
+  return postEnabled();
+}
 
 function currentResolution() {
   const r = RESOLUTIONS.find((x) => x.id === state.resolution);
@@ -71,6 +143,31 @@ function applySize() {
   const aspect = renderW / Math.max(1, renderH);
   if (world) { world.setAspect(aspect); world.smokePointScale(renderH, world.camera.fov, world.quality); }
   if (gallery) gallery.setAspect(aspect);
+  if (composer) {
+    const pr = renderer.getPixelRatio();
+    composer.setPixelRatio(pr);
+    composer.setSize(renderW, renderH);
+    if (gradePass) gradePass.uniforms.uTexel.value.set(1 / Math.max(1, renderW * pr), 1 / Math.max(1, renderH * pr));
+  }
+}
+
+function setupComposer() {
+  composer = new EffectComposer(renderer);
+  renderPass = new RenderPass(world.scene, world.camera);
+  composer.addPass(renderPass);
+  bloomPass = new UnrealBloomPass(new THREE.Vector2(renderW, renderH), 0.38, 0.55, 1.05);
+  // Half-resolution bloom: the blur chain is fill-rate bound; half res cuts it ~4x
+  // with no visible change at this radius/threshold.
+  const bloomSetSize = bloomPass.setSize.bind(bloomPass);
+  bloomPass.setSize = (w, h) => bloomSetSize(Math.max(2, Math.round(w * 0.5)), Math.max(2, Math.round(h * 0.5)));
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
+  gradePass = new ShaderPass(LabGradeShader);
+  composer.addPass(gradePass);
+  smaaPass = new SMAAPass(renderW * renderer.getPixelRatio(), renderH * renderer.getPixelRatio());
+  composer.addPass(smaaPass);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(renderW, renderH);
 }
 
 function applyMode(mode, opts = {}) {
@@ -166,7 +263,13 @@ function renderControls() {
   buttonRow(document.getElementById('labResolutions'), RESOLUTIONS.map((r) => ({ id: r.id, label: r.label })), state.resolution, (id) => applyResolution(id));
   const meta = document.getElementById('labMeta');
   if (meta) {
-    meta.textContent = 'three r164.1 · WebGL2 · ' + renderW + '×' + renderH + ' · ' + (quality().shadowMap) + '² shadows · fBm ' + Math.min(preset().octaves || 4, quality().octaves) + ' oct · ' + quality().waterSeg + '² water grid';
+    meta.textContent = 'three r164.1 · WebGL2 · ' + renderW + '×' + renderH + ' · ' + (quality().shadowMap) + '² shadows · fBm ' + Math.min(preset().octaves || 4, quality().octaves) + ' oct · ' + quality().waterSeg + '² water grid · post ' + (postEnabled() ? 'on' : 'off');
+  }
+  const pt = document.getElementById('postToggle');
+  if (pt) {
+    pt.textContent = 'POST ' + (postEnabled() ? 'on' : 'off');
+    pt.classList.toggle('is-on', postEnabled());
+    pt.setAttribute('aria-pressed', postEnabled() ? 'true' : 'false');
   }
 }
 
@@ -301,6 +404,7 @@ function benchmark(opts = {}) {
         at: new Date().toISOString(),
         mode: state.mode, preset: state.preset, quality: state.quality, camera: state.camera,
         resolution: state.resolution, renderW, renderH, pixelRatio: renderer.getPixelRatio(),
+        post: postEnabled(),
         durationMs,
         frames: frames.length,
         fpsAvg: round1(frames.length / (total / 1000)),
@@ -356,7 +460,18 @@ function frame(now) {
     }
   }
 
-  renderer.render(activeScene, activeCamera);
+  renderer.info.reset();
+  if (postEnabled() && composer) {
+    renderPass.scene = activeScene;
+    renderPass.camera = activeCamera;
+    if (state.mode === 'gallery') { bloomPass.strength = 0.15; bloomPass.threshold = 1.35; }
+    else if (state.quality === 'high') { bloomPass.strength = 0.52; bloomPass.threshold = 0.95; }
+    else { bloomPass.strength = 0.38; bloomPass.threshold = 1.05; }
+    gradePass.uniforms.time.value = Math.floor(t * 24) / 24;
+    composer.render();
+  } else {
+    renderer.render(activeScene, activeCamera);
+  }
   lastFrame.calls = renderer.info.render.calls;
   lastFrame.triangles = renderer.info.render.triangles;
 
@@ -390,7 +505,7 @@ async function boot() {
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.info.autoReset = true;
+  renderer.info.autoReset = false;
 
   const qs = new URLSearchParams(window.location.search);
   const q = qs.get('quality');
@@ -405,10 +520,15 @@ async function boot() {
   if (res && RESOLUTIONS.some((r) => r.id === res)) state.resolution = res;
   const hud = qs.get('hud');
   if (hud === '0') state.hud = false;
+  const postQ = qs.get('post');
+  if (postQ === '0') state.post = false;
+  else if (postQ === '1') state.post = true;
 
   world = new BenchmarkWorld(renderer, state.quality);
   gallery = new MaterialGallery(renderer);
   buildLabels();
+  const r0 = currentResolution(); renderW = r0.w; renderH = r0.h;
+  setupComposer();
   applyMode(state.mode, { keepPreset: state.mode === 'gallery' || preset().scene === 'benchmark' });
   if (state.mode === 'gallery') { state.preset = 'indoor'; gallery.setExposure(1.05, 1.35); }
   else if (preset().scene !== 'benchmark') state.preset = 'daylight';
@@ -418,6 +538,8 @@ async function boot() {
 
   const hudToggle = document.getElementById('hudToggle');
   if (hudToggle) hudToggle.addEventListener('click', () => setHud(!state.hud));
+  const postToggle = document.getElementById('postToggle');
+  if (postToggle) postToggle.addEventListener('click', () => setPost(!postEnabled()));
   const runBtn = document.getElementById('runBench');
   if (runBtn) runBtn.addEventListener('click', () => { runBtn.disabled = true; benchmark({ durationMs: 4000, warmupMs: 800 }).finally(() => { runBtn.disabled = false; }); });
   window.addEventListener('keydown', (ev) => {
@@ -465,19 +587,22 @@ window.GRAPHICS_LAB = {
         glassTransmission: state.mode === 'gallery' || c.id === 'high',
         galleryMaterials: gallery ? gallery.items.length : 0, presets: PRESETS.length,
         shadows: true, reflections: 'IBL + sky/sun analytic (no planar)',
-        bloom: false, dof: false, motionBlur: false, taa: false, plan: 'none'
+        postChain: postEnabled(), bloom: postEnabled(), grade: postEnabled(), vignette: postEnabled(),
+        sharpen: postEnabled(), smaa: postEnabled(), dof: false, motionBlur: false, lensFlare: false, taa: false, plan: 'none'
       },
       presets: PRESETS.map((x) => x.id),
       benchmarks: loadRecords().length
     };
   },
   stats: currentStats,
-  snapshot: () => ({ mode: state.mode, preset: state.preset, quality: state.quality, camera: state.camera, resolution: state.resolution, renderW, renderH, hud: state.hud }),
+  snapshot: () => ({ mode: state.mode, preset: state.preset, quality: state.quality, camera: state.camera, resolution: state.resolution, renderW, renderH, hud: state.hud, post: state.post, postEnabled: postEnabled() }),
   setMode: (m) => applyMode(m),
   setPreset: (id) => applyPreset(id),
   setQuality: (q) => applyQuality(q),
   setCamera: (c) => applyCamera(c),
   setResolution: (r) => applyResolution(r),
+  setPost: (on) => setPost(on),
+  postEnabled: () => postEnabled(),
   setHud: (on) => { setHud(on); return state.hud; },
   benchmark,
   records: loadRecords,

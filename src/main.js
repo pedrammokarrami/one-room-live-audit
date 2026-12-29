@@ -199,6 +199,10 @@ init().catch((err) => { console.error(err); handleFatal(err); });
 
 async function init() {
   const canvas = document.getElementById('scene');
+  // three r163+ renders WebGL 2 only; fail with a readable message instead of a bare context error.
+  let hasWebGL2 = false;
+  try { hasWebGL2 = !!document.createElement('canvas').getContext('webgl2'); } catch (e) { hasWebGL2 = false; }
+  if (!hasWebGL2) throw new Error('ONE ROOM needs WebGL 2. This browser or device exposes only WebGL 1; update the browser/OS or enable WebGL 2.');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
   caps = probeCapabilities(renderer);
   profileInfo = decideProfile(caps, QUALITY_OVERRIDE);

@@ -20,6 +20,13 @@ test.describe('graphics benchmark lab and capability dashboard', () => {
     expect(info.features.galleryMaterials).toBe(10);
     expect(info.features.skyShader).toBe(true);
     expect(info.features.waterShader).toBe(true);
+    expect(info.features.postChain).toBe(false); // LOW boots direct, matching the room profile
+    expect(await page.evaluate(() => window.GRAPHICS_LAB.setPost(true))).toBe(true);
+    const postInfo = await page.evaluate(() => window.GRAPHICS_LAB.info());
+    expect(postInfo.features.bloom).toBe(true);
+    expect(postInfo.features.sharpen).toBe(true);
+    expect((await page.evaluate(() => window.GRAPHICS_LAB.snapshot())).postEnabled).toBe(true);
+    expect(await page.evaluate(() => window.GRAPHICS_LAB.setPost(null))).toBe(false);
 
     // every benchmark lighting preset applies without an error
     for (const id of ['daylight', 'sunset', 'night', 'rain', 'fog', 'overcast']) {

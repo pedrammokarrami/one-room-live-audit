@@ -69,6 +69,7 @@ html, body {
 }
 .lab-btn:hover { border-color: rgba(163, 190, 230, 0.4); }
 .lab-btn.is-primary { background: rgba(62, 132, 220, 0.34); border-color: rgba(122, 176, 245, 0.6); }
+.lab-btn.is-on { border-color: rgba(116, 182, 255, 0.7); background: rgba(116, 182, 255, 0.2); color: #eaf3ff; }
 .lab-btn:disabled { opacity: 0.5; cursor: progress; }
 
 .lab-stats {

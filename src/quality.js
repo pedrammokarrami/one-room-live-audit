@@ -127,7 +127,7 @@ export function decideProfile(caps, override) {
   const want = override ? LEGACY_ALIASES[String(override).toLowerCase()] : null;
   if (want) return { id: want, source: 'manual', reason: 'manual override "' + override + '"' };
   if (caps.softwareGpu) return { id: 'low', source: 'auto', reason: 'software rasteriser detected' };
-  if (caps.webgl && caps.webgl < 2) return { id: 'low', source: 'auto', reason: 'WebGL1 only' };
+  if (caps.webgl && caps.webgl < 2) return { id: 'low', source: 'auto', reason: 'WebGL 2 unavailable (three r164 needs WebGL 2)' };
   if (caps.mobileGpu || caps.coarsePointer) {
     // Phones and tablets stay on LOW by default: the room has to remain usable
     // in Safari on an iPhone, and MEDIUM/HIGH are one tap away in the HUD.

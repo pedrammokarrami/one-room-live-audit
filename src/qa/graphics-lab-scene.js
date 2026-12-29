@@ -177,6 +177,28 @@ function skinColorTexture() {
   });
 }
 
+/* Terrain detail map: bright grain + strata so large slopes do not read as flat
+   vertex-colour slabs (multiplies the vertex colour, so it stays near white). */
+function terrainDetailTexture() {
+  return canvasTex(256, (g, s) => {
+    const rnd = seeded(53);
+    g.fillStyle = '#e2e2e2'; g.fillRect(0, 0, s, s);
+    for (let i = 0; i < 60; i++) {
+      const y = rnd() * s;
+      g.strokeStyle = rnd() > 0.5 ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.12)';
+      g.lineWidth = 0.5 + rnd() * 2.2;
+      g.beginPath(); g.moveTo(0, y);
+      for (let x = 0; x <= s; x += 16) g.lineTo(x, y + (rnd() - 0.5) * 14);
+      g.stroke();
+    }
+    for (let i = 0; i < 5200; i++) {
+      const v = rnd() > 0.5 ? 255 : 25;
+      g.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',' + (0.04 + rnd() * 0.14) + ')';
+      g.fillRect(rnd() * s, rnd() * s, 1 + rnd() * 2, 1 + rnd() * 2);
+    }
+  });
+}
+
 /* ---------------- shared GLSL chunks ---------------- */
 const SKY_VERT = /* glsl */`
   varying vec3 vDir;
@@ -457,7 +479,10 @@ export class BenchmarkWorld {
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0.0 });
+    const detail = terrainDetailTexture();
+    detail.repeat.set(52, 52);
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0.0, map: detail, bumpMap: detail, bumpScale: 0.35 });
+    mat.map.colorSpace = THREE.SRGBColorSpace;
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
