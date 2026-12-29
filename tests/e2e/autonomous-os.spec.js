@@ -470,3 +470,161 @@ test('OS scale-up: recruitment approval, board review votes, analytics, investor
   expect(r.ui.workforceUi.recruitForm).toBe(true);
   expect(r.ui.commandUi.automationForm).toBe(true);
 });
+
+test('OS owner cockpit: global search, goals/OKRs, evidence verification, assumption resolution and operating report', async ({ page }) => {
+  test.setTimeout(300000);
+  await boot(page, 'low');
+  const r = await page.evaluate(async () => {
+    const R = window.ONE_ROOM; const os = R.os;
+    os.reset();
+    os.initCompany('A subscription platform for independent clinics', { name: 'Owner Cockpit Test', currency: 'USD' });
+    os.setFinanceInputs({ price: 49, customers: 0, newCustomersPerMonth: 6, growthRatePct: 8, churnRatePct: 2, cogsPerCustomer: 4, cacPerCustomer: 120, fixedMonthly: 12000, aiCostMonthly: 1500, cash: 150000, headcount: 6, months: 24 });
+    const out = {};
+
+    // Search across records.
+    const task = os.createTask({ title: 'Zebra pricing interview plan', role: 'market-researcher', expectedOutput: 'Interview plan' });
+    os.remember({ text: 'Zebra clinic confirmed willingness to pay by phone' });
+    const found = os.search('zebra', 30);
+    const empty = os.search('', 30);
+    out.search = { taskId: task.id, total: found.total, groups: Object.keys(found.counts), hasTask: found.results.some((x) => x.group === 'tasks' && x.id === task.id), hasMemory: found.results.some((x) => x.group === 'memory'), emptyTotal: empty.total, snippetLen: (found.results[0] || {}).snippet ? found.results[0].snippet.length : 0, scored: found.results.every((x) => typeof x.score === 'number') };
+
+    // Goals: seeded auto metrics + manual add/edit/achieve.
+    const g0 = os.goals();
+    const validated0 = g0.find((g) => g.metric === 'validated stages');
+    const run = await os.runStage('idea-discovery', { autoApprove: true, useAI: false });
+    const g1 = os.goals();
+    const validated1 = g1.find((g) => g.metric === 'validated stages');
+    const added = os.addGoal({ title: 'Sign five paid pilot clinics', metric: 'manual', target: 5, current: 2, owner: 'ceo', period: 'quarter' });
+    const edited = os.updateGoal(added.goal.id, { current: 5 });
+    const plan = os.buildBusinessPlan();
+    const g2 = os.goals();
+    const planGoal = g2.find((g) => g.metric === 'business plan completeness');
+    const retired = os.updateGoal(validated1.id, { target: 5, title: 'Validate the core problem with real customer evidence', status: 'paused' });
+    out.goals = {
+      seeded: g0.length, validated0: { value: validated0.current, pct: validated0.pct, status: validated0.status }, runOk: run.ok,
+      validated1: { value: validated1.current, pct: validated1.pct, kind: validated1.kind },
+      added: { ok: added.ok, id: added.goal.id, pct: added.goal.pct, status: added.goal.status }, edited: { ok: edited.ok, pct: edited.goal.pct, status: edited.goal.status, achieved: edited.goal.achieved },
+      planGoal: { value: planGoal.current, target: planGoal.target, kind: planGoal.kind, sections: plan.sections.length },
+      paused: { ok: retired.ok, status: retired.goal.status, target: retired.goal.target }
+    };
+
+    // Assumption resolution + owner evidence verification.
+    const assumptions = os.assumptions();
+    const a1 = assumptions[0]; const a2 = assumptions[1];
+    const untestedBefore = os.snapshot().assumptions.untested;
+    const res1 = os.resolveAssumption(a1.id, 'validated', 'Confirmed in five customer calls');
+    const res2 = os.resolveAssumption(a2.id, 'invalidated', 'Price sensitivity higher than assumed');
+    const badRes = os.resolveAssumption(a1.id, 'nonsense');
+    const evItems = os.evidence();
+    const targetEv = evItems[0];
+    const sourcedNoSource = os.verifyEvidence(targetEv.id, { kind: 'Sourced' });
+    const sourced = os.verifyEvidence(targetEv.id, { kind: 'Sourced', source: 'Official market report 2026-01-10 https://example.org/report', note: 'Checked table 3' });
+    const verified2 = os.verifyEvidence(evItems[1].id, { kind: 'Verified', note: 'Owner counted directly' });
+    const badKind = os.verifyEvidence(evItems[1].id, { kind: 'Calculated' });
+    const analytics = os.analytics();
+    const searchValidated = os.search('Assumption validated', 10);
+    out.verify = {
+      untestedBefore, untestedAfter: os.snapshot().assumptions.untested,
+      res1: { ok: res1.ok, status: res1.assumption.status, evidenceKind: res1.evidence && res1.evidence.kind, evidenceClaim: res1.evidence && res1.evidence.claim.slice(0, 26) },
+      res2: { ok: res2.ok, status: res2.assumption.status }, badStatus: badRes.ok,
+      sourcedNoSource: { ok: sourcedNoSource.ok, error: sourcedNoSource.error },
+      sourced: { ok: sourced.ok, kind: sourced.evidence.kind, source: sourced.evidence.source, by: sourced.evidence.verifiedBy },
+      verified2: { ok: verified2.ok, kind: verified2.evidence.kind }, badKind: badKind.ok,
+      analyticsValidated: analytics.execution.assumptions.validated, analyticsInvalidated: analytics.execution.assumptions.invalidated,
+      searchValidated: searchValidated.results.some((x) => x.group === 'evidence' && /Assumption validated/.test(x.title))
+    };
+
+    // Operating report + UI.
+    const rep = os.companyReport();
+    const md = os.exportCompanyReport();
+    out.report = { ok: md.ok, filename: md.filename, hasGoals: /## Goals & OKRs/.test(md.markdown || ''), hasKpis: /## KPI register/.test(md.markdown || ''), hasFinance: /## Finance/.test(md.markdown || ''), hasPending: /## Pending approvals/.test(md.markdown || ''), len: (md.markdown || '').length, goals: rep.goals.length, risks: rep.risks.length };
+
+    R.enter(); await new Promise((res) => setTimeout(res, 1200));
+    R.openCommandCenter(); await new Promise((res) => setTimeout(res, 500));
+    const cc = R.commandCenter;
+    cc.setTab('command'); await new Promise((res) => setTimeout(res, 120));
+    const qInput = document.querySelector('#osBody input[name="q"]');
+    const searchUi = { hasForm: !!qInput };
+    if (qInput) {
+      qInput.value = 'zebra';
+      const f = qInput.closest('form');
+      f.requestSubmit();
+      await new Promise((res) => setTimeout(res, 180));
+      const body = document.getElementById('osBody');
+      searchUi.hits = body.querySelectorAll('[data-os-action="search-jump"]').length;
+      searchUi.bad = /TypeError|undefined|NaN/.test(body.innerText);
+    }
+    const goalsMini = document.querySelectorAll('#osBody .os-goal-row').length;
+    cc.setTab('analytics'); await new Promise((res) => setTimeout(res, 120));
+    const ana = document.getElementById('osBody');
+    const analyticsUi = { goalItems: ana.querySelectorAll('.os-goal-item').length, goalAdd: !!ana.querySelector('form[data-os-form="goal-add"]'), reportBtn: !!ana.querySelector('[data-os-action="export-company-report"]'), bad: /TypeError|undefined|NaN/.test(ana.innerText) };
+    cc.setTab('plan'); await new Promise((res) => setTimeout(res, 120));
+    const planEl = document.getElementById('osBody');
+    const planUi = { verifyForm: !!planEl.querySelector('form[data-os-form="verify-evidence"]'), resolveButtons: planEl.querySelectorAll('[data-os-action="resolve-assumption"]').length, bad: /TypeError|undefined|NaN/.test(planEl.innerText) };
+    R.closeCommandCenter();
+    out.ui = { searchUi, goalsMini, analyticsUi, planUi, errors: R.errors.slice(0, 6) };
+    return out;
+  });
+
+  expect(r.ui.errors).toEqual([]);
+  expect(r.search.total).toBeGreaterThanOrEqual(2);
+  expect(r.search.groups).toEqual(expect.arrayContaining(['tasks', 'memory']));
+  expect(r.search.hasTask).toBe(true);
+  expect(r.search.hasMemory).toBe(true);
+  expect(r.search.emptyTotal).toBe(0);
+  expect(r.search.scored).toBe(true);
+  expect(r.goals.seeded).toBe(4);
+  expect(r.goals.validated0.value).toBe(0);
+  expect(r.goals.validated0.pct).toBe(0);
+  expect(r.goals.runOk).toBe(true);
+  expect(r.goals.validated1.value).toBe(1);
+  expect(r.goals.validated1.pct).toBe(33);
+  expect(r.goals.validated1.kind).toBe('Observed');
+  expect(r.goals.added.ok).toBe(true);
+  expect(r.goals.added.pct).toBe(40);
+  expect(r.goals.edited.ok).toBe(true);
+  expect(r.goals.edited.achieved).toBe(true);
+  expect(r.goals.edited.status).toBe('achieved');
+  expect(r.goals.planGoal.kind).toBe('Observed');
+  expect(r.goals.planGoal.target).toBe(27);
+  expect(r.goals.planGoal.value).toBeGreaterThanOrEqual(0);
+  expect(r.goals.paused.ok).toBe(true);
+  expect(r.goals.paused.status).toBe('paused');
+  expect(r.goals.paused.target).toBe(5);
+  expect(r.verify.untestedAfter).toBe(r.verify.untestedBefore - 2);
+  expect(r.verify.res1.ok).toBe(true);
+  expect(r.verify.res1.status).toBe('validated');
+  expect(r.verify.res1.evidenceKind).toBe('Observed');
+  expect(r.verify.res1.evidenceClaim).toMatch(/^Assumption validated/);
+  expect(r.verify.res2.status).toBe('invalidated');
+  expect(r.verify.badStatus).toBe(false);
+  expect(r.verify.sourcedNoSource.ok).toBe(false);
+  expect(r.verify.sourced.ok).toBe(true);
+  expect(r.verify.sourced.kind).toBe('Sourced');
+  expect(r.verify.sourced.source).toContain('Official market report');
+  expect(r.verify.sourced.by).toBe('owner');
+  expect(r.verify.verified2.ok).toBe(true);
+  expect(r.verify.verified2.kind).toBe('Verified');
+  expect(r.verify.badKind).toBe(false);
+  expect(r.verify.analyticsValidated).toBeGreaterThanOrEqual(1);
+  expect(r.verify.analyticsInvalidated).toBeGreaterThanOrEqual(1);
+  expect(r.verify.searchValidated).toBe(true);
+  expect(r.report.ok).toBe(true);
+  expect(r.report.filename).toMatch(/^company-report-.*\.md$/);
+  expect(r.report.hasGoals).toBe(true);
+  expect(r.report.hasKpis).toBe(true);
+  expect(r.report.hasFinance).toBe(true);
+  expect(r.report.hasPending).toBe(true);
+  expect(r.report.goals).toBeGreaterThanOrEqual(5);
+  expect(r.ui.searchUi.hasForm).toBe(true);
+  expect(r.ui.searchUi.hits).toBeGreaterThanOrEqual(1);
+  expect(r.ui.searchUi.bad).toBe(false);
+  expect(r.ui.goalsMini).toBeGreaterThanOrEqual(1);
+  expect(r.ui.analyticsUi.goalItems).toBeGreaterThanOrEqual(5);
+  expect(r.ui.analyticsUi.goalAdd).toBe(true);
+  expect(r.ui.analyticsUi.reportBtn).toBe(true);
+  expect(r.ui.analyticsUi.bad).toBe(false);
+  expect(r.ui.planUi.verifyForm).toBe(true);
+  expect(r.ui.planUi.resolveButtons).toBeGreaterThan(0);
+  expect(r.ui.planUi.bad).toBe(false);
+});

@@ -31,6 +31,7 @@ const TABS = [
 ];
 
 const STATUS_CLASS = { done: 'ok', completed: 'ok', approved: 'ok', ready: 'ok', connected: 'ok', active: 'live', working: 'live', running: 'live', pending: 'warn', 'awaiting-approval': 'warn', 'waiting-approval': 'warn', blocked: 'bad', failed: 'bad', rejected: 'bad', locked: 'dim', available: 'info', draft: 'info', 'needs-evidence': 'warn' };
+const GOAL_METRICS = ['manual', 'validated stages', 'business plan completeness', 'customers', 'runway months', 'task completion rate', 'evidence coverage'];
 const badge = (status, label) => `<span class="os-badge ${STATUS_CLASS[status] || 'dim'}">${esc(label || String(status || '').replace(/_/g, ' '))}</span>`;
 const postureBadge = (stance) => `<span class="os-badge ${stance === 'support' ? 'ok' : stance === 'caution' ? 'warn' : 'info'}">${esc(stance)}</span>`;
 
@@ -51,6 +52,8 @@ export class OSCommandCenterUI {
     this._openMeeting = null;
     this._openThinking = null;
     this._memoryQuery = '';
+    this._searchQuery = '';
+    this._searchResults = null;
     this._chatRole = 'ceo';
     this._chatInvite = '';
     this._chatPending = null;
@@ -217,6 +220,15 @@ export class OSCommandCenterUI {
   }
 
   /* ===================== COMMAND ===================== */
+  _searchResultsHtml(res) {
+    if (!res) return '';
+    if (!res.total) return `<p class="os-muted">No matches for “${esc(res.query)}”.</p>`;
+    const groups = {};
+    for (const r of res.results) (groups[r.group] = groups[r.group] || []).push(r);
+    return `<p class="os-dim">${res.total} match(es) for “${esc(res.query)}” — showing ${res.results.length}.</p>
+      <div class="os-search-groups">${Object.entries(groups).map(([g, list]) => `<div class="os-search-group"><span class="os-tag">${esc(g)} · ${list.length}</span><div class="os-search-list">${list.map((r) => `<button type="button" class="os-search-hit" data-os-action="search-jump" data-kind="${esc(r.group)}" data-id="${esc(r.id)}"><b>${esc(r.title)}</b><span>${esc(capText(r.snippet, 110))}</span>${r.status ? badge(r.status) : ''}</button>`).join('')}</div></div>`).join('')}</div>`;
+  }
+
   _commandHtml(snap) {
     const f = snap.finance.summary; const c = snap.company;
     const na = snap.nextActions || [];
@@ -234,7 +246,19 @@ export class OSCommandCenterUI {
     const pending = snap.approvals.pending.slice(0, 3);
     const staff = snap.workforce.staff || [];
     const active = staff.filter((s) => s.state !== 'Idle');
+    const goals = snap.goals || [];
     return `
+      <section class="os-card os-search-card">
+        <div class="os-card-kicker">GLOBAL SEARCH</div>
+        <form data-os-form="global-search" class="os-form os-form-inline" autocomplete="off">
+          <label>Search the whole company — tasks, documents, evidence, assumptions, meetings, decisions, memory, roles and stages
+            <input name="q" type="search" maxlength="200" value="${esc(this._searchQuery)}" placeholder="e.g. pricing, runway, customer evidence">
+          </label>
+          <button type="submit" class="os-btn primary">Search</button>
+        </form>
+        ${this._searchResults ? this._searchResultsHtml(this._searchResults) : ''}
+      </section>
+
       <div class="os-grid os-grid-2">
         <section class="os-card os-hero">
           <div class="os-card-kicker">COMPANY STATUS</div>
@@ -263,6 +287,11 @@ export class OSCommandCenterUI {
       </div>
 
       <div class="os-kpis">${kpis.map(([label, value, note]) => `<div class="os-kpi"><span>${esc(label)}</span><b>${esc(value)}</b><i>${esc(note)}</i></div>`).join('')}</div>
+
+      <section class="os-card">
+        <div class="os-card-head"><h3>Goals & OKRs</h3><button type="button" class="os-link" data-os-action="open-tab" data-tab="analytics">Edit in Analytics →</button></div>
+        <div class="os-goals-mini">${goals.slice(0, 4).map((g) => `<div class="os-goal-row"><div><b>${esc(g.title)}</b><span class="os-dim">${g.positive ? 'cash-flow positive' : (g.current === null ? 'Unknown' : formatNumber(g.current, 1)) + ' / ' + formatNumber(g.target, 1)} · ${esc(g.status)} · ${esc(g.kind)}</span></div><div class="os-bar"><i style="width:${g.pct}%"></i></div><span class="os-goal-pct">${g.pct}%</span></div>`).join('') || '<p class="os-muted">No goals set yet. Add one in Analytics.</p>'}</div>
+      </section>
 
       <div class="os-grid os-grid-2">
         <section class="os-card">
@@ -553,9 +582,18 @@ export class OSCommandCenterUI {
         </div>` : ''}
       <div class="os-grid os-grid-2">
         <section class="os-card"><div class="os-card-head"><h3>Evidence register</h3><span class="os-dim">${snap.evidence.count} items · ${snap.assumptions.untested} untested assumptions</span></div>
-          <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Claim</th><th>Value</th><th>Kind</th><th>Source</th></tr></thead><tbody>${snap.evidence.items.slice().reverse().slice(0, 24).map((e) => `<tr><td>${esc(e.claim)}</td><td>${esc(e.value === null || e.value === undefined ? 'Unknown' : String(e.value) + (e.unit ? ' ' + e.unit : ''))}</td><td><span class="os-tag ${esc(String(e.kind).toLowerCase())}">${esc(e.kind)}</span></td><td>${esc(capText(e.source || '', 46))}</td></tr>`).join('') || '<tr><td colspan="4" class="os-muted">No evidence yet.</td></tr>'}</tbody></table></div></section>
-        <section class="os-card"><div class="os-card-head"><h3>Assumptions</h3><span class="os-dim">untested items are not facts</span></div>
-          <ul class="os-list">${snap.assumptions.items.slice().reverse().slice(0, 18).map((a) => `<li><span class="os-tag">${esc(a.status)}</span> ${esc(a.statement)} <span class="os-dim">· ${esc(a.confidence)}</span></li>`).join('') || '<li class="os-muted">No assumptions registered.</li>'}</ul>
+          <div class="os-table-wrap"><table class="os-table"><thead><tr><th>Claim</th><th>Value</th><th>Kind</th><th>Source</th></tr></thead><tbody>${snap.evidence.items.slice().reverse().slice(0, 24).map((e) => `<tr><td>${esc(e.claim)}</td><td>${esc(e.value === null || e.value === undefined ? 'Unknown' : String(e.value) + (e.unit ? ' ' + e.unit : ''))}</td><td><span class="os-tag ${esc(String(e.kind).toLowerCase())}">${esc(e.kind)}</span>${e.verifiedBy === 'owner' ? ' <span class="os-tag">owner</span>' : ''}</td><td>${esc(capText(e.source || '', 46))}</td></tr>`).join('') || '<tr><td colspan="4" class="os-muted">No evidence yet.</td></tr>'}</tbody></table></div>
+          ${snap.evidence.items.length ? `<details class="os-details os-verify"><summary>Verify evidence (owner)</summary>
+            <form data-os-form="verify-evidence" class="os-form os-form-grid" autocomplete="off">
+              <label class="os-span">Evidence<select name="id">${snap.evidence.items.slice().reverse().slice(0, 40).map((e) => `<option value="${esc(e.id)}">${esc(e.id)} · ${esc(capText(e.claim, 60))} (${esc(e.kind)})</option>`).join('')}</select></label>
+              <label>New label<select name="kind">${['Verified', 'Sourced', 'Observed', 'Disputed', 'Unknown'].map((k) => `<option value="${k}">${k}</option>`).join('')}</select></label>
+              <label>Source (required for Sourced)<input name="source" type="text" maxlength="200" placeholder="Official report, URL or person + date"></label>
+              <label class="os-span">Note<input name="note" type="text" maxlength="220" placeholder="What did you check?"></label>
+              <div class="os-span"><button type="submit" class="os-btn primary">Save verification</button><span class="os-dim">Owner verification is stored as a human assertion with an audit log entry; it never changes the underlying value.</span></div>
+            </form></details>` : ''}
+        </section>
+        <section class="os-card"><div class="os-card-head"><h3>Assumptions</h3><span class="os-dim">${snap.assumptions.untested} untested · resolved items become Observed evidence</span></div>
+          <ul class="os-list">${snap.assumptions.items.slice().reverse().slice(0, 18).map((a) => `<li><span class="os-tag">${esc(a.status)}</span> ${esc(a.statement)} <span class="os-dim">· ${esc(a.confidence)}${a.reviewedBy === 'owner' ? ' · owner reviewed' : ''}</span>${a.status !== 'validated' ? ` <button type="button" class="os-link" data-os-action="resolve-assumption" data-id="${esc(a.id)}" data-status="validated" ${this.busy ? 'disabled' : ''}>Validate</button>` : ''}${a.status !== 'invalidated' ? ` <button type="button" class="os-link" data-os-action="resolve-assumption" data-id="${esc(a.id)}" data-status="invalidated" ${this.busy ? 'disabled' : ''}>Invalidate</button>` : ''}</li>`).join('') || '<li class="os-muted">No assumptions registered.</li>'}</ul>
         </section>
       </div>
       <section class="os-card"><div class="os-card-head"><h3>Documents & deliverables</h3><span class="os-dim">${snap.documents.length} recent</span></div>
@@ -763,10 +801,45 @@ export class OSCommandCenterUI {
           <div class="os-card-kicker">EVIDENCE & AI USAGE</div>
           <h3>How much is verified?</h3>
           <div class="os-evidence-bars">${Object.entries(a.execution.evidenceByKind || {}).map(([k, v]) => `<div class="os-evidence-bar"><span class="os-tag ${esc(k.toLowerCase())}">${esc(k)}</span><div class="os-bar"><i style="width:${Math.max(4, Math.round(v / evTotal * 100))}%"></i></div><b>${v}</b></div>`).join('') || '<p class="os-muted">No evidence registered yet.</p>'}</div>
-          <p class="os-dim">Untested assumptions: ${a.execution.assumptions.untested} of ${a.execution.assumptions.total}. Ledger actuals: income ${formatMoney(a.ledgerTotals.income, a.finance.currency)} · expense ${formatMoney(a.ledgerTotals.expense, a.finance.currency)}.</p>
+          <p class="os-dim">Untested assumptions: ${a.execution.assumptions.untested} of ${a.execution.assumptions.total} · validated ${a.execution.assumptions.validated} · invalidated ${a.execution.assumptions.invalidated} · testing ${a.execution.assumptions.testing}. Ledger actuals: income ${formatMoney(a.ledgerTotals.income, a.finance.currency)} · expense ${formatMoney(a.ledgerTotals.expense, a.finance.currency)}.</p>
           <div class="os-fin-grid">${[['Petros AI', a.ai.connected ? 'connected' : 'local fallback'], ['Model', a.ai.model || 'petros-auto'], ['Calls', a.ai.calls], ['Failures', a.ai.failures], ['Tokens', formatNumber(a.ai.tokens || 0, 0)], ['AI cost', formatMoney(a.ai.costUsd || 0, 'USD')]].map(([l, v]) => `<div><span>${esc(l)}</span><b>${esc(String(v))}</b></div>`).join('')}</div>
         </section>
-      </div>`;
+      </div>
+      ${(() => {
+        const goals = this.os.goals();
+        const achieved = goals.filter((g) => g.status === 'achieved').length;
+        return `<section class="os-card">
+          <div class="os-card-head"><div><div class="os-card-kicker">GOALS & OKRs</div><h3>${goals.length} goal(s) · ${achieved} achieved</h3></div><div class="os-row-actions"><button type="button" class="os-btn" data-os-action="export-company-report">Download operating report (Markdown)</button></div></div>
+          <p class="os-muted">Tracked goals compute their current value from the OS records (Observed/Calculated); manual goals are owner-entered. No AI estimate is used as a goal value.</p>
+          <div class="os-goal-list">${goals.map((g) => `<details class="os-goal-item">
+            <summary>
+              <div class="os-goal-main"><b>${esc(g.title)}</b><span class="os-dim">${g.positive ? 'cash-flow positive' : (g.current === null ? 'Unknown' : formatNumber(g.current, 1)) + ' / ' + formatNumber(g.target, 1)} · ${esc(g.kind)} · ${esc(g.source)}</span></div>
+              <div class="os-bar"><i style="width:${g.pct}%"></i></div>
+              <span class="os-goal-pct">${g.pct}%</span>
+              <span class="os-badge ${g.status === 'achieved' ? 'ok' : g.status === 'on-track' ? 'info' : g.status === 'paused' ? 'dim' : 'warn'}">${esc(g.status)}</span>
+            </summary>
+            <form data-os-form="goal-edit" class="os-form os-form-grid" autocomplete="off">
+              <input type="hidden" name="id" value="${esc(g.id)}">
+              <label class="os-span">Title<input name="title" type="text" maxlength="160" value="${esc(g.title)}"></label>
+              <label>Metric<select name="metric">${GOAL_METRICS.map((m) => `<option value="${esc(m)}" ${g.metric === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+              <label>Target<input name="target" type="number" step="0.1" min="0" value="${esc(String(g.target))}"></label>
+              <label>Current (manual goals)<input name="current" type="number" step="0.1" min="0" value="${g.metric === 'manual' ? esc(String(g.current === null ? 0 : g.current)) : ''}" placeholder="${g.auto ? 'auto-calculated' : ''}"></label>
+              <div class="os-span"><button type="submit" class="os-btn small primary">Save goal</button><span class="os-dim">${esc(g.id)} · owner ${esc(roleTitle(g.owner))} · ${esc(g.period || 'quarter')}</span></div>
+            </form>
+          </details>`).join('') || '<p class="os-muted">No goals set yet.</p>'}</div>
+          <details class="os-details"><summary>Add a goal</summary>
+            <form data-os-form="goal-add" class="os-form os-form-grid" autocomplete="off">
+              <label class="os-span">Title<input name="title" type="text" maxlength="160" placeholder="e.g. Sign five paid pilot clinics" required></label>
+              <label>Metric<select name="metric">${GOAL_METRICS.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}</select></label>
+              <label>Target<input name="target" type="number" step="0.1" min="0" placeholder="5"></label>
+              <label>Current (manual)<input name="current" type="number" step="0.1" min="0" placeholder="0"></label>
+              <label>Owner<select name="owner">${['ceo', 'coo', 'cso', 'finance-lead', 'marketing-lead', 'customer-success-lead', 'project-manager'].filter((r) => ROLE_MAP[r]).map((r) => `<option value="${esc(r)}">${esc(roleTitle(r))}</option>`).join('')}</select></label>
+              <label>Period<select name="period">${['month', 'quarter', 'year'].map((p) => `<option value="${p}" ${p === 'quarter' ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+              <div class="os-span"><button type="submit" class="os-btn primary">Add goal</button></div>
+            </form>
+          </details>
+        </section>`;
+      })()}`;
   }
 
   /* ===================== INVESTOR CENTRE ===================== */
@@ -992,6 +1065,29 @@ export class OSCommandCenterUI {
         this._notice(res.ok ? 'Retirement request ' + res.approval.id + ' created — approve it in Approvals to retire ' + roleTitle(btn.dataset.id) + '.' : ('Retire failed: ' + (res.error || 'unknown')), res.ok ? 'ok' : 'warn');
         this.render(); return;
       }
+      if (action === 'search-jump') {
+        const kind = btn.dataset.kind; const id = btn.dataset.id;
+        if (kind === 'documents') { this._openDoc = id; this.tab = 'plan'; }
+        else if (kind === 'tasks') { this._openTask = id; this.tab = 'tasks'; }
+        else if (kind === 'meetings') { this._openMeeting = id; this.tab = 'meetings'; }
+        else if (kind === 'thinking') { this._openThinking = id; this.tab = 'thinking'; }
+        else if (kind === 'roles') { this.tab = 'workforce'; }
+        else if (kind === 'stages') { this.tab = 'lifecycle'; }
+        else if (kind === 'evidence' || kind === 'assumptions') { this.tab = 'plan'; }
+        else { this.tab = 'memory'; }
+        this.render(); return;
+      }
+      if (action === 'resolve-assumption') {
+        const res = this.os.resolveAssumption(btn.dataset.id, btn.dataset.status || 'validated', '');
+        this._notice(res.ok ? 'Assumption marked ' + res.assumption.status + (res.evidence ? ' · Observed evidence ' + res.evidence.id + ' recorded.' : '.') : ('Assumption: ' + (res.error || 'failed')), res.ok ? 'ok' : 'warn');
+        this.render(); return;
+      }
+      if (action === 'export-company-report') {
+        const ex = this.os.exportCompanyReport();
+        if (ex.ok) { this._download(ex.filename, ex.markdown, 'text/markdown'); this._notice('Operating report downloaded (' + ex.filename + ').', 'ok'); }
+        else this._notice('Report failed: ' + (ex.error || 'unknown'), 'warn');
+        return;
+      }
       if (action === 'export-backup') { this._download('one-room-os-backup-' + new Date().toISOString().slice(0, 10) + '.json', this.os.exportBackup(), 'application/json'); this._notice('OS backup downloaded.', 'ok'); return; }
       if (action === 'reset-os') {
         if (typeof window !== 'undefined' && window.confirm && !window.confirm('Reset the Autonomous OS and the shared Startup World task history? This clears company memory, evidence, tasks and deliverables stored in this browser.')) return;
@@ -1210,6 +1306,30 @@ export class OSCommandCenterUI {
         });
         if (res.ok) { this._notice('Recruitment request ' + res.approval.id + ' for "' + res.roleDef.title + '" created — approve it in Approvals to register the role.', 'ok'); form.reset(); }
         else this._notice('Recruitment failed: ' + (res.error || 'unknown'), 'warn');
+        this.render(); return;
+      }
+      if (kind === 'global-search') {
+        this._searchQuery = String(data.get('q') || '').trim();
+        this._searchResults = this._searchQuery ? this.os.search(this._searchQuery, 30) : null;
+        this.render(); return;
+      }
+      if (kind === 'verify-evidence') {
+        const res = this.os.verifyEvidence(String(data.get('id') || ''), { kind: String(data.get('kind') || 'Verified'), source: String(data.get('source') || ''), note: String(data.get('note') || '') });
+        this._notice(res.ok ? 'Evidence ' + res.evidence.id + ' marked ' + res.evidence.kind + ' by owner.' : ('Verification failed: ' + (res.error || 'unknown')), res.ok ? 'ok' : 'warn');
+        this.render(); return;
+      }
+      if (kind === 'goal-add') {
+        const res = this.os.addGoal({ title: String(data.get('title') || ''), metric: String(data.get('metric') || 'manual'), target: Number(data.get('target') || 0), current: Number(data.get('current') || 0), owner: String(data.get('owner') || 'ceo'), period: String(data.get('period') || 'quarter') });
+        this._notice(res.ok ? 'Goal created: ' + res.goal.title + ' (target ' + res.goal.target + ').' : ('Goal failed: ' + (res.error || 'unknown')), res.ok ? 'ok' : 'warn');
+        if (res.ok) form.reset();
+        this.render(); return;
+      }
+      if (kind === 'goal-edit') {
+        const patch = { title: String(data.get('title') || ''), metric: String(data.get('metric') || 'manual'), target: Number(data.get('target') || 0) };
+        const cur = data.get('current');
+        if (cur !== null && String(cur) !== '') patch.current = Number(cur);
+        const res = this.os.updateGoal(String(data.get('id') || ''), patch);
+        this._notice(res.ok ? 'Goal saved: ' + res.goal.title + ' (' + res.goal.pct + '%, ' + res.goal.status + ').' : ('Goal failed: ' + (res.error || 'unknown')), res.ok ? 'ok' : 'warn');
         this.render(); return;
       }
       if (kind === 'ai') {        const baseUrl = String(data.get('baseUrl') || '').trim();

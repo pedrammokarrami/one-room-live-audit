@@ -38,6 +38,8 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const oneLine = (s, n = 220) => cap(String(s || '').replace(/\s+/g, ' ').trim(), n);
 
 const EVIDENCE_KINDS = ['Verified', 'Sourced', 'Observed', 'Calculated', 'Estimated', 'Hypothesis', 'Unknown', 'Disputed'];
+const GOAL_METRICS = ['manual', 'validated stages', 'business plan completeness', 'customers', 'runway months', 'task completion rate', 'evidence coverage'];
+const OWNER_EVIDENCE_KINDS = ['Verified', 'Sourced', 'Observed', 'Disputed', 'Unknown'];
 const OS_STATES = ['Idle', 'Thinking', 'Researching', 'Working', 'Coding', 'Analyzing', 'Writing', 'InMeeting', 'Collaborating', 'Waiting for Approval', 'Completed', 'Blocked', 'Failed'];
 const VISUAL_BY_STATE = {
   Thinking: ['thinking', 'reporting'], Researching: ['thinking', 'research'], Working: ['working', 'coding'], Coding: ['working', 'coding'],
@@ -583,6 +585,207 @@ export class AutonomousOS {
     const l = { from: String(from), to: String(to), kind, at: iso() };
     this._pushCapped(this.state.memory.links, l, 240);
     return l;
+  }
+
+  /* ---------------- owner verification: evidence & assumptions ---------------- */
+  verifyEvidence(id, input = {}) {
+    const e = this.state.evidence.find((x) => x.id === id);
+    if (!e) return { ok: false, error: 'Evidence not found' };
+    const kind = String(input.kind || '');
+    if (!OWNER_EVIDENCE_KINDS.includes(kind)) return { ok: false, error: 'Owner can mark evidence Verified, Sourced, Observed, Disputed or Unknown' };
+    const source = cap(str(input.source, ''), 200);
+    if (kind === 'Sourced' && !source) return { ok: false, error: 'Sourced evidence needs a named source (reference or URL)' };
+    const note = cap(str(input.note, ''), 220);
+    e.kind = kind;
+    if (source) e.source = source;
+    e.verifiedBy = 'owner';
+    e.verifiedAt = iso();
+    if (note) e.notes = cap((e.notes ? e.notes + ' · ' : '') + 'Owner: ' + note, 300);
+    this._log('evidence.verified', e.id + ' ' + oneLine(e.claim, 80) + ' → ' + kind + (note ? ' (' + oneLine(note, 60) + ')' : ''));
+    this._persistAll(); this.emit();
+    return { ok: true, evidence: clone(e) };
+  }
+
+  resolveAssumption(id, status, note = '') {
+    const a = this.state.assumptions.find((x) => x.id === id);
+    if (!a) return { ok: false, error: 'Assumption not found' };
+    const st = ['validated', 'invalidated', 'testing', 'untested'].includes(status) ? status : null;
+    if (!st) return { ok: false, error: 'Status must be validated, invalidated, testing or untested' };
+    const n = cap(str(note, ''), 260);
+    a.status = st;
+    a.reviewAt = iso();
+    a.reviewedBy = 'owner';
+    a.resolution = n;
+    let ev = null;
+    if (st === 'validated' || st === 'invalidated') {
+      ev = this._registerEvidence({
+        claim: 'Assumption ' + st + ': ' + a.statement, value: st, unit: '', kind: 'Observed',
+        source: 'Owner review' + (n ? ': ' + oneLine(n, 120) : ''), method: 'Owner marked the assumption ' + st + ' on ' + iso().slice(0, 10),
+        owner: a.owner || 'ceo', confidence: st === 'validated' ? 'High (owner-observed)' : 'High (owner review)', notes: n || 'Owner decision recorded'
+      });
+      a.evidenceIds = Array.from(new Set(arr(a.evidenceIds).concat([ev.id])));
+    }
+    this._log('assumption.resolved', a.id + ' ' + oneLine(a.statement, 80) + ' → ' + st + (n ? ' (' + oneLine(n, 60) + ')' : ''));
+    this._persistAll(); this.emit();
+    return { ok: true, assumption: clone(a), evidence: ev ? clone(ev) : null };
+  }
+
+  /* ---------------- goals & OKRs ---------------- */
+  _goalMetricValue(metric) {
+    const stages = this.state.lifecycle.stages || {};
+    const doneIn = (ids) => ids.filter((id) => stages[id] && stages[id].status === 'done').length;
+    const phaseA = (OS_PHASES.find((p) => p.id === 'A') || { stages: [] }).stages;
+    const m = this._financeModel();
+    const s = m.summary;
+    switch (metric) {
+      case 'validated stages': return { value: doneIn(phaseA), kind: 'Observed', source: 'Completed Discovery & Validation stages' };
+      case 'business plan completeness': { const d = this.latestDocument('business_plan'); return { value: d ? d.sections.filter((x) => x.status === 'ready').length : 0, kind: 'Observed', source: 'Business plan sections with evidence' }; }
+      case 'customers': { const last = m.months.length ? m.months[m.months.length - 1] : null; return { value: last ? last.customers : m.inputs.customers, kind: 'Calculated', source: 'Customers at horizon (forecast from assumed inputs)' }; }
+      case 'runway months': return { value: s.runwayMonths, kind: 'Calculated', source: 'Deterministic finance model', positive: s.runwayMonths === null || s.runwayStatus === 'cash-flow-positive' };
+      case 'task completion rate': { const c = this.taskCounts(); return { value: c.total ? round((c.completed / c.total) * 100, 1) : 0, kind: 'Observed', source: 'Shared task graph' }; }
+      case 'evidence coverage': return { value: this.state.evidence.filter((e) => ['Verified', 'Sourced', 'Observed'].includes(e.kind)).length, kind: 'Observed', source: 'Evidence items marked Verified, Sourced or Observed' };
+      default: return null;
+    }
+  }
+
+  goals() {
+    this._ensureGoals();
+    const out = this.state.goals.map((g) => {
+      const auto = g.metric && g.metric !== 'manual' ? this._goalMetricValue(g.metric) : null;
+      const target = num(g.target, 0);
+      const raw = auto ? auto.value : g.current;
+      const value = raw === null || raw === undefined || !Number.isFinite(Number(raw)) ? null : Number(raw);
+      const positive = !!(auto && auto.positive);
+      const hasTarget = target > 0;
+      const achieved = positive || (value !== null && hasTarget && value >= target);
+      const pct = positive ? 100 : (value !== null && hasTarget ? clamp(Math.round((value / target) * 100), 0, 100) : 0);
+      return Object.assign({}, g, {
+        target, current: value, pct, achieved, positive, auto: !!auto,
+        status: g.status === 'paused' ? 'paused' : (achieved ? 'achieved' : (pct >= 60 ? 'on-track' : 'behind')),
+        kind: auto ? auto.kind : 'Observed', source: auto ? auto.source : 'Owner-entered'
+      });
+    });
+    return clone(out);
+  }
+
+  addGoal(input = {}) {
+    const title = cap(str(input.title), 160);
+    if (!title) return { ok: false, error: 'A goal title is required' };
+    const metric = GOAL_METRICS.includes(input.metric) ? input.metric : 'manual';
+    const target = Math.max(0, num(input.target, 0));
+    const owner = ROLE_MAP[input.owner] || input.owner === 'owner' ? str(input.owner) : 'ceo';
+    const g = {
+      id: 'G-' + this._bump('goal'), title, metric, target,
+      current: metric === 'manual' ? Math.max(0, num(input.current, 0)) : 0,
+      period: cap(str(input.period, 'quarter'), 40), owner, status: 'active', createdAt: iso(), updatedAt: iso()
+    };
+    this._pushCapped(this.state.goals, g, 40);
+    this._log('goal.created', 'Goal created: ' + title + ' (target ' + target + ')');
+    this._persistAll(); this.emit();
+    return { ok: true, goal: this.goals().find((x) => x.id === g.id) || clone(g) };
+  }
+
+  updateGoal(id, patch = {}) {
+    const g = this.state.goals.find((x) => x.id === id);
+    if (!g) return { ok: false, error: 'Goal not found' };
+    if (patch.title !== undefined) { const t = cap(str(patch.title), 160); if (t) g.title = t; }
+    if (patch.owner !== undefined) { const o = str(patch.owner); if (ROLE_MAP[o] || o === 'owner') g.owner = o; }
+    if (patch.period !== undefined) g.period = cap(str(patch.period, g.period || 'quarter'), 40);
+    if (patch.target !== undefined) { const t = Number(patch.target); if (Number.isFinite(t) && t >= 0) g.target = t; }
+    if (patch.metric !== undefined && GOAL_METRICS.includes(String(patch.metric))) g.metric = String(patch.metric);
+    if (patch.current !== undefined && patch.current !== null && String(patch.current) !== '') {
+      const c = Number(patch.current);
+      if (Number.isFinite(c) && (!g.metric || g.metric === 'manual')) { g.metric = 'manual'; g.current = Math.max(0, c); }
+    }
+    if (patch.status === 'paused' || patch.status === 'active') g.status = patch.status;
+    g.updatedAt = iso();
+    this._log('goal.updated', 'Goal updated: ' + g.title + ' (target ' + num(g.target, 0) + ')');
+    this._persistAll(); this.emit();
+    return { ok: true, goal: this.goals().find((x) => x.id === g.id) || clone(g) };
+  }
+
+  /* ---------------- global search & operating report ---------------- */
+  search(query, limit = 30) {
+    const q = String(query || '').trim();
+    if (!q) return { query: '', total: 0, results: [], counts: {} };
+    const items = [];
+    const add = (group, id, title, snippet, status, at, hay) => {
+      const score = overlapScore(q, hay || (title + ' ' + (snippet || '')));
+      if (score > 0.04) items.push({ group, id: String(id), title: cap(title, 160), snippet: cap(snippet || '', 220), status: status || null, at: at || null, score: round(score, 3) });
+    };
+    for (const d of this.state.documents) add('documents', d.id, d.title, d.summary, d.status, d.updatedAt, d.title + ' ' + d.summary + ' ' + (d.sections || []).map((s) => s.title + ' ' + s.content).join(' '));
+    for (const t of this.listTasks({ limit: 400 })) add('tasks', t.id, t.title, roleTitle(t.assignee) + ' · ' + t.status, t.status, t.createdAt, t.title + ' ' + roleTitle(t.assignee) + ' ' + t.status);
+    for (const e of this.state.evidence) add('evidence', e.id, e.claim, (e.value === null || e.value === undefined ? 'Unknown' : e.value + (e.unit ? ' ' + e.unit : '')) + ' [' + e.kind + ']', e.kind, e.retrievedAt, e.claim + ' ' + (e.method || '') + ' ' + (e.source || '') + ' ' + e.kind);
+    for (const a of this.state.assumptions) add('assumptions', a.id, a.statement, a.status + ' · ' + a.confidence, a.status, a.reviewAt || a.createdAt, a.statement + ' ' + a.status + ' ' + (a.kind || ''));
+    for (const d of this.state.decisions) add('decisions', d.id, d.title, d.rationale, d.status, d.at, d.title + ' ' + d.rationale);
+    for (const m of this.state.meetings) add('meetings', m.id, m.title, (m.topic || '') + ' · ' + m.status, m.status, m.createdAt, m.title + ' ' + (m.topic || '') + ' ' + (m.typeTitle || ''));
+    for (const th of this.state.thinking) add('thinking', th.id, th.question, (th.recommendation && th.recommendation.title) || th.status, th.status, th.createdAt, th.question + ' ' + ((th.recommendation && th.recommendation.title) || ''));
+    for (const f of this.state.memory.facts) add('memory', f.id, f.text, (f.type || 'fact') + ' · ' + (f.source || ''), f.kind, f.at, f.text + ' ' + (f.type || ''));
+    for (const r of ROLES) add('roles', r.id, r.title, (deptInfo(r.dept) || {}).name || r.dept, r.level, null, r.title + ' ' + r.dept + ' ' + (r.expertise || []).join(' ') + ' ' + (r.duties || []).join(' '));
+    for (const s of STAGES) add('stages', s.id, s.n + '. ' + s.title, s.brief, ((this.state.lifecycle.stages || {})[s.id] || {}).status || 'locked', null, s.title + ' ' + s.brief + ' ' + s.deliverable.title);
+    for (const e of this.state.events.slice(-80)) add('events', e.id, e.text, e.type, e.type, e.iso, e.text + ' ' + e.type);
+    const sorted = items.sort((a, b) => b.score - a.score || String(b.at || '').localeCompare(String(a.at || '')));
+    const counts = {};
+    for (const i of sorted) counts[i.group] = (counts[i.group] || 0) + 1;
+    return { query: q, total: sorted.length, counts, results: sorted.slice(0, clamp(Math.round(num(limit, 30)), 1, 60)) };
+  }
+
+  companyReport() {
+    const a = this.analytics();
+    const fin = this.financeSummary();
+    const assumptions = this.state.assumptions;
+    return {
+      generatedAt: iso(), company: clone(this.state.company), progress: this._progress(),
+      goals: this.goals(), kpis: a.kpis, finance: fin, tasks: this.taskCounts(),
+      stages: { done: a.execution.stagesDone, total: a.execution.stagesTotal, available: a.execution.stagesAvailable, awaitingApproval: a.execution.stagesAwaitingApproval },
+      evidence: { count: this.state.evidence.length, byKind: a.execution.evidenceByKind, verified: this.state.evidence.filter((e) => e.kind === 'Verified').length, sourced: this.state.evidence.filter((e) => e.kind === 'Sourced').length },
+      assumptions: { total: assumptions.length, untested: assumptions.filter((x) => x.status === 'untested').length, validated: assumptions.filter((x) => x.status === 'validated').length, invalidated: assumptions.filter((x) => x.status === 'invalidated').length },
+      risks: this.risks(), pendingApprovals: this.pendingApprovals(),
+      decisions: this.state.decisions.slice(-12).reverse().map(clone),
+      documents: this.state.documents.slice(-20).reverse().map((d) => ({ id: d.id, kind: d.kind, title: d.title, version: d.version, status: d.status, updatedAt: d.updatedAt })),
+      nextActions: this.nextActions()
+    };
+  }
+
+  exportCompanyReportMarkdown() {
+    const r = this.companyReport();
+    const c = r.company;
+    const fin = r.finance;
+    const f = fin.summary;
+    const cur = f.currency || c.currency;
+    const L = ['# Company operating report — ' + c.name, '', 'Generated ' + r.generatedAt + ' · stage ' + c.stage + ' · sector ' + c.sector + ' · geography ' + c.geography, '', '> ' + c.idea, ''];
+    L.push('## Executive summary', '');
+    L.push('- Lifecycle: ' + r.progress.done + '/' + r.progress.total + ' stages (' + r.progress.pct + '%)');
+    L.push('- Tasks: ' + (r.tasks.completed || 0) + ' completed of ' + (r.tasks.total || 0) + ' · ' + (r.tasks.blocked || 0) + ' blocked · ' + r.pendingApprovals.length + ' approval(s) pending');
+    L.push('- Evidence: ' + r.evidence.count + ' item(s) (' + (Object.entries(r.evidence.byKind).map(([k, v]) => k + ': ' + v).join(', ') || 'none') + ')');
+    L.push('- Assumptions: ' + r.assumptions.total + ' total · ' + r.assumptions.validated + ' validated · ' + r.assumptions.invalidated + ' invalidated · ' + r.assumptions.untested + ' untested');
+    L.push('');
+    L.push('## Goals & OKRs', '');
+    for (const g of r.goals) L.push('- [' + g.status + '] ' + g.title + ' — ' + (g.positive ? 'cash-flow positive' : (g.current === null ? 'Unknown' : g.current) + ' / ' + g.target) + ' (' + g.pct + '%, ' + g.kind + ', owner ' + roleTitle(g.owner) + ')');
+    L.push('');
+    L.push('## KPI register (provenance labelled)', '');
+    for (const k of r.kpis) L.push('- ' + k.label + ': ' + (k.value === null || k.value === undefined ? 'Unknown' : k.value + ' ' + k.unit) + ' [' + k.kind + '] — ' + k.formula);
+    L.push('');
+    L.push('## Finance (deterministic model; inputs are assumptions)', '');
+    L.push('- MRR at horizon ' + formatMoney(f.mrrEnd, cur) + ' · ARR ' + formatMoney(f.arrEnd, cur) + ' · runway ' + (f.runwayMonths === null ? f.runwayStatus : f.runwayMonths + ' months') + ' · break-even ' + (f.breakEvenUnits === null ? 'n/a' : f.breakEvenUnits + ' customers') + ' · gross margin ' + (f.grossMarginPct === null ? 'n/a' : f.grossMarginPct + '%'));
+    L.push('- Ledger (recorded actuals): income ' + formatMoney(fin.ledgerTotals.income, cur) + ' · expense ' + formatMoney(fin.ledgerTotals.expense, cur) + ' · budget ' + formatMoney(fin.ledgerTotals.budget, cur));
+    L.push('');
+    L.push('## Risks & open decisions', '');
+    for (const rs of r.risks) L.push('- [' + rs.severity + '] ' + rs.title + ' — ' + rs.mitigation);
+    if (!r.risks.length) L.push('- No open risk flags.');
+    for (const d of r.decisions.slice(0, 8)) L.push('- Decision [' + d.status + '] ' + d.title);
+    L.push('');
+    L.push('## Pending approvals', '');
+    if (r.pendingApprovals.length) for (const p of r.pendingApprovals) L.push('- ' + p.id + ' ' + p.title + ' (' + p.risk + ' risk, requested by ' + roleTitle(p.requestedBy) + ')');
+    else L.push('- None.');
+    L.push('');
+    L.push('## Next actions', '');
+    for (const n of r.nextActions) L.push('- ' + n.title + ' — ' + (n.detail || ''));
+    L.push('');
+    L.push('## Documents on record', '');
+    for (const d of r.documents) L.push('- ' + d.id + ' ' + d.title + ' v' + d.version + ' (' + d.kind + ', ' + d.status + ')');
+    L.push('');
+    return { ok: true, filename: 'company-report-' + c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + r.generatedAt.slice(0, 10) + '.md', markdown: L.join('\n') };
   }
 
   /* ---------------- lifecycle ---------------- */
@@ -2356,7 +2559,7 @@ export class AutonomousOS {
       finance: { summary: clone(f), months, currency: cur },
       execution: {
         stagesDone: prog.done, stagesTotal: stages.length, stagesAvailable: stages.filter((s) => s.status === 'available').length, stagesAwaitingApproval: stages.filter((s) => s.status === 'awaiting-approval').length,
-        tasks: Object.assign({}, counts), byDept, evidenceByKind, assumptions: { total: this.state.assumptions.length, untested }, documents: this.state.documents.length,
+        tasks: Object.assign({}, counts), byDept, evidenceByKind, assumptions: { total: this.state.assumptions.length, untested, validated: this.state.assumptions.filter((x) => x.status === 'validated').length, invalidated: this.state.assumptions.filter((x) => x.status === 'invalidated').length, testing: this.state.assumptions.filter((x) => x.status === 'testing').length }, documents: this.state.documents.length,
         workforce: { roles: ROLES.length, staff: STAFF_ROLE_IDS.length, custom: this.state.customRoles.length }, lifecyclePct: prog.pct
       },
       kpis, ai: { connected: ai.connected, calls: ai.calls, failures: ai.failures, tokens: ai.tokens, costUsd: ai.costUsd, budgetUsd: ai.budgetUsd, model: ai.usedModel || ai.model },
@@ -2585,7 +2788,7 @@ export class AutonomousOS {
       meetings: this.state.meetings.slice(-16).reverse(),
       thinking: this.thinkingSessions().slice(0, 8),
       memory: { facts: this.state.memory.facts.length, links: this.state.memory.links.length, recent: this.state.memory.facts.slice(-12).reverse(), graph: this.memoryGraph().counts },
-      goals: clone(this.state.goals),
+      goals: this.goals(),
       risks: this.risks(),
       nextActions: this.nextActions(),
       workforce: { staff: wf.staff, departments: wf.departments, roleCount: wf.roleCount },
@@ -2706,6 +2909,14 @@ export class AutonomousOS {
       automationTick: (opts) => os.automationTick(opts || {}),
       automation: () => clone(os.state.settings.automation),
       risks: () => os.risks(),
+      goals: () => os.goals(),
+      addGoal: (input) => os.addGoal(input || {}),
+      updateGoal: (id, patch) => os.updateGoal(id, patch || {}),
+      verifyEvidence: (id, input) => os.verifyEvidence(id, input || {}),
+      resolveAssumption: (id, status, note) => os.resolveAssumption(id, status, note || ''),
+      search: (q, limit) => os.search(q, limit || 30),
+      companyReport: () => os.companyReport(),
+      exportCompanyReport: () => os.exportCompanyReportMarkdown(),
       nextActions: () => os.nextActions(),
       events: () => os.state.events.slice().reverse().map(clone),
       exportBackup: () => os.exportBackup(),

@@ -27,10 +27,10 @@ Command Center overlay (`os.css`) and pill button.
 | `src/startup/os/catalog.js` | Data: 14 departments, 63 specialist roles (9 live staff + 54 virtual), runtime recruitment helpers (`registerRole`/`unregisterRole`), 29 lifecycle stages, 27 business-plan sections, 11 meeting types incl. Board Review, Thinking Room specialist selection |
 | `src/startup/os/finance.js` | Deterministic finance engine: inputs, 6–60 month projection, runway, break-even, unit economics, CAC/LTV/payback, three scenarios, assumptions & validation |
 | `src/startup/os/petros.js` | OpenAI-compatible Petros AI client: `GET /models`, `POST /chat/completions` (JSON, tools, JSON mode), SSE streaming, sanitized errors, token/cost accounting |
-| `src/startup/os/engine.js` | `AutonomousOS`: state, lifecycle orchestration, shared TaskSystem integration, evidence/assumption registers, approvals, memory graph, Thinking Room, meetings (incl. Board Review), chat, business plan, finance, dynamic workforce (recruitment/retirement), analytics, investor centre, automation policy, risks, next actions, persistence |
-| `src/startup/os/ui.js` | `OSCommandCenterUI`: the Global Startup Command Center sheet and OS pill (14 tabs incl. Analytics and Investor Centre, event delegation, polling, streaming chat display) |
+| `src/startup/os/engine.js` | `AutonomousOS`: state, lifecycle orchestration, shared TaskSystem integration, evidence/assumption registers with owner verification, approvals, memory graph, Thinking Room, meetings (incl. Board Review), chat, business plan, finance, dynamic workforce (recruitment/retirement), analytics, investor centre, automation policy, goals/OKRs, global search, operating report, risks, next actions, persistence |
+| `src/startup/os/ui.js` | `OSCommandCenterUI`: the Global Startup Command Center sheet and OS pill (14 tabs incl. Analytics and Investor Centre, global search, goals editor, event delegation, polling, streaming chat display) |
 | `os.css` | Architectural Liquid Glass styling for the Command Center (responsive phone first, readable without effects) |
-| `tests/e2e/autonomous-os.spec.js` | Deterministic lifecycle/governance tests + mocked Petros gateway + UI tab rendering + recruitment, Board Review, analytics, investor centre and automation tests |
+| `tests/e2e/autonomous-os.spec.js` | Deterministic lifecycle/governance tests + mocked Petros gateway + UI tab rendering + recruitment, Board Review, analytics, investor centre, automation, goals/verification/search tests |
 
 `index.html` links `os.css` and `src/main.js` mounts the OS after Startup World
 initialises. It never auto-opens and never calls the network at boot.
@@ -118,6 +118,40 @@ The evidence register (`os.evidence()`) and assumption register
   the model labels them Verified/Sourced/Calculated; only deterministic or
   human-verified values keep those labels.
 - Unknown values are stored as `null` with kind `Unknown`.
+
+### Owner verification
+
+`verifyEvidence(id, {kind, source, note})` lets the owner relabel an item
+`Verified`, `Sourced` (a named source is required), `Observed`, `Disputed` or
+`Unknown`. It stores `verifiedBy: 'owner'`, `verifiedAt` and an audit event,
+without changing the underlying value. `resolveAssumption(id, status, note)`
+moves an assumption to `validated`, `invalidated`, `testing` or `untested`;
+validated and invalidated items register an `Observed` evidence row
+("Assumption validated: …") carrying the owner's note. AI never performs these
+transitions.
+
+## Goals & OKRs
+
+`goals()` returns the seeded and owner-added goals with a computed current
+value, percentage and status (`behind`, `on-track`, `achieved`, `paused`).
+Auto metrics are derived from OS records, never from an AI: `validated stages`
+(completed Discovery & Validation stages), `business plan completeness`
+(ready sections), `customers` (forecast at horizon, Calculated), `runway
+months` (Calculated, flagged `positive` when cash-flow positive), `task
+completion rate` (Observed) and `evidence coverage` (Verified/Sourced/Observed
+items). `addGoal()` / `updateGoal()` manage manual goals, targets, owner and
+period.
+
+## Global search & operating report
+
+`search(query, limit)` scores matches across documents (including full section
+text), tasks, evidence, assumptions, decisions, meetings, thinking sessions,
+memory facts, roles, lifecycle stages and events, returning grouped results
+the UI can jump to. `companyReport()` returns the consolidated operating state
+(progress, goals, KPIs, finance, tasks, evidence, assumptions, risks, pending
+approvals, decisions, documents, next actions) and
+`exportCompanyReportMarkdown()` returns it as a Markdown report with
+provenance labels and the ledger actuals kept separate from forecasts.
 
 ## Finance engine
 
@@ -253,8 +287,9 @@ Open with the **Command Center** pill (visible after entering any identity;
 placed below the Startup HQ pill in Startup World) or
 `ONE_ROOM.openCommandCenter()`. Tabs:
 
-1. **Command** — company status, next best action, run next / autopilot /
-   emergency stop, owner decisions, KPIs, live AI workforce states, risks,
+1. **Command** — global search across all company records with jump-to-result,
+   company status, next best action, run next / autopilot / emergency stop,
+   owner decisions, KPIs, goals summary, live AI workforce states, risks,
    automation policy form (enable, auto-approve, interval, caps, run one tick),
    activity feed.
 2. **Lifecycle** — 5 phases, 29 stage cards with owner, gate, dependencies,
@@ -269,7 +304,8 @@ placed below the Startup HQ pill in Startup World) or
    dependencies, expected output, acceptance, approval), run-ready, details
    with deliverables/blockers/review, run/retry/cancel, full task table.
 6. **Business Plan** — build/rebuild, 27-section viewer with status badges,
-   evidence & assumption registers, document list, Markdown/JSON download.
+   evidence register with owner verification form, assumption register with
+   validate/invalidate actions, document list, Markdown/JSON download.
 7. **Finance** — editable inputs, base-case KPIs, scenarios, monthly
    projection table, ledger form/list, approval-gated spend proposal.
 8. **Memory** — search, add fact, knowledge graph counts/edges, recent facts,
@@ -285,7 +321,8 @@ placed below the Startup HQ pill in Startup World) or
     staff strip; recruitment request form, custom role list and retire action.
 12. **Analytics** — SVG cash/revenue trajectory chart, KPI register with
     provenance, execution analytics by department, evidence provenance bars,
-    AI usage and ledger actuals.
+    AI usage and ledger actuals, goals/OKR editor (add, edit, auto metrics) and
+    the operating report download.
 13. **Investor** — data room checklist with completeness bar and document
     links, calculated funding ask and use of funds, KPI snapshot, investor FAQ,
     build/export investor update.
@@ -329,6 +366,9 @@ ONE_ROOM.os.analytics(); ONE_ROOM.os.investorReport()
 ONE_ROOM.os.buildInvestorUpdate(); ONE_ROOM.os.exportInvestorUpdate(id)
 ONE_ROOM.os.setAutomation({enabled, autoApprove, runStages, runReadyTasks, intervalMs, maxStagesPerTick, maxTasksPerTick})
 ONE_ROOM.os.automationTick({force}); ONE_ROOM.os.automation()
+ONE_ROOM.os.verifyEvidence(id, {kind, source, note}); ONE_ROOM.os.resolveAssumption(id, status, note)
+ONE_ROOM.os.goals(); ONE_ROOM.os.addGoal({title, metric, target, owner, period}); ONE_ROOM.os.updateGoal(id, patch)
+ONE_ROOM.os.search(query, limit); ONE_ROOM.os.companyReport(); ONE_ROOM.os.exportCompanyReport()
 ONE_ROOM.os.exportBackup(); ONE_ROOM.os.importBackup(raw); ONE_ROOM.os.reset()
 ONE_ROOM.openCommandCenter(); ONE_ROOM.closeCommandCenter(); ONE_ROOM.commandCenter
 ```
@@ -367,6 +407,12 @@ never includes API keys (a key lives in memory only).
 - Custom recruited roles live in `state.customRoles` and are re-registered on
   load; they are roles with prompts/configurations like the built-in virtual
   specialists, not additional 3D characters.
+- Owner verification (`verifyEvidence`, `resolveAssumption`) is a recorded human
+  assertion, not an automated fact-check; the OS keeps the audit trail and
+  never upgrades its own output to Verified. Auto-tracked goal values are
+  derived from the same records (forecast goals are Calculated from assumed
+  inputs). Global search is token-overlap matching over local records, not
+  semantic search or web search.
 
 ## Tests
 
@@ -384,7 +430,11 @@ never includes API keys (a key lives in memory only).
    onboarding task → retirement, Board Review votes/verdict/minutes/evidence,
    analytics KPIs, investor data room/funding ask/investor update export, and
    automation policy tick (including disable and emergency stop) with the new
-   UI tabs rendering cleanly.
+   UI tabs rendering cleanly;
+5. owner cockpit: global search across records, auto-tracked and manual goals
+   (add/edit/achieve), assumption validation/invalidation creating Observed
+   evidence, owner evidence verification (Sourced requires a named source),
+   operating report Markdown export and the new UI forms/actions.
 
 Run the suite in CI (two shards) as before. Live preview checks were also done
 by hand against the real gateway (`https://aipetros.xyz/v1`) with
