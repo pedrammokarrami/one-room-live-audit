@@ -3001,6 +3001,10 @@ window.ONE_ROOM = {
   fall: (ch, opts) => runtime ? runtime.fall(ch, opts) : false,
   getUp: (ch) => runtime ? runtime.getUp(ch) : false,
   reactionReport: () => runtime ? runtime.reactionReport() : null,
+  /* Crowd LOD, simulation budgets, density and variation (ticket ee59505c). */
+  setCrowdDensity: (density) => runtime ? runtime.setCrowdDensity(density) : null,
+  crowdReport: () => runtime ? runtime.crowdReport() : null,
+  variationReport: () => runtime ? runtime.variationReport() : null,
   get reviewDesk() { return reviewDesk ? reviewDesk.snapshot() : null; },
   addNpcSkill: (profileId, skill) => addNpcSkill(profileId, skill),
   removeNpcSkill: (profileId, skill) => removeNpcSkill(profileId, skill),

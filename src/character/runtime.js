@@ -16,6 +16,9 @@ import { permissionsFor } from './work/tools.js';
 import { MotionDiagnostics } from './motion-diagnostics.js';
 import { INTERACTION_SPECS, percentile95, facingVectors, yawDelta } from './interactions/smart-objects.js';
 import { ReactionPhysics, HIT_PRESETS } from './reaction-physics.js';
+import { evaluateCrowd, crowdBudget, densityPlan, summarizeCrowd, CROWD_TIER_SPECS, CROWD_BUDGETS, CROWD_TIERS } from './crowd-lod.js';
+import { variationFor, applyFaceVariation, voiceFor, variationSummary, summarizeVariation } from './variation.js';
+import { CrowdProxy } from './crowd-proxy.js';
 import { STARTUP_ROOMS } from '../startup/building.js';
 
 /* =========================================================
@@ -562,6 +565,18 @@ export class CharacterRuntime {
     this.navResult = null;
     this.maxNpc = 0;
     this.castLimit = 0;
+    // Crowd LOD, simulation budgets, density and per-person variation
+    // (ticket ee59505c).
+    this.crowdDensity = 1;
+    this.crowdBudget = crowdBudget(this.profile ? this.profile.id : 'low');
+    this.crowdProxy = null;
+    this.crowdStats = {
+      near: 0, medium: 0, far: 0, spawned: 0, despawned: 0, proxyCount: 0,
+      animationUpdates: 0, animationSkipped: 0, aiUpdates: 0, aiSkipped: 0,
+      facialUpdates: 0, brainTicks: 0, brainSkipped: 0
+    };
+    this.variationUsed = new Set();
+    this.densityChanges = 0;
     this.settleRuns = 0;
     this._navDirty = false;
     // Workforce: every NPC has a brain and an employee/support profile, and the
@@ -612,6 +627,13 @@ export class CharacterRuntime {
     this.deptId = cfg.deptId || 'all';
     this.maxNpc = cfg.maxNpc ?? (this.profile ? this.profile.cast.maxNpc : 22);
     this.castLimit = cfg.castLimit ?? (this.profile ? this.profile.cast.shadowCastLimit : 8);
+    this.crowdBudget = crowdBudget(this.profile ? this.profile.id : 'low');
+    this.crowdDensity = Number.isFinite(cfg.crowdDensity) ? Math.max(0.15, Math.min(1, cfg.crowdDensity)) : 1;
+    this.variationUsed = new Set();
+    this.crowdStats = Object.assign({}, this.crowdStats, {
+      near: 0, medium: 0, far: 0, proxyCount: 0, animationUpdates: 0, animationSkipped: 0,
+      aiUpdates: 0, aiSkipped: 0, facialUpdates: 0, brainTicks: 0, brainSkipped: 0
+    });
     const colliders = cfg.colliders || [];
     const statics = this.physics.buildEnvironment(colliders);
     this.navResult = this.nav.build(colliders, (cfg.identityId || 'x') + '.' + (cfg.deptId || 'all'));
@@ -649,6 +671,9 @@ export class CharacterRuntime {
 
     this.npcRoot = new THREE.Group(); this.npcRoot.name = 'LayoutPeople';
     if (this.parent) this.parent.add(this.npcRoot);
+    // One instanced silhouette mesh for the whole far crowd (capacity covers
+    // the largest profile cast; extra instances are ignored safely).
+    this.crowdProxy = new CrowdProxy(this.npcRoot, Math.max(32, this.maxNpc + 4));
 
     const occ = [{ x: this.player ? this.player.x : 0, z: this.player ? this.player.z : 0, r: PHYS.player.radius }];
     specs.forEach((spec, i) => {
@@ -903,7 +928,25 @@ export class CharacterRuntime {
   _createChar(spec, identity, opts) {
     if (!this.characters) return null;
     const isPlayer = !!opts.isPlayer;
+    const id = this.nextId++;
     const radius = isPlayer ? PHYS.player.radius : NPC_RADIUS;
+    // Deterministic per-person variation (ticket ee59505c): clone the profile
+    // first so height/build/proportions/hair/outfit/accessories vary per
+    // character without touching the shared roster entry.
+    let variation = null;
+    if (isPlayer) {
+      variation = variationFor(null, spec, id, this.variationUsed);
+    } else {
+      const baseProfile = spec.profile || profileForSpec(spec);
+      if (baseProfile) {
+        variation = variationFor(baseProfile, spec, id, this.variationUsed);
+        const charProfile = Object.assign({}, baseProfile, { persona: variation.persona });
+        spec = Object.assign({}, spec, {
+          profile: charProfile, persona: charProfile.persona,
+          height: charProfile.persona.height || spec.height || 1.78
+        });
+      }
+    }
     const height = spec.height || 1.78;
     // Pick a starting navmesh point near the requested place for NPCs; the
     // player starts exactly where the room requests.
@@ -924,7 +967,6 @@ export class CharacterRuntime {
       if (opts.occ) opts.occ.push({ x: sx, z: sz, r: radius + 0.12 });
     }
     const char = this.characters.createCharacter(spec, identity, { shadow: opts.shadow, isPlayer });
-    const id = this.nextId++;
     char.id = id; char.isPlayer = isPlayer; char.identity = identity;
     char.radius = radius; char.height = height;
     // The MetaHuman GLB cast scales each person from their own model height;
@@ -938,6 +980,12 @@ export class CharacterRuntime {
     char.profile = isPlayer ? null : (spec.profile || profileForSpec(spec));
     char.employee = !isPlayer && !!char.profile && !char.profile.support;
     char.brain = !isPlayer && char.profile ? new NpcBrain(char.profile, char, { seed: hashSeedFor(char.profile.id + ':' + id + ':' + (spec.seed || 0)) }) : null;
+    // Variation applied to what the cast produced from the cloned persona:
+    // resting face / micro-expression and blink phase, voice profile, gait and
+    // idle phases (read by LocomotionController and _applyIdlePosture).
+    char.variation = variation;
+    char.voice = voiceFor(char.profile, variation);
+    if (char.face && variation) applyFaceVariation(char.face, variation);
     char.workplace = null;
     char.workstation = null;
     char.handTargets = { left: null, right: null };
@@ -958,6 +1006,13 @@ export class CharacterRuntime {
     char.replanCount = 0;
     char.lastX = sx; char.lastZ = sz;
     char.lodDiv = 1; char.lodTick = id;
+    char.aiDiv = 1;
+    char.crowdTier = isPlayer ? 'near' : 'medium';
+    char.crowdFace = 'full'; char.facialOn = true;
+    char.crowdAnimation = true; char.crowdPhysics = true; char.crowdProxy = false;
+    char.crowdPriority = isPlayer ? 1000 : 0; char.crowdForced = isPlayer;
+    char.spawned = true; char.proxyActive = false;
+    char._faceAccum = 0; char.lastBrainAt = 0;
     char.aiAccum = 0; char.animationAccum = 0;
     char.motionStats = { aiUpdates: 0, animationUpdates: 0 };
     char.footContacts = { L: null, R: null };
@@ -1044,6 +1099,8 @@ export class CharacterRuntime {
       if (ch.agent && this.crowd) { try { this.crowd.removeAgent(ch.agent); } catch (e) { /* noop */ } }
       ch.brain = null; ch.profile = null; ch.workplace = null; ch.intent = null; ch.consultRequest = null;
     }
+    if (this.crowdProxy) { try { this.crowdProxy.dispose(); } catch (e) { /* noop */ } this.crowdProxy = null; }
+    this.variationUsed = new Set();
     this.list = []; this.byId.clear(); this.player = null;
     this.seats = []; this.seatById.clear(); this.workstations = [];
     this._clearInteractionLayer();
@@ -1493,10 +1550,21 @@ export class CharacterRuntime {
 
   _flushPresentation(force = false) {
     const h = PHYS.fixedDt;
+    const budget = this.crowdBudget || crowdBudget(this.profile ? this.profile.id : 'low');
+    const cap = Math.max(1, budget.maxAnimationUpdates || 16);
+    const due = [];
     for (const ch of this.list) {
+      if (ch.spawned === false) continue;
       if (!ch.anim || !(ch.animationAccum > 0)) continue;
       const interval = h * Math.max(1, ch.lodDiv || 1);
       if (!force && (ch.lodDiv || 1) > 1 && ch.animationAccum + 1e-9 < interval) continue;
+      due.push(ch);
+    }
+    if (due.length > cap) due.sort((a, b) => (b.crowdPriority || 0) - (a.crowdPriority || 0) || a.id - b.id);
+    let used = 0;
+    for (const ch of due) {
+      if (!force && used >= cap) break;   // animation budget: nearer / on-screen bodies first
+      used++;
       const elapsed = ch.animationAccum;
       ch.animationAccum = 0;
       let left = elapsed;
@@ -1507,31 +1575,48 @@ export class CharacterRuntime {
         this._updateCharacterPresentation(ch, step);
         left -= step;
       }
+      this.crowdStats.animationUpdates++;
     }
+    if (due.length > used) this.crowdStats.animationSkipped += due.length - used;
   }
 
   _updateCharacterPresentation(ch, dt) {
     if (!ch || !ch.anim || !(dt > 0)) return;
-    ch.anim.update(dt);
+    const farTier = ch.crowdAnimation === false;
+    if (!farTier) {
+      ch.anim.update(dt);
+      if (ch.motionStats) ch.motionStats.animationUpdates++;
+    }
     // Reaction physics (ticket 8f63c4a9): additive hit / stumble / fall
     // offsets over the animated pose. Runs before gaze, hand IK and typing so
     // those layers re-solve on top of the displaced torso and arms instead of
     // fighting the springs; the legs stay with the foot plant (mask.legs = 0)
-    // except while a fall owns the body.
-    if (ch.reaction) {
+    // except while a fall owns the body. Far tier skips it (reactions force near).
+    if (!farTier && ch.crowdPhysics !== false && ch.reaction) {
       const driven = ch.seat
         ? { torso: 0.8, head: 1, arms: 0.5, legs: 0, props: 1 }
         : { torso: 1, head: 1, arms: 1, legs: 0, props: 1 };
       ch.reaction.step(dt, driven);
     }
-    if (ch.motionStats) ch.motionStats.animationUpdates++;
     if (!ch.isPlayer) {
-      this._applyGaze(ch, dt);
-      this._applyDeskTyping(ch, dt);
+      // Far tier keeps the attention state (gaze target) current without
+      // rotating the frozen pose; the bones belong to the proxy silhouette.
+      this._applyGaze(ch, dt, !farTier);
+      if (!farTier) this._applyDeskTyping(ch, dt);
     }
-    this._updateSmartInteraction(ch, dt);
-    if (ch.face) ch.face.update(dt, ch);
-    this._applyIdlePosture(ch, dt);
+    if (!farTier) this._updateSmartInteraction(ch, dt);
+    if (ch.face) {
+      if (ch.crowdFace === 'low') {
+        // Far tier facial at ~15 Hz: blinks, gaze morphs and emotions stay alive
+        // without paying the per-frame morph write.
+        ch._faceAccum = (ch._faceAccum || 0) + dt;
+        if (ch._faceAccum >= 0.066) { ch.face.update(ch._faceAccum, ch); ch._faceAccum = 0; this.crowdStats.facialUpdates++; }
+      } else {
+        ch.face.update(dt, ch);
+        this.crowdStats.facialUpdates++;
+      }
+    }
+    if (!farTier) this._applyIdlePosture(ch, dt);
     if (ch.group) ch.group.updateMatrixWorld(true);
   }
 
@@ -2928,7 +3013,7 @@ export class CharacterRuntime {
     pl.nextAt = this.time + 3.4 + ((this.stepIndex % 6) * 0.35);
     pl.ticks++;
     if (!this.list || !this.list.length) return;
-    const cands = this.list.filter((c) => !c.isPlayer && c.anim && c.anim.current === 'Idle' && !c.smartInteraction && !c.seat && c.role !== 'walker' && !c.dialogueActive && !c.talking && !c.responding && (c.speed || 0) < 0.08 && !c.jumpState && !(c.reaction && c.reaction.active) && (this.time - (c.lastInteractionAt || -999)) > 11);
+    const cands = this.list.filter((c) => !c.isPlayer && c.spawned !== false && c.anim && c.anim.current === 'Idle' && !c.smartInteraction && !c.seat && c.role !== 'walker' && !c.dialogueActive && !c.talking && !c.responding && (c.speed || 0) < 0.08 && !c.jumpState && !(c.reaction && c.reaction.active) && (this.time - (c.lastInteractionAt || -999)) > 11);
     if (!cands.length) { pl.skipped++; return; }
     cands.sort((a, b) => a.id - b.id);
     let ch = null, kind = null, opts = {};
@@ -3073,7 +3158,7 @@ export class CharacterRuntime {
     return { kind: 'idle', targetKey: 'idle', visible: false, x: ch.x, z: ch.z, y: headY, yaw: driftYaw, pitch: driftPitch, distance: 0 };
   }
 
-  _applyGaze(ch, dt) {
+  _applyGaze(ch, dt, applyPose = true) {
     const head = ch.bones && (ch.bones.Head || ch.bones.Bip01_Head);
     if (!head) return;
     const desired = this._selectAttention(ch);
@@ -3109,6 +3194,7 @@ export class CharacterRuntime {
     };
     // Head: local world axes, clamped to neck range; the seated pelvis is never
     // touched here, so a seated person cannot swivel on the cushion.
+    if (!applyPose) return;
     const yaw = Math.max(-0.72, Math.min(0.72, ch.gazeHead.yaw));
     const pitch = Math.max(-0.42, Math.min(0.42, ch.gazeHead.pitch));
     head.getWorldQuaternion(_headQ);
@@ -3136,9 +3222,16 @@ export class CharacterRuntime {
     }
     const variant = Number.isFinite(ch.idlePostureVariant) ? ch.idlePostureVariant : ((ch.id * 37 + (ch.seed || 1) * 13) % 3);
     const weight = 0.012 + variant * 0.007;
-    const t = this.time + (ch.id || 1) * 1.37;
-    const roll = Math.sin(t * 0.23) * weight + Math.sin(t * 0.61 + 1.1) * weight * 0.32;
-    const breath = Math.sin(t * 0.41 + 0.7) * weight * 0.45;
+    // Per-person idle style (ticket ee59505c): rate, phase and sway differ so
+    // same-model colleagues never breathe or shift weight in lockstep.
+    const idleV = ch.variation && ch.variation.idle ? ch.variation.idle : null;
+    const rate = idleV ? idleV.rate : 1;
+    const phaseOff = idleV ? idleV.phase : 0;
+    const swayK = idleV ? idleV.sway : 1;
+    const breathK = idleV ? idleV.breath : 1;
+    const t = this.time * rate + (ch.id || 1) * 1.37 + phaseOff;
+    const roll = (Math.sin(t * 0.23) * weight + Math.sin(t * 0.61 + 1.1) * weight * 0.32) * swayK;
+    const breath = Math.sin(t * 0.41 + 0.7) * weight * 0.45 * breathK;
     const spine = ch.bones && (ch.bones.Bip01_Spine1 || ch.bones.Bip01_Spine);
     const head = ch.bones && (ch.bones.Head || ch.bones.Bip01_Head);
     if (spine) {
@@ -3514,6 +3607,7 @@ export class CharacterRuntime {
     // advance by the same fixed simulation step regardless of render cadence,
     // LOD divisor or whether fast-forward simulation is running.
     for (const ch of this.list) {
+      if (ch.spawned === false) continue;
       ch.animationAccum = (ch.animationAccum || 0) + h;
       if (ch.anim) ch.anim.tickOneShot(h);
       if (ch.pendingDialogue && !ch.dialogueActive && ch.anim && !ch.anim.busy()) {
@@ -3521,23 +3615,36 @@ export class CharacterRuntime {
         this._enterDialogueNow(ch, d.faceX, d.faceZ);
       }
     }
+    const aiBudget = Math.max(1, (this.crowdBudget || crowdBudget(this.profile ? this.profile.id : 'low')).maxAiUpdates || 16);
+    const due = [];
     for (const ch of this.list) {
+      if (ch.spawned === false) continue;
       if (ch.isPlayer || !ch.sm || ch.dialogueActive) continue;
       ch.aiAccum = (ch.aiAccum || 0) + h;
-      const interval = h * Math.max(1, ch.lodDiv || 1);
+      const interval = h * Math.max(1, ch.lodDiv || 1, ch.aiDiv || 1);
       if (ch.aiAccum + 1e-9 < interval) continue;
+      due.push(ch);
+    }
+    if (due.length > aiBudget) {
+      due.sort((a, b) => (b.crowdPriority || 0) - (a.crowdPriority || 0) || a.id - b.id);
+      this.crowdStats.aiSkipped += due.length - aiBudget;
+    }
+    const updateCount = Math.min(due.length, aiBudget);
+    for (let i = 0; i < updateCount; i++) {
+      const ch = due[i];
       const elapsed = ch.aiAccum;
       ch.aiAccum = 0;
       ch.sm.update(elapsed);
       if (ch.motionStats) ch.motionStats.aiUpdates++;
+      this.crowdStats.aiUpdates++;
     }
     if (p) this._movePlayer(h);
     if (this.crowd) this.crowd.update(h);
-    for (const ch of this.list) if (!ch.isPlayer) this._applyCrowdMovement(ch, h);
+    for (const ch of this.list) if (!ch.isPlayer && ch.spawned !== false) this._applyCrowdMovement(ch, h);
     this.physics.step();
     this.fixedSteps++;
     this._updateDynamicObstacles(h);
-    for (const ch of this.list) if (!ch.isPlayer) this._postStep(ch, h);
+    for (const ch of this.list) if (!ch.isPlayer && ch.spawned !== false) this._postStep(ch, h);
     this._tickBrains(h);
     this._updatePerception();
     this._updateInteractions();
@@ -3555,9 +3662,18 @@ export class CharacterRuntime {
     const step = this.brainAccum;
     this.brainAccum = 0;
     const planner = plannerInfo().configured;
+    const budget = this.crowdBudget || crowdBudget(this.profile ? this.profile.id : 'low');
+    const farInterval = budget.brainFarInterval || 0.9;
     for (const ch of this.list) {
-      if (!ch.brain) continue;
+      if (!ch.brain || ch.spawned === false) continue;
+      // Far-tier brains think less often (low-frequency behaviour update).
+      if ((ch.aiDiv || 1) >= 3 && this.time - (ch.lastBrainAt || -999) < farInterval) {
+        this.crowdStats.brainSkipped++;
+        continue;
+      }
+      ch.lastBrainAt = this.time;
       ch.brain.tick(step, { time: this.time });
+      this.crowdStats.brainTicks++;
       if (planner && this.time - (ch.lastPlanTry || 0) > 90) {
         ch.lastPlanTry = this.time;
         this.planCalls++;
@@ -3948,6 +4064,7 @@ export class CharacterRuntime {
 
   _applyCrowdMovement(ch, h) {
     if (ch.warpStep) { ch.warpStep = false; return; }
+    if (ch.spawned === false) return;
     if (ch.reaction && ch.reaction.blocksFootPlant()) {
       ch.speed = 0; ch.pvx = 0; ch.pvz = 0;
       return;
@@ -4189,6 +4306,7 @@ export class CharacterRuntime {
     // Stuck detection tries a deterministic nearby reachable waypoint and keeps
     // the character visible in place when no safe replan is available. The
     // recovery is a bounded step, never a teleport; the reason names the blocker.
+    if (ch.spawned === false) return;
     if (ch.reaction && ch.reaction.active) {
       ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
       return;
@@ -4326,8 +4444,13 @@ export class CharacterRuntime {
 
   _updatePerception() {
     const p = this.player; if (!p) return;
+    const view = this.viewContext;
+    const entries = [];
     for (const ch of this.list) {
-      if (ch.isPlayer) continue;
+      if (ch.isPlayer) {
+        entries.push({ id: ch.id, isPlayer: true, x: ch.x, z: ch.z, height: ch.height, employee: false, forced: true });
+        continue;
+      }
       const dx = p.x - ch.x, dz = p.z - ch.z;
       const d = Math.hypot(dx, dz);
       const fx = Math.sin(ch.yaw), fz = Math.cos(ch.yaw);
@@ -4335,34 +4458,64 @@ export class CharacterRuntime {
       ch.playerDistance = d;
       ch.playerVisible = d < 8 && this._hasLineOfSight(ch, p);
       ch.seesPlayer = ch.playerVisible && d < 2.6 && dot > 0.25;
+    }
+    for (const ch of this.list) {
+      if (ch.spawned === false) {
+        ch.crowdTier = 'far'; ch.lodDiv = 3; ch.aiDiv = 3;
+        ch.crowdFace = 'off'; ch.facialOn = false;
+        ch.crowdAnimation = false; ch.crowdPhysics = false; ch.crowdProxy = false;
+        ch.crowdPriority = 0; ch.cameraDistance = null;
+        continue;
+      }
+      if (ch.isPlayer) continue;
+      const d = Number.isFinite(ch.playerDistance) ? ch.playerDistance : Math.hypot(p.x - ch.x, p.z - ch.z);
       const state = ch.sm ? ch.sm.currentName : '';
       const contactTransition = ['sitDown', 'standUp', 'Turn', 'turnToSeat'].includes(state);
       const planted = !!(ch.footContacts && ((ch.footContacts.L && ch.footContacts.L.locked) || (ch.footContacts.R && ch.footContacts.R.locked)));
-      // Keep conversational, seated-transition and contact work at full rate;
-      // far-field scheduling accumulates elapsed time rather than using a frame
-      // or step-index remainder. Camera distance and screen centrality are part
-      // of the priority, so a close shot of a distant person stays at full rate.
-      const view = this.viewContext;
-      let cameraDist = Infinity, onScreen = false;
-      if (view) {
-        const vx = ch.x - view.x, vz = ch.z - view.z;
-        cameraDist = Math.hypot(vx, vz);
-        const len = cameraDist || 1;
-        const dot = (vx * view.fx + vz * view.fz) / len;
-        const angular = (ch.height || 1.78) / Math.max(0.6, cameraDist);
-        onScreen = dot > 0.55 && angular > 0.10;
-      }
-      ch.cameraDistance = cameraDist;
-      const near = ch.dialogueActive || contactTransition || planted || ch.pendingDialogue ||
-        d <= 8 || cameraDist <= 6 || (onScreen && cameraDist <= 9);
-      const far = d > 15 && cameraDist > 12;
-      ch.lodDiv = near ? 1 : (far ? 3 : 2);
+      // Foot-plant contact is only visible close up; a far walker becomes a
+      // proxy silhouette instead of forcing the full model.
+      let camDist = Infinity;
+      if (view) { const vx = ch.x - view.x, vz = ch.z - view.z; camDist = Math.hypot(vx, vz); }
+      const plantedForced = planted && (d <= 10 || camDist <= 10);
+      // Keep conversational, seated-transition, contact work, interactions and
+      // reactions at full rate; far-field scheduling accumulates elapsed time
+      // rather than using a frame or step-index remainder (ticket 8faf7b14).
+      const forced = !!(ch.dialogueActive || contactTransition || plantedForced || ch.pendingDialogue ||
+        ch.smartInteraction || (ch.reaction && (ch.reaction.active || ch.reaction.blocksFootPlant())));
+      entries.push({ id: ch.id, isPlayer: false, x: ch.x, z: ch.z, height: ch.height, employee: !!ch.employee, forced });
     }
+    const result = evaluateCrowd(entries, {
+      profileId: this.profile ? this.profile.id : 'low',
+      budgets: this.crowdBudget,
+      view: view ? { x: view.x, z: view.z, fx: view.fx, fz: view.fz } : null,
+      player: { x: p.x, z: p.z }
+    });
+    const byId = new Map(result.assignments.map((a) => [a.id, a]));
+    const counts = { near: 0, medium: 0, far: 0 };
+    for (const ch of this.list) {
+      if (ch.spawned === false) continue;
+      const a = byId.get(ch.id);
+      if (!a) continue;
+      ch.cameraDistance = a.cameraDist === null ? Infinity : a.cameraDist;
+      ch.crowdTier = a.tier;
+      ch.lodDiv = a.lodDiv; ch.aiDiv = a.aiDiv;
+      ch.crowdFace = a.facial; ch.facialOn = a.facial !== 'off';
+      ch.crowdAnimation = a.animation; ch.crowdPhysics = a.physics;
+      ch.crowdProxy = a.proxy; ch.crowdForced = a.forced;
+      ch.crowdPriority = a.priority;
+      if (!ch.isPlayer) counts[a.tier]++;
+    }
+    this.crowdStats.near = counts.near;
+    this.crowdStats.medium = counts.medium;
+    this.crowdStats.far = counts.far;
+    this.crowdStats.spawned = this.list.filter((c) => !c.isPlayer && c.spawned !== false).length;
+    this.crowdStats.despawned = this.list.filter((c) => c.spawned === false).length;
   }
 
   _updateInteractions() {
     let active = 0;
     for (const ch of this.list) {
+      if (ch.spawned === false) continue;
       const it = ch.interaction; if (!it) continue;
       active++;
       if (it.kind === 'workstation' || it.kind === 'stage') {
@@ -4394,6 +4547,7 @@ export class CharacterRuntime {
     const alpha = interpolate ? Math.max(0, Math.min(1, this.accum / PHYS.fixedDt)) : 1;
     for (const ch of this.list) {
       if (!ch.group) continue;
+      if (ch.spawned === false) { ch.group.visible = false; ch.proxyActive = false; continue; }
       ch.rootCorrection = null;
       const prev = ch.previousPosition || ch;
       const renderX = prev.x + (ch.x - prev.x) * alpha;
@@ -4463,7 +4617,37 @@ export class CharacterRuntime {
         ch.seat.phase = occ ? 'seated' : (res ? (state === 'sitDown' ? 'sitting' : state === 'standUp' ? 'standing' : 'reserved') : 'free');
       }
     }
+    this._syncCrowdProxy();
     this._syncInteractionProps();
+  }
+
+  /* Far-tier bodies are drawn as one instanced silhouette mesh instead of
+     their skinned models (ticket ee59505c). A character returning to near or
+     medium gets its full model back on the same frame. */
+  _syncCrowdProxy() {
+    const proxy = this.crowdProxy;
+    if (!proxy) return;
+    proxy.begin();
+    let count = 0;
+    for (const ch of this.list) {
+      if (!ch.group) continue;
+      if (ch.spawned === false) { ch.proxyActive = false; ch.group.visible = false; continue; }
+      const far = !ch.isPlayer && ch.crowdTier === 'far' && ch.crowdProxy;
+      if (far) {
+        if (ch.group.visible) ch.group.visible = false;
+        const sc = (ch.height || 1.78) / 1.78;
+        const y = Number.isFinite(ch.renderY) ? ch.renderY : 0;
+        if (proxy.add(ch.renderX ?? ch.x, y, ch.renderZ ?? ch.z, ch.renderYaw ?? ch.yaw ?? 0, sc)) {
+          count++;
+          ch.proxyActive = true;
+        } else ch.proxyActive = false;
+      } else {
+        if (!ch.group.visible) ch.group.visible = true;
+        ch.proxyActive = false;
+      }
+    }
+    proxy.end();
+    this.crowdStats.proxyCount = count;
   }
 
   /* Carried prop lifecycle tied to the hand and the real desk surface. */
@@ -4760,6 +4944,10 @@ export class CharacterRuntime {
         locoBlend: ch.anim && ch.anim.blendInfo ? ch.anim.blendInfo() : null,
         crouched: !!ch.crouched, jumpY: +(ch.jumpY || 0).toFixed(3),
         smartInteraction: ch.smartInteraction ? this.interactionSnapshot(ch.smartInteraction) : null,
+        crowdTier: ch.crowdTier || null,
+        spawned: ch.spawned !== false,
+        proxy: !!ch.proxyActive,
+        variation: ch.variation ? ch.variation.signatureHash : null,
         reaction: ch.reaction ? {
           state: ch.reaction.state, active: ch.reaction.active,
           torso: +ch.reaction.torso.x.toFixed(3), head: +ch.reaction.head.x.toFixed(3),
@@ -5053,9 +5241,154 @@ export class CharacterRuntime {
     };
   }
 
+  /* Crowd LOD, simulation budgets, spawn/despawn density and variation
+     (ticket ee59505c). `setCrowdDensity` thins or restores the cast
+     deterministically (employees first), never touching the workforce data. */
+  setCrowdDensity(density) {
+    const d = Math.max(0.15, Math.min(1, Number.isFinite(density) ? density : 1));
+    this.crowdDensity = d;
+    const npcs = this.list.filter((c) => !c.isPlayer);
+    const plan = densityPlan(npcs.map((c) => ({
+      id: c.id, employee: !!c.employee, priority: c.crowdPriority || 0
+    })), d);
+    const keep = new Set(plan.spawnIds);
+    let changed = 0;
+    for (const ch of npcs) {
+      const shouldSpawn = keep.has(ch.id);
+      if (shouldSpawn && ch.spawned === false) { if (this._spawnChar(ch)) changed++; }
+      else if (!shouldSpawn && ch.spawned !== false) { if (this._despawnChar(ch)) changed++; }
+    }
+    if (changed) this.densityChanges++;
+    return {
+      density: d, total: npcs.length,
+      active: npcs.filter((c) => c.spawned !== false).length,
+      despawned: npcs.filter((c) => c.spawned === false).length,
+      changed
+    };
+  }
+
+  _despawnChar(ch) {
+    if (!ch || ch.isPlayer || ch.spawned === false) return false;
+    if (ch.smartInteraction) this.cancelInteraction(ch, 'despawn', { keepAnim: true });
+    if (ch.seat) {
+      if (ch.seat.occupiedBy === ch) ch.seat.occupiedBy = null;
+      if (ch.seat.reservedBy === ch) ch.seat.reservedBy = null;
+      if (!ch.seat.occupiedBy && !ch.seat.reservedBy) ch.seat.phase = 'free';
+      ch.despawnSeat = ch.seat;
+      ch.seat = null;
+    }
+    if (ch.agent && this.crowd) { try { this.crowd.removeAgent(ch.agent); } catch (e) { /* noop */ } }
+    ch.agent = null;
+    if (ch.actor) { try { this.physics.removeCharacter(ch.actor); } catch (e) { /* noop */ } }
+    ch.actor = null;
+    ch.spawned = false;
+    ch.spawnedX = ch.x; ch.spawnedZ = ch.z; ch.spawnedYaw = ch.yaw;
+    ch.speed = 0; ch.pvx = 0; ch.pvz = 0; ch.goal = null; ch.hold = false; ch.navReenter = null;
+    ch.crowdTier = 'far'; ch.crowdProxy = false; ch.proxyActive = false;
+    ch.crowdAnimation = false; ch.crowdPhysics = false; ch.crowdFace = 'off'; ch.facialOn = false;
+    ch.lodDiv = 3; ch.aiDiv = 3; ch.animationAccum = 0;
+    if (ch.group) ch.group.visible = false;
+    if (ch.reaction) ch.reaction.reset();
+    return true;
+  }
+
+  _spawnChar(ch) {
+    if (!ch || ch.spawned !== false) return false;
+    const hx = Number.isFinite(ch.spawnedX) ? ch.spawnedX : (ch.home ? ch.home.x : ch.x);
+    const hz = Number.isFinite(ch.spawnedZ) ? ch.spawnedZ : (ch.home ? ch.home.z : ch.z);
+    const n = this.nav.nearestPoint(hx, hz);
+    const px = n.success ? n.point.x : hx, pz = n.success ? n.point.z : hz;
+    ch.actor = this.physics.addCharacter(ch.id, { x: px, z: pz, radius: ch.radius, height: ch.height });
+    ch.x = px; ch.z = pz;
+    ch.previousPosition = { x: px, z: pz }; ch.previousBodyY = PHYS.groundOffset;
+    ch.previousYaw = ch.yaw;
+    if (this.crowd) {
+      ch.agent = this.crowd.addAgent({ x: px, y: 0, z: pz }, {
+        radius: Math.max(0.3, ch.radius), height: ch.height, maxAcceleration: 5.0,
+        maxSpeed: (ch.spec && ch.spec.speed) || 1.3, collisionQueryRange: 1.3,
+        pathOptimizationRange: 2.0, separationWeight: 1.0
+      });
+    }
+    ch.spawned = true; ch.hold = false; ch.goal = null; ch.detour = null;
+    // Reclaim the seat the body held before it was despawned when nobody else
+    // took it meanwhile, so restored desk workers walk back and sit down again.
+    if (ch.despawnSeat && !ch.seat && !ch.despawnSeat.occupiedBy && !ch.despawnSeat.reservedBy) {
+      ch.seat = ch.despawnSeat;
+      ch.home = { x: ch.seat.approach.x, z: ch.seat.approach.z, ry: ch.seat.ry };
+    }
+    ch.despawnSeat = null;
+    ch.stuckTime = 0; ch.lastX = px; ch.lastZ = pz; ch.yieldInfo = { blocking: null, side: 0, action: 'clear', since: this.time };
+    ch.animationAccum = 0; ch.aiAccum = 0;
+    ch.crowdTier = 'medium'; ch.crowdAnimation = true; ch.crowdPhysics = true; ch.crowdFace = 'full'; ch.facialOn = true;
+    if (ch.group) { ch.group.visible = true; ch.group.position.set(px, 0, pz); ch.group.rotation.y = ch.yaw; }
+    if (ch.anim) { if (ch.anim.play) ch.anim.play('Idle', 0.15); }
+    if (ch.sm) {
+      const cur = ch.sm.currentName || 'commute';
+      const seatless = ch.sm.states.toSeat ? 'commute' : (ch.sm.states.atStage ? 'commute' : (ch.spec && ch.spec.activity === 'walk' ? 'patrol' : 'commute'));
+      if (['sitDown', 'seated', 'standUp', 'turnToSeat', 'toSeat', 'atStation', 'converse', 'replan'].includes(cur) && ch.sm.states[seatless]) {
+        ch.sm.go(seatless, true);
+      }
+    }
+    this._placeAgent(ch);
+    ch.warpStep = true;
+    return true;
+  }
+
+  crowdReport() {
+    const profileId = this.profile ? this.profile.id : 'low';
+    const rows = this.list.map((ch) => ({
+      id: ch.id, role: ch.role, isPlayer: !!ch.isPlayer, employee: !!ch.employee,
+      spawned: ch.spawned !== false,
+      tier: ch.isPlayer ? 'near' : (ch.crowdTier || 'medium'),
+      forced: !!ch.crowdForced,
+      lodDiv: ch.lodDiv || 1, aiDiv: ch.aiDiv || 1,
+      facial: ch.crowdFace || 'full', animation: ch.crowdAnimation !== false,
+      physics: ch.crowdPhysics !== false, proxy: !!ch.proxyActive,
+      hidden: !!(ch.group && ch.group.visible === false && ch.spawned !== false),
+      variation: ch.variation ? variationSummary(ch.variation) : null
+    }));
+    const summary = summarizeCrowd(rows, {
+      profileId, budgets: this.crowdBudget, density: this.crowdDensity,
+      proxyTris: this.crowdProxy ? this.crowdProxy.triangles : 0
+    });
+    return Object.assign(summary, {
+      stats: Object.assign({}, this.crowdStats),
+      tiers: CROWD_TIER_SPECS,
+      tierOrder: CROWD_TIERS.slice(),
+      budgets: CROWD_BUDGETS,
+      variation: this.variationReport(),
+      rows
+    });
+  }
+
+  variationReport() {
+    const rows = this.list.filter((ch) => !ch.isPlayer && ch.variation).map((ch) => {
+      const s = variationSummary(ch.variation);
+      s.id = ch.id;
+      s.profile = ch.profile ? ch.profile.id : null;
+      s.model = ch.rbModel || null;
+      s.voiceKey = s.voice ? [s.voice.style, Number(s.voice.pitch).toFixed(2), Number(s.voice.rate).toFixed(2)].join(':') : null;
+      return s;
+    });
+    const rep = summarizeVariation(rows, rows.length);
+    rep.models = new Set(rows.map((r) => r.model)).size;
+    rep.rows = rows.map((r) => ({
+      id: r.id, profile: r.profile, model: r.model, signature: r.signature, hash: r.hash,
+      height: r.height, build: r.build, torso: r.torso, arms: r.arms,
+      hair: r.hair, suit: r.suit, skin: r.skin, accent: r.accent,
+      accessories: r.accessories.slice(), resting: r.resting,
+      gaitPhase: r.gaitPhase, gaitCadence: r.gaitCadence,
+      idlePhase: r.idlePhase, idleRate: r.idleRate, idleVariant: r.idleVariant,
+      gestureStyle: r.gestureStyle, gestureRate: r.gestureRate,
+      voice: r.voice, voiceKey: r.voiceKey
+    }));
+    return rep;
+  }
+
   applyProfile(profile) {
     this.profile = profile;
     if (!profile) return;
+    this.crowdBudget = crowdBudget(profile.id);
     // Shadow casting follows the profile for the characters that are alive.
     let cast = 0;
     for (const ch of this.list) {

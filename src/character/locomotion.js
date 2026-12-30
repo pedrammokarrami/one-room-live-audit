@@ -261,12 +261,21 @@ export class LocomotionController {
         const phase = ((prev.time || 0) / prevDur) % 1;
         next.time = (((phase % 1) + 1) % 1) * dur;
       } else {
-        next.time = (((id * 0.371 + (this.char.seed || 1) * 0.193 + state.length * 0.117) % 1) * dur + dur) % dur;
+        // Per-person variation (ticket ee59505c) replaces the id-based loop
+        // phase with a unique phase offset so same-model colleagues never step
+        // in lockstep; without variation the original deterministic phase holds.
+        const gv = this.char && this.char.variation && this.char.variation.gait;
+        const basePhase = gv && Number.isFinite(gv.phase)
+          ? gv.phase
+          : (id * 0.371 + (this.char.seed || 1) * 0.193 + state.length * 0.117) % 1;
+        next.time = (((basePhase % 1) + 1) % 1) * dur;
       }
       const isGait = !!(gaitState && gaitState.cadence);
+      const gv = this.char && this.char.variation ? this.char.variation : null;
+      const gestureK = gv && gv.gesture && ['Present', 'Interact', 'Wave', 'Point', 'Talk'].includes(state) ? (gv.gesture.rate || 1) : 1;
       const rate = isGait || state === 'Type' || state === 'SitType'
         ? 1
-        : 0.93 + (((id * 7 + (this.char.seed || 1) * 3 + state.length) % 9) * 0.0175);
+        : (gv && gv.gait ? (gv.gait.rate || 1) : 0.93 + (((id * 7 + (this.char.seed || 1) * 3 + state.length) % 9) * 0.0175)) * gestureK;
       next.setEffectiveTimeScale(rate);
       next.fadeIn(fade).play();
     }
@@ -297,7 +306,8 @@ export class LocomotionController {
     if (act) {
       const st = LOCOMOTION_STATES[this.current];
       if (st && st.cadence) {
-        const cad = this.cadenceFor(this.current);
+        const gv = this.char && this.char.variation && this.char.variation.gait;
+        const cad = this.cadenceFor(this.current) * (gv && Number.isFinite(gv.cadence) ? gv.cadence : 1);
         const warp = st.warp || [0.5, 1.6];
         act.setEffectiveTimeScale(THREE.MathUtils.clamp(this.speed / Math.max(0.1, cad), warp[0], warp[1]));
       }

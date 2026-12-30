@@ -20,7 +20,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
 
   const r = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
-    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), expressions: L.expressions(), faceTest: L.expressionTest(), reactionTest: L.reactionTest(), reactionPresets: L.reactionPresets(), snap: L.snapshot() };
+    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), expressions: L.expressions(), faceTest: L.expressionTest(), reactionTest: L.reactionTest(), reactionPresets: L.reactionPresets(), crowdTest: L.crowdTest(), crowdTiers: L.crowdTiers(), crowdBudgets: L.crowdBudgets(), crowdSim: L.crowdSim(16, 'low'), variation: L.variation(), snap: L.snapshot() };
   });
   expect(pageErrors.filter(Boolean)).toEqual([]);
   expect(r.info.format).toBe('metahuman-glb');
@@ -33,7 +33,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(r.audit.checks).toBeGreaterThanOrEqual(15);
   const byId = {};
   for (const row of r.audit.rows) byId[row.id] = row;
-  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17', 'RIG-18', 'RIG-19']) {
+  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17', 'RIG-18', 'RIG-19', 'RIG-20']) {
     expect(byId[id], id + ' row').toBeTruthy();
     expect(byId[id].status, id + ': ' + byId[id].detail).toBe('PASS');
   }
@@ -161,6 +161,42 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(Math.abs(reactUi.stood.fallAngle)).toBeLessThan(0.02);
   expect(reactUi.reset.rootY).toBe(0);
   expect(reactUi.full.finite).toBe(true);
+
+  // Crowd LOD, budgets, density and variation (ticket ee59505c).
+  expect(r.crowdTest.checks.length).toBeGreaterThanOrEqual(4);
+  expect(r.crowdTest.fail).toBe(0);
+  expect(r.crowdTest.pass).toBe(r.crowdTest.checks.length);
+  for (const id of ['CROWD-01', 'CROWD-02', 'CROWD-03', 'CROWD-04']) {
+    const row = r.crowdTest.checks.find((c) => c.id === id);
+    expect(row, id + ' check').toBeTruthy();
+    expect(row.pass, id + ': ' + row.detail).toBe(true);
+  }
+  expect(Object.keys(r.crowdTiers).sort()).toEqual(['far', 'medium', 'near']);
+  expect(r.crowdTiers.near.lodDiv).toBe(1);
+  expect(r.crowdTiers.medium.lodDiv).toBe(2);
+  expect(r.crowdTiers.far.lodDiv).toBe(3);
+  expect(r.crowdTiers.far.proxy).toBe(true);
+  expect(r.crowdTiers.far.animation).toBe(false);
+  expect(r.crowdTiers.far.physics).toBe(false);
+  expect(Object.keys(r.crowdBudgets).sort()).toEqual(['high', 'low', 'medium']);
+  expect(r.crowdBudgets.low.maxNpc).toBeLessThan(r.crowdBudgets.medium.maxNpc);
+  expect(r.crowdBudgets.medium.maxNpc).toBeLessThan(r.crowdBudgets.high.maxNpc);
+  expect(r.crowdBudgets.low.nearLimit).toBeLessThanOrEqual(r.crowdBudgets.low.maxNpc);
+  expect(r.crowdSim.counts.near).toBeLessThanOrEqual(r.crowdSim.budget.nearLimit);
+  expect(r.crowdSim.counts.medium).toBeLessThanOrEqual(r.crowdSim.budget.mediumLimit);
+  expect(r.crowdSim.proxies).toBe(r.crowdSim.counts.far);
+  expect(r.crowdSim.withinBudget).toBe(true);
+  expect(r.variation.models).toBe(10);
+  expect(new Set(r.variation.rows.map((v) => v.signature)).size).toBe(10);
+  for (const v of r.variation.rows) {
+    expect(v.voice && Number.isFinite(v.voice.pitch), v.model + ' voice').toBe(true);
+    expect(v.gaitPhase).toBeGreaterThanOrEqual(0);
+    expect(v.gaitPhase).toBeLessThan(1);
+    expect(v.idlePhase).toBeGreaterThanOrEqual(0);
+    expect(v.accessories.length).toBeGreaterThan(0);
+  }
+  expect(await page.locator('#clCrowd .cl-crowd-row').count()).toBe(3);
+  expect(await page.locator('#clVariation .cl-var-row').count()).toBe(10);
   const faceUi = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
     const ok = L.showExpression('laughing');

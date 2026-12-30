@@ -13,6 +13,8 @@ import { RocketboxCast } from '../character/rocketbox.js';
 import { INTERACTION_SPECS, INTERACTION_CLIPS } from '../character/interactions/smart-objects.js';
 import { EXPRESSION_SHAPES, EMOTION_PRESETS } from '../metahuman/face.js';
 import { ReactionPhysics, HIT_PRESETS } from '../character/reaction-physics.js';
+import { CROWD_TIERS, CROWD_TIER_SPECS, CROWD_BUDGETS, crowdBudget, evaluateCrowd, densityPlan, summarizeCrowd } from '../character/crowd-lod.js';
+import { variationFor, variationSummary, summarizeVariation } from '../character/variation.js';
 
 const errors = [];
 function reportError(e) {
@@ -34,7 +36,7 @@ const ORBIT_DEFAULT = Object.assign({}, orbit);
 
 let renderer = null, scene = null, camera = null, canvas = null;
 let cast = null, char = null, skeletonHelper = null, castInfo = null;
-let auditData = null, modelRows = [], clipRows = [], interactionRows = [], faceRows = [], faceTest = null, reactionTest = null;
+let auditData = null, modelRows = [], clipRows = [], interactionRows = [], faceRows = [], faceTest = null, reactionTest = null, crowdTest = null, crowdRows = [];
 let labFaceCtx = null;
 const LAB_REACTION_MASK = { torso: 1, head: 1, arms: 1, legs: 0, props: 1 };
 let lastT = 0, frameAcc = 0, frameCount = 0;
@@ -303,6 +305,9 @@ function buildAudit() {
   add('RIG-19', 'Hit reactions, fall recovery and secondary motion',
     !!(reactionTest && reactionTest.checks && reactionTest.checks.length >= 4 && reactionTest.fail === 0),
     reactionTest && reactionTest.checks ? reactionTest.pass + '/' + reactionTest.checks.length + ' physics checks (' + reactionTest.checks.map((c) => c.id + '=' + (c.pass ? 'PASS' : 'FAIL')).join(', ') + ') · ' + Object.keys(HIT_PRESETS).length + ' hit presets · ragdoll-lite fall/get-up with floor clearance · spring secondary motion' : 'reaction test unavailable');
+  add('RIG-20', 'Crowd LOD tiers, budgets, density and variation',
+    !!(crowdTest && crowdTest.checks && crowdTest.checks.length >= 4 && crowdTest.fail === 0),
+    crowdTest && crowdTest.checks ? crowdTest.pass + '/' + crowdTest.checks.length + ' crowd checks (' + crowdTest.checks.map((c) => c.id + '=' + (c.pass ? 'PASS' : 'FAIL')).join(', ') + ') · ' + CROWD_TIERS.length + ' LOD tiers (' + CROWD_TIERS.join('/') + ') · budget ceilings per quality profile · density spawn/despawn · unique per-person variation and anti-synchronised phases' : 'crowd test unavailable');
 
   const pass = rows.filter((r) => r.status === 'PASS').length;
   const fail = rows.filter((r) => r.status !== 'PASS').length;
@@ -668,6 +673,119 @@ function runReactionTest() {
   return { checks, pass, fail: checks.length - pass };
 }
 
+/* ---------------- crowd LOD, budgets, density and variation --------------- */
+const CROWD_SUITS = ['#2c3a46', '#28324a', '#3c4650', '#5a3340', '#1c222c', '#3f4a3c', '#4a3a2c', '#22314d', '#3a444c', '#47423c'];
+
+function syntheticPerson(index, protoName) {
+  return {
+    id: 'crowd-' + index,
+    seed: index + 1,
+    model: protoName,
+    employee: index % 3 === 0,
+    persona: {
+      model: protoName, height: 1.72 + (index % 5) * 0.02, build: 1, torso: 1, arms: 1,
+      skin: '#c99a76', hair: '#2a2018', suit: CROWD_SUITS[index % CROWD_SUITS.length],
+      accent: '#8ea8ff', accessories: ['badge']
+    }
+  };
+}
+
+/* Automated crowd LOD / budget / variation checks using the real pure modules
+   that drive the room (ticket ee59505c). */
+function runCrowdTest() {
+  const checks = [];
+  const add = (id, label, pass, detail) => checks.push({ id, label, pass: !!pass, detail: String(detail) });
+  const protoNames = cast.protos.map((p) => p.name);
+  const names = protoNames.length ? protoNames : ['Business_Male_01'];
+
+  // CROWD-01: three tiers, distance rules, tier specs and profile budgets.
+  const cam = { x: 0, z: 0, fx: 0, fz: -1 };
+  const player = { x: 0, z: 0 };
+  const entries = [
+    { id: 1, x: 0, z: -2, height: 1.78, forced: false },
+    { id: 2, x: 0, z: -11, height: 1.78, forced: false },
+    { id: 3, x: 0, z: -20, height: 1.78, forced: false },
+    { id: 4, x: 0, z: -20, height: 1.78, forced: true }
+  ];
+  const ev = evaluateCrowd(entries, { profileId: 'low', view: cam, player });
+  const byId = {};
+  for (const a of ev.assignments) byId[a.id] = a;
+  const nearSpec = CROWD_TIER_SPECS.near, medSpec = CROWD_TIER_SPECS.medium, farSpec = CROWD_TIER_SPECS.far;
+  const budgetsOrdered = CROWD_BUDGETS.low.nearLimit < CROWD_BUDGETS.medium.nearLimit &&
+    CROWD_BUDGETS.medium.nearLimit < CROWD_BUDGETS.high.nearLimit &&
+    CROWD_BUDGETS.low.maxNpc < CROWD_BUDGETS.medium.maxNpc && CROWD_BUDGETS.medium.maxNpc < CROWD_BUDGETS.high.maxNpc;
+  const tierOk = byId[1].tier === 'near' && byId[2].tier === 'medium' && byId[3].tier === 'far' && byId[4].tier === 'near' &&
+    nearSpec.lodDiv === 1 && medSpec.lodDiv === 2 && farSpec.lodDiv === 3 &&
+    nearSpec.animation && medSpec.animation && !farSpec.animation && !farSpec.physics && farSpec.proxy === true &&
+    medSpec.facial === 'limited' && farSpec.facial === 'low' && nearSpec.proxy === false &&
+    budgetsOrdered;
+  add('CROWD-01', 'Three LOD tiers and budget table', tierOk,
+    'near/medium/far from distance+camera (' + byId[1].tier + '/' + byId[2].tier + '/' + byId[3].tier + ', forced ' + byId[4].tier + ') · lodDiv ' + nearSpec.lodDiv + '/' + medSpec.lodDiv + '/' + farSpec.lodDiv +
+    ' · far proxy ' + farSpec.proxy + ', animation ' + farSpec.animation + ', physics ' + farSpec.physics + ' · budgets low/medium/high nearLimit ' +
+    CROWD_BUDGETS.low.nearLimit + '/' + CROWD_BUDGETS.medium.nearLimit + '/' + CROWD_BUDGETS.high.nearLimit + ', maxNpc ' +
+    CROWD_BUDGETS.low.maxNpc + '/' + CROWD_BUDGETS.medium.maxNpc + '/' + CROWD_BUDGETS.high.maxNpc);
+
+  // CROWD-02: tier budget caps demote surplus bodies, forced bodies stay near.
+  const many = [];
+  for (let i = 0; i < 20; i++) many.push({ id: 100 + i, x: 0, z: -(2 + i * 0.1), height: 1.78, forced: i === 0 });
+  const evCap = evaluateCrowd(many, { profileId: 'low', view: cam, player });
+  const capCounts = evCap.counts;
+  const medOverflow = [];
+  for (let i = 0; i < 20; i++) medOverflow.push({ id: 200 + i, x: 0, z: -11, height: 1.78, forced: false });
+  const evMed = evaluateCrowd(medOverflow, { profileId: 'low', view: cam, player });
+  const lowB = crowdBudget('low');
+  const optionalNear = evCap.assignments.filter((a) => a.tier === 'near' && !a.forced).length;
+  const capOk = optionalNear <= lowB.nearLimit && capCounts.near <= lowB.nearLimit + 1 &&
+    evCap.assignments.find((a) => a.id === 100).tier === 'near' &&
+    evCap.assignments.some((a) => a.demoted === 'near-budget') &&
+    evMed.counts.medium <= lowB.mediumLimit && evMed.counts.far >= 1 && evMed.assignments.some((a) => a.demoted === 'medium-budget');
+  add('CROWD-02', 'Per-profile tier budget caps', capOk,
+    '20 near-priority bodies on LOW: near ' + capCounts.near + ' (limit ' + lowB.nearLimit + '), medium ' + capCounts.medium + ', far ' + capCounts.far +
+    ' · forced body kept near · 20 medium bodies: medium ' + evMed.counts.medium + ' (limit ' + lowB.mediumLimit + '), far ' + evMed.counts.far);
+
+  // CROWD-03: density spawn/despawn plan is deterministic and keeps employees.
+  const people = [];
+  for (let i = 0; i < 16; i++) people.push({ id: 300 + i, employee: i < 10, priority: 16 - i });
+  const planHalf = densityPlan(people, 0.5);
+  const planFull = densityPlan(people, 1);
+  const planAgain = densityPlan(people, 0.5);
+  const employeeSet = new Set(people.filter((p) => p.employee).map((p) => p.id));
+  const keptEmployees = planHalf.spawnIds.filter((id) => employeeSet.has(id)).length;
+  const densityOk = planHalf.active === 8 && planHalf.despawnIds.length === 8 && planHalf.spawnIds.length === 8 &&
+    planHalf.spawnIds.every((id) => employeeSet.has(id)) && keptEmployees === 8 &&
+    planFull.active === 16 && planFull.despawnIds.length === 0 &&
+    JSON.stringify(planHalf.spawnIds) === JSON.stringify(planAgain.spawnIds);
+  add('CROWD-03', 'Density spawn and despawn plan', densityOk,
+    '16 NPCs (10 employees) at density 0.5: ' + planHalf.active + ' spawned, ' + planHalf.despawnIds.length + ' despawned, ' + keptEmployees +
+    ' employees kept, deterministic · density 1: ' + planFull.active + ' spawned');
+
+  // CROWD-04: procedural variation is unique across a 16-person crowd and
+  // anti-synchronises gait, idle, gesture and voice.
+  const used = new Set();
+  const vars = [];
+  for (let i = 0; i < 16; i++) {
+    const person = syntheticPerson(i, names[i % names.length]);
+    const v = variationFor({ id: person.id, persona: person.persona, personality: {} }, { seed: person.seed, model: person.model }, i + 1, used);
+    const s = variationSummary(v);
+    s.index = i; s.model = person.model; s.voiceKey = s.voice ? [s.voice.style, Number(s.voice.pitch).toFixed(2), Number(s.voice.rate).toFixed(2)].join(':') : null;
+    vars.push(s);
+  }
+  const sum = summarizeVariation(vars, vars.length);
+  const allUnique = sum.allUnique && sum.uniqueSignatures === 16;
+  const sameModelPeers = vars.filter((v) => v.model === vars[0].model);
+  const peersDiffer = new Set(sameModelPeers.map((v) => v.signature)).size === sameModelPeers.length;
+  const phasesOk = vars.every((v) => v.gaitPhase >= 0 && v.gaitPhase < 1 && v.idlePhase >= 0 && v.idlePhase < Math.PI * 2 + 0.001 && v.gaitCadence > 0.98 && v.gaitCadence < 1.02);
+  const variationOk = allUnique && peersDiffer && phasesOk && sum.aspects.gaitPhase >= 14 && sum.aspects.idlePhase >= 14 &&
+    sum.aspects.voice >= 14 && sum.aspects.suit >= 4 && sum.aspects.resting >= 2 && sum.aspects.accessories >= 2;
+  add('CROWD-04', 'Unique procedural variation and anti-synchronised loops', variationOk,
+    '16 synthetic NPCs across ' + names.length + ' models: ' + sum.uniqueSignatures + ' unique signatures, ' + sum.duplicateSignatures + ' duplicates · ' +
+    sameModelPeers.length + ' same-model peers all distinct · distinct gait/idle phases ' + sum.aspects.gaitPhase + '/' + sum.aspects.idlePhase +
+    ', voices ' + sum.aspects.voice + ', restings ' + sum.aspects.resting + ', suits ' + sum.aspects.suit + ', accessories ' + sum.aspects.accessories);
+
+  const pass = checks.filter((c) => c.pass).length;
+  return { checks, pass, fail: checks.length - pass, variation: sum };
+}
+
 function buildFaceRows() {
   const testBy = {};
   for (const r of (faceTest && faceTest.presets) || []) testBy[r.name] = r;
@@ -741,6 +859,65 @@ function renderReaction() {
   host.querySelectorAll('[data-cl-react-play]').forEach((btn) => {
     btn.addEventListener('click', () => triggerReaction(btn.getAttribute('data-cl-react-play')));
   });
+}
+
+/* ---------------- crowd LOD and variation view ---------------- */
+function renderCrowd() {
+  const tierHost = byId('clCrowd');
+  const varHost = byId('clVariation');
+  if (tierHost) {
+    const head = '<tr><th>Tier</th><th>LOD / AI rate</th><th>Facial</th><th>Animation</th><th>Physics</th><th>Proxy</th><th>LOW near/med</th><th>MED near/med</th><th>HIGH near/med</th></tr>';
+    const rows = CROWD_TIERS.map((tier) => {
+      const s = CROWD_TIER_SPECS[tier];
+      return '<tr class="cl-crowd-row" data-cl-tier="' + esc(tier) + '">' +
+        '<td><b>' + esc(tier) + '</b></td>' +
+        '<td class="num">1/' + s.lodDiv + ' · 1/' + s.aiDiv + '</td>' +
+        '<td>' + esc(s.facial) + '</td><td>' + (s.animation ? 'mixer' : 'frozen + proxy') + '</td>' +
+        '<td>' + (s.physics ? 'on' : 'off') + '</td><td>' + (s.proxy ? 'instanced' : 'full model') + '</td>' +
+        '<td class="num">' + CROWD_BUDGETS.low.nearLimit + '/' + CROWD_BUDGETS.low.mediumLimit + '</td>' +
+        '<td class="num">' + CROWD_BUDGETS.medium.nearLimit + '/' + CROWD_BUDGETS.medium.mediumLimit + '</td>' +
+        '<td class="num">' + CROWD_BUDGETS.high.nearLimit + '/' + CROWD_BUDGETS.high.mediumLimit + '</td></tr>';
+    }).join('');
+    // Simulated 16-person line from 2 m to 16 m in front of a camera: how many
+    // bodies each tier carries, and the budget ceilings that bound them.
+    const line = [];
+    for (let i = 0; i < 16; i++) line.push({ id: i + 1, x: 0, z: -(2 + i * 0.95), height: 1.78, forced: false });
+    const simLow = evaluateCrowd(line, { profileId: 'low', view: { x: 0, z: 0, fx: 0, fz: -1 }, player: { x: 0, z: 0 } });
+    const simReport = summarizeCrowd(simLow.assignments.map((a) => Object.assign({ isPlayer: false, spawned: true, proxy: a.proxy }, a)), { profileId: 'low' });
+    const simRow = '<tr class="cl-crowd-sim"><td><b>16-body line</b></td>' +
+      '<td colspan="8">near ' + simLow.counts.near + ' · medium ' + simLow.counts.medium + ' · far ' + simLow.counts.far +
+      ' · far proxies ' + simReport.proxies + ' · budget near ' + simLow.budgets.nearLimit + ' / medium ' + simLow.budgets.mediumLimit +
+      ' / total ' + simLow.budgets.maxNpc + ' · within budget: ' + (simReport.withinBudget ? 'yes' : 'no') + '</td></tr>';
+    tierHost.innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + simRow + '</tbody></table>';
+    const meta = byId('clCrowdMeta');
+    if (meta) meta.textContent = (crowdTest ? crowdTest.pass + '/' + crowdTest.checks.length + ' crowd checks pass' : 'crowd test pending') + ' · three tiers · per-profile budgets · density spawn/despawn · one instanced mesh for the far crowd';
+  }
+  if (varHost) {
+    const names = cast.protos.map((p) => p.name);
+    const used = new Set();
+    crowdRows = names.map((name, i) => {
+      const person = syntheticPerson(i, name);
+      const v = variationFor({ id: person.id, persona: person.persona, personality: {} }, { seed: person.seed, model: person.model }, i + 1, used);
+      const s = variationSummary(v);
+      s.model = name;
+      s.voiceKey = s.voice ? [s.voice.style, Number(s.voice.pitch).toFixed(2), Number(s.voice.rate).toFixed(2)].join(':') : '—';
+      return s;
+    });
+    const head = '<tr><th>Model</th><th>Height / build</th><th>Hair</th><th>Suit</th><th>Resting face</th><th>Gait phase / cadence</th><th>Idle phase / rate</th><th>Voice</th></tr>';
+    const rows = crowdRows.map((r) =>
+      '<tr class="cl-var-row" data-cl-var-model="' + esc(r.model) + '">' +
+      '<td><b>' + esc(r.model) + '</b></td>' +
+      '<td class="num">' + Number(r.height).toFixed(2) + ' m / ' + Number(r.build).toFixed(2) + '</td>' +
+      '<td><span class="cl-swatch" style="background:' + esc(r.hair) + '"></span>' + esc(r.hair) + '</td>' +
+      '<td><span class="cl-swatch" style="background:' + esc(r.suit) + '"></span>' + esc(r.suit) + '</td>' +
+      '<td>' + esc(r.resting) + '</td>' +
+      '<td class="num">' + Number(r.gaitPhase).toFixed(2) + ' / ' + Number(r.gaitCadence).toFixed(3) + '</td>' +
+      '<td class="num">' + Number(r.idlePhase).toFixed(2) + ' / ' + Number(r.idleRate).toFixed(2) + '</td>' +
+      '<td>' + esc(r.voiceKey) + '</td></tr>').join('');
+    varHost.innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
+    const meta = byId('clVariationMeta');
+    if (meta) meta.textContent = crowdRows.length + ' models · unique variation signature per person (height, proportions, hair/outfit, accessories, resting face, gait, idle, gesture, voice) · anti-synchronised loop phases';
+  }
 }
 
 function showExpression(name, weight = 1) {
@@ -1009,12 +1186,13 @@ async function boot() {
     if (char.actions && char.actions['Idle' + g]) playClip('Idle' + g);
     resetLabReaction();
   }
+  crowdTest = runCrowdTest();
   auditData = buildAudit();
   modelRows = buildModelRows();
   clipRows = buildClipInventory();
   interactionRows = buildInteractionRows();
   faceRows = buildFaceRows();
-  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderFace(); renderReaction(); renderControls();
+  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderFace(); renderReaction(); renderCrowd(); renderControls();
   setSpeed(1);
   syncPlayButton();
   lastT = performance.now() / 1000;
@@ -1057,6 +1235,21 @@ window.CHARACTER_LAB = {
   fall: (opts) => triggerReaction('fall', opts),
   getUp: () => triggerReaction('getUp'),
   resetReaction: () => triggerReaction('reset'),
+  crowdTest: () => crowdTest,
+  crowdTiers: () => Object.fromEntries(Object.entries(CROWD_TIER_SPECS).map(([k, v]) => [k, Object.assign({}, v)])),
+  crowdBudgets: () => Object.fromEntries(Object.entries(CROWD_BUDGETS).map(([k, v]) => [k, Object.assign({}, v)])),
+  crowdSim: (count = 16, profile = 'low') => {
+    const n = Math.max(1, Math.min(64, Math.round(Number(count) || 16)));
+    const line = [];
+    for (let i = 0; i < n; i++) line.push({ id: i + 1, x: 0, z: -(2 + i * 0.95), height: 1.78, forced: false });
+    const ev = evaluateCrowd(line, { profileId: profile, view: { x: 0, z: 0, fx: 0, fz: -1 }, player: { x: 0, z: 0 } });
+    const report = summarizeCrowd(ev.assignments.map((a) => Object.assign({ isPlayer: false, spawned: true, proxy: a.proxy }, a)), { profileId: profile });
+    return { count: n, profile, counts: ev.counts, budget: ev.budgets, withinBudget: report.withinBudget, proxies: report.proxies };
+  },
+  variation: () => ({
+    models: crowdRows.length,
+    rows: crowdRows.map((r) => Object.assign({}, r, { accessories: r.accessories.slice(), voice: r.voice ? Object.assign({}, r.voice) : null }))
+  }),
   snapshot: () => ({
     ready: window.CHARACTER_LAB.ready,
     model: state.model, clip: state.clip, playing: state.playing, speed: state.speed,
