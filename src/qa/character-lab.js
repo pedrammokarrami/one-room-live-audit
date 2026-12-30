@@ -623,7 +623,7 @@ function runReactionTest() {
 
   // REACT-03: collision-safe ragdoll-lite fall and get-up path.
   resetLabReaction();
-  const okFall = R.fall({ dir: 'forward', speed: 1 });
+  const okFall = R.startFall({ dir: 'forward', speed: 1 });
   const fallenAt = labSimUntil(() => R.fall.fallenAt !== null, 3.5);
   const fallAngle = R.fall.angle;
   const clearDuringFall = Number.isFinite(R.clearMin) ? R.clearMin : null;
@@ -713,7 +713,7 @@ function triggerReaction(kind, opts = {}) {
   if (!char || !char.reaction) return false;
   const R = char.reaction;
   if (kind === 'reset') { resetLabReaction(); return true; }
-  if (kind === 'fall') return R.fall(typeof opts === 'object' ? opts : { dir: opts || 'forward' });
+  if (kind === 'fall') return R.startFall(typeof opts === 'object' ? opts : { dir: opts || 'forward' });
   if (kind === 'getUp') return R.getUp();
   const ok = R.trigger(kind, opts);
   if (ok && kind === 'stumble') {

@@ -158,7 +158,7 @@ export class ReactionPhysics {
     return true;
   }
 
-  fall(opts = {}) {
+  startFall(opts = {}) {
     if (!this.enabled) return false;
     if (this.state === 'fall' || this.state === 'getup') return false;
     const dir = opts.dir || 'forward';

@@ -5002,7 +5002,7 @@ export class CharacterRuntime {
     if (ch.smartInteraction) this.cancelInteraction(ch, 'fall');
     if (ch.isPlayer) { ch.vx = 0; ch.vz = 0; }
     ch.jumpState = null; ch.jumpY = 0;
-    const ok = ch.reaction.fall(opts);
+    const ok = ch.reaction.startFall(opts);
     if (!ok) return false;
     // Hold the standing idle pose underneath the tip-over so a walk cycle is
     // not fighting the procedural fall; the normal clip returns after get-up.
