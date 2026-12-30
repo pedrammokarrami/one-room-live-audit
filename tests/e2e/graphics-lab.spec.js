@@ -66,14 +66,18 @@ test.describe('graphics benchmark lab and capability dashboard', () => {
       const c = m.byStatus();
       return {
         categories: m.CATEGORIES.length, records: m.FEATURES.length, counts: c,
-        score: m.qualityScore().score, next: m.prioritizedWork().map((f) => f.id)
+        score: m.qualityScore().score,
+        next: m.prioritizedWork().map((f) => ({ id: f.id, priority: f.priority, status: f.status }))
       };
     });
     expect(registry.categories).toBe(34);
     expect(registry.counts.PASS + registry.counts.PARTIAL + registry.counts.FAIL + registry.counts.MISSING + registry.counts.NOT_APPLICABLE).toBe(registry.records);
     expect(registry.score).toBeGreaterThan(0);
     expect(registry.score).toBeLessThan(100);
-    expect(registry.next[0]).toBe('STR-03');
+    expect(registry.next.length).toBeGreaterThan(0);
+    expect(registry.next[0].priority).toBe('P0');
+    expect(registry.next[0].status).not.toBe('PASS');
+    expect(registry.next.some((f) => f.id === 'STR-03')).toBe(false);
 
     const errors = await page.evaluate(() => window.GRAPHICS_LAB.errors);
     expect(errors, 'runtime error log: ' + JSON.stringify(errors)).toEqual([]);

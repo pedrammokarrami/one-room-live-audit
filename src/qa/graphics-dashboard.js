@@ -158,7 +158,7 @@ function renderTable() {
     '<td>' + esc(f.testEvidence) + (f.screenshotEvidence && f.screenshotEvidence !== 'none' ? '<br><small>' + esc(f.screenshotEvidence) + '</small>' : '') + '</td>' +
     '</tr>'
   ).join('');
-  el('dashTable').innerHTML = '<table class="dash-table">' + head + rows + '</table>';
+  el('dashTable').innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
   if (!list.length) el('dashTable').innerHTML = '<p class="dash-note">No records match the filter.</p>';
 }
 
@@ -170,7 +170,7 @@ function renderNext() {
     '<td class="num">' + esc(f.id) + '</td><td><b>' + esc(f.name) + '</b></td>' +
     '<td>' + badge(f.status) + '</td><td>' + esc(f.plan) + '</td></tr>'
   ).join('');
-  el('dashNext').innerHTML = '<table class="dash-table">' + head + rows + '</table>';
+  el('dashNext').innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
 }
 
 /* ---------------- boot ---------------- */
