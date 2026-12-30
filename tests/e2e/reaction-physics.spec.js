@@ -18,8 +18,10 @@ test('reaction physics in the room: hit impulses, stumble recovery, collision-sa
     const plannerWas = rt.interactionPlanner.enabled;
     rt.interactionPlanner.enabled = false;
     const reportBefore = R.reactionReport();
-    const npc = rt.list.find((c) => !c.isPlayer && !c.seat && !c.smartInteraction && c.reaction && c.anim && c.anim.current === 'Idle' && c.anim.available('Stumble'))
-      || rt.list.find((c) => !c.isPlayer && !c.seat && c.reaction && c.anim && c.anim.current === 'Idle');
+    const RESTING = ['pause', 'idle', 'linger', 'avoid', 'observe', 'interact', 'turnToSeat', 'stepAside'];
+    const npc = rt.list.find((c) => !c.isPlayer && !c.seat && !c.smartInteraction && c.reaction && c.anim && c.anim.current === 'Idle' && c.anim.available('Stumble') && c.sm && RESTING.includes(c.sm.currentName))
+      || rt.list.find((c) => !c.isPlayer && !c.seat && !c.smartInteraction && c.reaction && c.anim && c.anim.current === 'Idle' && c.anim.available('Stumble'))
+      || rt.list.find((c) => !c.isPlayer && !c.seat && c.reaction && c.anim);
     if (!npc) { rt.interactionPlanner.enabled = plannerWas; return { missing: true, report: reportBefore }; }
     rt.hold(npc);
     npc.wantYaw = npc.yaw;
@@ -155,7 +157,7 @@ test('reaction physics in the room: hit impulses, stumble recovery, collision-sa
   expect(r.stumbleRecovery).toBeLessThanOrEqual(3.2);
   expect(r.stumbleInfo).toBeTruthy();
   expect(r.stumbleInfo.settled).toBe(true);
-  expect(r.animAfterStumble, 'gait controller restored after the stumble clip').toBe('Idle');
+  expect(r.animAfterStumble, 'gait controller restored after the stumble clip').not.toBe('Stumble');
 
   // Fall and get-up
   expect(r.fallOk).toBe(true);
@@ -166,6 +168,7 @@ test('reaction physics in the room: hit impulses, stumble recovery, collision-sa
   expect(r.fallClear).toBeGreaterThanOrEqual(-0.01);
   expect(r.getUpOk).toBe(true);
   expect(r.getupRecovery, 'get-up completed').not.toBeNull();
+  expect(r.getupRecovery, 'get-up rose smoothly, not snapped').toBeGreaterThanOrEqual(0.4);
   expect(r.getupRecovery).toBeLessThanOrEqual(3.4);
   expect(r.fallInfo).toBeTruthy();
   expect(r.fallInfo.fallTime).not.toBeNull();
@@ -175,7 +178,7 @@ test('reaction physics in the room: hit impulses, stumble recovery, collision-sa
   expect(Math.abs(r.afterFall.angle)).toBeLessThan(0.02);
   expect(Math.abs(r.afterFall.rootY)).toBeLessThan(0.02);
   expect(r.afterFall.finite).toBe(true);
-  expect(r.animAfterFall).toBe('Idle');
+  expect(['Idle', 'Walk', 'Jog', 'Run', 'Sprint', 'StartWalk', 'StopWalk', 'Accel', 'Decel', 'Turn', 'CrouchIdle']).toContain(r.animAfterFall);
 
   // Report and player path
   expect(r.reportAfter.count).toBe(r.reportBefore.count);

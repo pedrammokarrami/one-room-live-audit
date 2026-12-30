@@ -180,7 +180,6 @@ export class ReactionPhysics {
   getUp() {
     if (this.state !== 'fall') return false;
     this.state = 'getup';
-    this.fall.target = 0;
     this.fall.v = 0;
     this.fall.getupAt = this.time;
     return true;
@@ -306,12 +305,14 @@ export class ReactionPhysics {
 
     // ---- fall / get-up
     if (this.state === 'fall' || this.state === 'getup') {
-      const target = this.state === 'fall' ? this.fall.target * this.fall.sign : 0;
+      const signedFall = this.fall.target * this.fall.sign;
+      const target = this.state === 'fall' ? signedFall : 0;
       const k = this.state === 'fall' ? 28 : 24;
       const c = this.state === 'fall' ? 8.4 : 9.4;
       this.fall.v += ((target - this.fall.angle) * k - this.fall.v * c) * h;
       this.fall.angle += this.fall.v * h;
-      const lo = Math.min(0, target) - 0.05, hi = Math.max(0, target) + 0.05;
+      const lo = Math.min(0, signedFall, target) - 0.05;
+      const hi = Math.max(0, signedFall, target) + 0.05;
       this.fall.angle = clamp(this.fall.angle, lo, hi);
       this.peaks.fall = Math.max(this.peaks.fall, Math.abs(this.fall.angle));
       // the arms / legs relax through the tip-over and through get-up
@@ -329,8 +330,7 @@ export class ReactionPhysics {
         // get-up finishes once the body is upright again and the limbs settle
         const settled = Math.abs(this.fall.angle) < 0.03 && Math.abs(this.fall.v) < 0.25 && Math.abs(this.armL.x) < 0.06 && Math.abs(this.armR.x) < 0.06;
         const elapsed = this.time - (this.fall.getupAt || this.time);
-        if (settled || elapsed > 2.6) {
-          const recovery = +((this.fall.getupAt !== null ? this.time - this.fall.getupAt : 0)).toFixed(2);
+        if (settled || elapsed > 2.6) {          const recovery = +((this.fall.getupAt !== null ? this.time - this.fall.getupAt : 0)).toFixed(2);
           if (this.lastFall) {
             this.lastFall.recoveryTime = recovery;
             this.lastFall.minClear = Number.isFinite(this.clearMin) ? +this.clearMin.toFixed(3) : null;

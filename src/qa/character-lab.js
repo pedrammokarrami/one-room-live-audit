@@ -631,7 +631,7 @@ function runReactionTest() {
   const getupRecovery = labSimUntil(() => R.state === 'idle', 4);
   const fallDbg = R.debug();
   const fallInfo = R.lastFall ? Object.assign({}, R.lastFall) : null;
-  const fallOk = okFall && fallenAt !== null && Math.abs(fallAngle) > 1.25 && clearDuringFall !== null && clearDuringFall >= -0.01 && okGetUp && getupRecovery !== null && getupRecovery <= 3.2 && fallDbg.state === 'idle' && Math.abs(fallDbg.fall.angle) < 0.02 && Math.abs(fallDbg.fall.rootY) < 0.02 && fallInfo && fallInfo.recoveryTime !== null && fallInfo.minClear !== null && fallInfo.minClear >= -0.01 && fallDbg.finite;
+  const fallOk = okFall && fallenAt !== null && Math.abs(fallAngle) > 1.25 && clearDuringFall !== null && clearDuringFall >= -0.01 && okGetUp && getupRecovery !== null && getupRecovery >= 0.4 && getupRecovery <= 3.2 && fallDbg.state === 'idle' && Math.abs(fallDbg.fall.angle) < 0.02 && Math.abs(fallDbg.fall.rootY) < 0.02 && fallInfo && fallInfo.recoveryTime !== null && fallInfo.minClear !== null && fallInfo.minClear >= -0.01 && fallDbg.finite;
   add('REACT-03', 'Collision-safe fall and get-up', fallOk,
     fallInfo ? 'tipped to ' + +(fallAngle).toFixed(2) + ' rad in ' + fallInfo.fallTime + ' s · floor clearance min ' + fallInfo.minClear + ' m · get-up ' + fallInfo.recoveryTime + ' s · state ' + fallDbg.state : 'no fall recorded');
 
