@@ -3005,6 +3005,25 @@ window.ONE_ROOM = {
   setCrowdDensity: (density) => runtime ? runtime.setCrowdDensity(density) : null,
   crowdReport: () => runtime ? runtime.crowdReport() : null,
   variationReport: () => runtime ? runtime.variationReport() : null,
+  /* Utility AI routines and situational reactions (ticket 2ec66f69). */
+  utilityReport: () => runtime ? runtime.utilityReport() : null,
+  setRoomClockHour: (hour) => runtime ? runtime.setRoomClockHour(hour) : null,
+  roomClockHour: () => runtime ? runtime.roomClockHour() : null,
+  setHazard: (hazard) => runtime ? runtime.setHazard(hazard) : null,
+  clearHazard: () => runtime ? runtime.clearHazard() : false,
+  groupActivity: (kind, opts) => runtime ? runtime.startGroupActivity(kind, opts) : null,
+  situation: (kind, opts) => {
+    if (!runtime) return false;
+    const o = opts || {};
+    if (kind === 'hazard' || kind === 'danger') { runtime.setHazard(o); return true; }
+    if (kind === 'clear-hazard') return runtime.clearHazard();
+    if (kind === 'follow' && o.char === undefined && o.charId === undefined && o.leaderId !== undefined) {
+      return runtime.startGroupActivity('follow', o);
+    }
+    const target = o.char !== undefined ? o.char : (o.charId !== undefined ? o.charId : null);
+    if (target === null) return false;
+    return runtime.triggerSituation(target, kind, o);
+  },
   get reviewDesk() { return reviewDesk ? reviewDesk.snapshot() : null; },
   addNpcSkill: (profileId, skill) => addNpcSkill(profileId, skill),
   removeNpcSkill: (profileId, skill) => removeNpcSkill(profileId, skill),

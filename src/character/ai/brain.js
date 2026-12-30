@@ -13,6 +13,10 @@
    brain never waits for it and never calls it per frame.
    ========================================================= */
 import { tasksFor, taskEffect } from '../tasks/library.js';
+import {
+  UTILITY_GOALS, ROUTINE_GOALS, routineFor, preferencesFor, emotionFor, awarenessFor,
+  scoreGoals, chooseGoal, routineIntent
+} from './utility.js';
 
 const clamp01 = (v) => v < 0 ? 0 : v > 1 ? 1 : v;
 const TAU = Math.PI * 2;
@@ -53,7 +57,22 @@ export class NpcBrain {
     this.charId = char.id;
     this.seed = opts.seed ?? hashString(profile.id + ':' + char.id);
     this.rng = mulberry32(this.seed);
+    // Deterministic utility AI layer (ticket 2ec66f69): its own RNG stream so
+    // existing task-selection randomness (and reproducible tests) stay intact.
+    this.utilityRng = mulberry32((this.seed ^ 0x9e3779b9) >>> 0);
     this.personality = profile.personality || {};
+    this.preferences = preferencesFor(profile);
+    this.utility = {
+      occupation: profile.profession || 'Staff',
+      goal: 'work', scores: [], lastThinkAt: -1e9,
+      thinkEvery: 1.1 + this.utilityRng() * 0.9,
+      planChanges: 0, interrupts: 0, goalSince: 0, goalHistory: [],
+      routineReadyAt: 0, cooldowns: {},
+      emotion: { label: 'calm', intensity: 0.3 },
+      awareness: { playerNear: false, obstacleNear: false, dangerNear: false, alerted: false, colleagueNearId: null },
+      routine: { phase: 'morning', label: 'Morning focus', hour: 9 },
+      lastSituation: null, lastReason: null
+    };
     this.needs = {
       focus: 0.72 + this.rng() * 0.22,
       energy: 0.78 + this.rng() * 0.18,
@@ -101,7 +120,7 @@ export class NpcBrain {
     const p = this.personality;
     const working = !!(this.currentTask && this.currentTask.place === 'desk');
     this.needs.focus = clamp01(this.needs.focus - dt * (working ? 0.0042 : 0.0015) * (0.7 + (p.diligence ?? 0.6) * 0.6));
-    this.needs.energy = clamp01(this.needs.energy + dt * (working ? 0.0008 : 0.006) * (1.1 - (p.stress ?? 0.4) * 0.5));
+    this.needs.energy = clamp01(this.needs.energy + dt * (working ? -0.0020 : 0.005) * (1.1 - (p.stress ?? 0.4) * 0.5));
     const social = (p.sociability ?? 0.5);
     this.needs.social = clamp01(this.needs.social + dt * (0.0016 + social * 0.0028) * (this.currentTask && this.currentTask.kind === 'consult' ? -1.4 : 1));
     // An interrupted employee (a colleague asking for help) is doing social work.
@@ -110,6 +129,65 @@ export class NpcBrain {
       this.needs.focus = clamp01(this.needs.focus - dt * 0.002);
     }
     if (ctx.time !== undefined) this.lastThink = ctx.time;
+  }
+
+  /* One think tick of the local utility AI: refresh routine, awareness and
+     emotional state, score every goal and pick one with hysteresis. Returns
+     the utility state; the runtime reads awareness/emotion to start situational
+     reactions and the lab displays the scores. */
+  thinkUtility(ctx = {}) {
+    const time = ctx.time ?? 0;
+    const hour = Number.isFinite(ctx.hour) ? ctx.hour : 9;
+    const routine = routineFor(hour, this.profile);
+    const awareness = awarenessFor({
+      time, selfId: this.charId, self: ctx.self, player: ctx.player, hazard: ctx.hazard,
+      obstacles: ctx.obstacles, people: ctx.people, leader: ctx.leader,
+      alerted: !!(this.utility.awareness && this.utility.awareness.alerted)
+    });
+    const emotion = emotionFor(this, { working: !!(this.currentTask && this.currentTask.place === 'desk'), awareness });
+    const noise = {};
+    for (const g of UTILITY_GOALS) noise[g] = 0.9 + this.utilityRng() * 0.2;
+    const scored = scoreGoals({
+      profile: this.profile, personality: this.personality, needs: this.needs,
+      preferences: this.preferences, emotion, awareness, routine,
+      relationships: this.relationships, memory: this.memory, cooldowns: this.utility.cooldowns,
+      time, host: ctx.host || null, hasSeat: ctx.hasSeat, noise
+    });
+    const pick = chooseGoal(scored, {
+      previousGoal: this.utility.goal, goalAge: time - this.utility.goalSince,
+      hysteresis: 0.86, maxAge: 18
+    });
+    const prev = this.utility.goal;
+    this.utility.routine = routine;
+    this.utility.awareness = awareness;
+    this.utility.emotion = emotion;
+    this.utility.scores = scored;
+    this.utility.lastThinkAt = time;
+    if (pick.goal && pick.goal.goal !== prev) {
+      if (prev) this.utility.planChanges++;
+      this.utility.goal = pick.goal.goal;
+      this.utility.goalSince = time;
+      this.utility.lastReason = prev ? 'rescore' : 'initial';
+      this.utility.goalHistory.push({ t: +time.toFixed(1), goal: pick.goal.goal, score: pick.goal.score });
+      if (this.utility.goalHistory.length > 16) this.utility.goalHistory.shift();
+    }
+    return this.utility;
+  }
+
+  /* A situational interrupt (danger, obstacle, player proximity, group
+     activity) is recorded as an interrupt and a plan change. */
+  noteSituation(kind, data = {}) {
+    this.utility.interrupts++;
+    this.utility.lastSituation = {
+      kind, at: +(data.time ?? 0).toFixed(2),
+      x: Number.isFinite(data.x) ? +data.x.toFixed(2) : null,
+      z: Number.isFinite(data.z) ? +data.z.toFixed(2) : null,
+      reason: data.reason || null
+    };
+    if (data.planChange !== false) this.utility.planChanges++;
+    this.memory.push({ kind: 'situation', taskId: 'situation:' + kind, label: 'Situation: ' + kind, at: data.time ?? 0, outcome: 'interrupted' });
+    if (this.memory.length > 12) this.memory.shift();
+    return this.utility.lastSituation;
   }
 
   /* ---------- utility scoring ---------- */
@@ -179,6 +257,33 @@ export class NpcBrain {
       if (ctx.resolve && !ctx.resolve(task)) continue;
       const s = this.scoreTask(task, Object.assign({}, ctx, { phase, host }));
       if (s > bestScore) { bestScore = s; best = task; }
+    }
+    if (!best || bestScore <= 0) {
+      // No task wins: a routine goal can still be taken when one scores.
+      best = null;
+    }
+    // Utility routine layer: at a decision point the routine goal chosen by
+    // the utility AI (meal, rest, walk, shop, talk, sit, inspect) can win when
+    // it outscores work (routine phase, needs, emotion, awareness, memory).
+    const util = this.utility;
+    if (util && util.goal && ROUTINE_GOALS.includes(util.goal) && util.goal !== 'work' && (ctx.time ?? 0) >= (util.routineReadyAt || 0)) {
+      const entry = util.scores.find((s) => s.goal === util.goal);
+      const workEntry = util.scores.find((s) => s.goal === 'work');
+      const workScore = workEntry ? workEntry.score : 0;
+      if (entry && entry.score > Math.max(0.01, workScore, bestScore) * 1.02) {
+        const rIntent = routineIntent(util.goal, this, Object.assign({}, ctx, { phaseLabel: phase ? phase.label : 'Work' }));
+        if (rIntent) {
+          util.cooldowns[util.goal] = (ctx.time ?? 0) + 14 + this.utilityRng() * 10;
+          util.routineReadyAt = (ctx.time ?? 0) + 6;
+          this.currentTask = rIntent;
+          this.decisions++;
+          this.decisionLog.push({ t: +(ctx.time ?? 0).toFixed(1), task: rIntent.taskId, kind: rIntent.kind, host: rIntent.hostProfileId, score: +entry.score.toFixed(2), routine: true });
+          if (this.decisionLog.length > 40) this.decisionLog.shift();
+          this.intent = rIntent;
+          if (ctx.time !== undefined) this.lastDecisionAt = ctx.time;
+          return rIntent;
+        }
+      }
     }
     if (!best || bestScore <= 0) return null;
     const dur = best.duration || [30, 50];
@@ -352,6 +457,16 @@ export class NpcBrain {
       performance: { quality: +(this.performance.quality || 0).toFixed(3), tasks: this.performance.tasks, note: this.performance.note || '' },
       relationships: this.relationshipSnapshot(),
       llm: { calls: this.llm.calls, planned: !!this.llm.lastPlan },
+      utility: {
+        goal: this.utility.goal, occupation: this.utility.occupation,
+        emotion: this.utility.emotion, awareness: this.utility.awareness,
+        routine: { phase: this.utility.routine.phase, label: this.utility.routine.label, hour: this.utility.routine.hour },
+        planChanges: this.utility.planChanges, interrupts: this.utility.interrupts,
+        lastSituation: this.utility.lastSituation || null,
+        top: this.utility.scores.slice(0, 3).map((s) => ({ goal: s.goal, score: s.score })),
+        preferences: this.preferences,
+        history: this.utility.goalHistory.slice(-4)
+      },
       recent: this.decisionLog.slice(-5)
     };
   }

@@ -15,6 +15,12 @@ import { EXPRESSION_SHAPES, EMOTION_PRESETS } from '../metahuman/face.js';
 import { ReactionPhysics, HIT_PRESETS } from '../character/reaction-physics.js';
 import { CROWD_TIERS, CROWD_TIER_SPECS, CROWD_BUDGETS, crowdBudget, evaluateCrowd, densityPlan, summarizeCrowd } from '../character/crowd-lod.js';
 import { variationFor, variationSummary, summarizeVariation } from '../character/variation.js';
+import { EMPLOYEES } from '../character/roster.js';
+import { NpcBrain } from '../character/ai/brain.js';
+import {
+  UTILITY_GOALS, ROUTINE_GOALS, ROUTINE_PHASES, GOAL_LABELS,
+  routineFor, preferencesFor, emotionFor, awarenessFor, scoreGoals, chooseGoal, routineIntent, describeScores
+} from '../character/ai/utility.js';
 
 const errors = [];
 function reportError(e) {
@@ -36,7 +42,7 @@ const ORBIT_DEFAULT = Object.assign({}, orbit);
 
 let renderer = null, scene = null, camera = null, canvas = null;
 let cast = null, char = null, skeletonHelper = null, castInfo = null;
-let auditData = null, modelRows = [], clipRows = [], interactionRows = [], faceRows = [], faceTest = null, reactionTest = null, crowdTest = null, crowdRows = [];
+let auditData = null, modelRows = [], clipRows = [], interactionRows = [], faceRows = [], faceTest = null, reactionTest = null, crowdTest = null, crowdRows = [], utilityTest = null, utilityRows = [];
 let labFaceCtx = null;
 const LAB_REACTION_MASK = { torso: 1, head: 1, arms: 1, legs: 0, props: 1 };
 let lastT = 0, frameAcc = 0, frameCount = 0;
@@ -308,6 +314,9 @@ function buildAudit() {
   add('RIG-20', 'Crowd LOD tiers, budgets, density and variation',
     !!(crowdTest && crowdTest.checks && crowdTest.checks.length >= 4 && crowdTest.fail === 0),
     crowdTest && crowdTest.checks ? crowdTest.pass + '/' + crowdTest.checks.length + ' crowd checks (' + crowdTest.checks.map((c) => c.id + '=' + (c.pass ? 'PASS' : 'FAIL')).join(', ') + ') · ' + CROWD_TIERS.length + ' LOD tiers (' + CROWD_TIERS.join('/') + ') · budget ceilings per quality profile · density spawn/despawn · unique per-person variation and anti-synchronised phases' : 'crowd test unavailable');
+  add('RIG-21', 'Local utility AI routines, emotions and situational reactions',
+    !!(utilityTest && utilityTest.checks && utilityTest.checks.length >= 4 && utilityTest.fail === 0),
+    utilityTest && utilityTest.checks ? utilityTest.pass + '/' + utilityTest.checks.length + ' utility checks (' + utilityTest.checks.map((c) => c.id + '=' + (c.pass ? 'PASS' : 'FAIL')).join(', ') + ') · ' + UTILITY_GOALS.length + ' scored goals (' + UTILITY_GOALS.join(', ') + ') · ' + ROUTINE_PHASES.length + ' routine phases · awareness/emotion driven reactions, deterministic local arithmetic' : 'utility test unavailable');
 
   const pass = rows.filter((r) => r.status === 'PASS').length;
   const fail = rows.filter((r) => r.status !== 'PASS').length;
@@ -786,6 +795,128 @@ function runCrowdTest() {
   return { checks, pass, fail: checks.length - pass, variation: sum };
 }
 
+/* ---------------- utility AI routines and reactions ---------------- */
+function utilityBrains(fresh = true) {
+  return EMPLOYEES.map((profile, i) => new NpcBrain(profile, { id: i + 1 }, { seed: 100 + i * 7 }));
+}
+
+function utilityRowFor(brain, index, opts = {}) {
+  const hour = Number.isFinite(opts.hour) ? opts.hour : 9.5;
+  if (Number.isFinite(opts.energy)) brain.needs.energy = opts.energy;
+  if (Number.isFinite(opts.social)) brain.needs.social = opts.social;
+  if (Number.isFinite(opts.focus)) brain.needs.focus = opts.focus;
+  const self = { x: 2 + index * 1.1, z: 2.5 };
+  const player = opts.playerNear ? { x: self.x + 0.6, z: self.z } : { x: -9, z: -5 };
+  const hazard = opts.hazard ? { x: self.x + 1.2, z: self.z + 0.5, radius: 2.5 } : null;
+  const host = opts.host === false ? null : { id: 90 + index, x: self.x - 1.5, z: self.z + 0.4, profile: { id: EMPLOYEES[(index + 1) % EMPLOYEES.length].id } };
+  const people = [{ id: self.id || index + 1, x: self.x, z: self.z }, { id: 90 + index, x: self.x - 1.5, z: self.z + 0.4 }];
+  const leader = opts.follow ? { id: 90 + index, x: self.x - 1.6, z: self.z } : null;
+  const ctx = {
+    time: 30 + index, hour, self, player, hazard, obstacles: opts.obstacle ? [{ x: self.x + 0.6, z: self.z, r: 0.4 }] : [],
+    people, leader, host, hasSeat: true
+  };
+  brain.thinkUtility(ctx);
+  const u = brain.utility;
+  return {
+    index, id: brain.profile.id, name: brain.profile.name, profession: brain.profile.profession,
+    occupation: u.occupation, hour: +hour.toFixed(2),
+    routine: u.routine.phase, routineLabel: u.routine.label,
+    emotion: u.emotion.label, emotionIntensity: u.emotion.intensity,
+    awareness: Object.assign({}, u.awareness),
+    goal: u.goal, goalLabel: (u.scores.find((s) => s.goal === u.goal) || {}).label || GOAL_LABELS[u.goal] || u.goal,
+    top: u.scores.slice(0, 4).map((s) => ({ goal: s.goal, score: s.score })),
+    preferences: Object.assign({}, brain.preferences),
+    planChanges: u.planChanges, interrupts: u.interrupts
+  };
+}
+
+function utilityRowsFor(opts = {}) {
+  const brains = utilityBrains();
+  return brains.map((brain, i) => utilityRowFor(brain, i, opts));
+}
+
+/* Deterministic local utility AI checks (ticket 2ec66f69). */
+function runUtilityTest() {
+  const checks = [];
+  const add = (id, label, pass, detail) => checks.push({ id, label, pass: !!pass, detail: String(detail) });
+
+  // UTIL-01: deterministic scoring across the ten employee brains.
+  const a = utilityBrains();
+  const b = utilityBrains();
+  const ra = a.map((brain, i) => utilityRowFor(brain, i, { hour: 9.5 }));
+  const rb = b.map((brain, i) => utilityRowFor(brain, i, { hour: 9.5 }));
+  const deterministic = JSON.stringify(ra.map((r) => r.top)) === JSON.stringify(rb.map((r) => r.top));
+  const sorted = ra.every((r) => r.top.every((s, k, arr) => k === 0 || arr[k - 1].score >= s.score));
+  const prefsDiffer = new Set(ra.map((r) => JSON.stringify(r.preferences))).size >= 8;
+  const workTop = ra.filter((r) => r.top[0] && r.top[0].goal === 'work').length;
+  const scoringOk = deterministic && sorted && prefsDiffer && workTop >= 5 && ra.every((r) => r.top.length === 4);
+  add('UTIL-01', 'Deterministic local goal scoring', scoringOk,
+    '10 brains · identical replay: ' + (deterministic ? 'yes' : 'no') + ' · sorted scores: ' + (sorted ? 'yes' : 'no') + ' · distinct preference profiles ' +
+    new Set(ra.map((r) => JSON.stringify(r.preferences))).size + '/10 · work top in morning: ' + workTop + '/10');
+
+  // UTIL-02: daily routine phases drive goals (lunch vs morning).
+  const routineRows = utilityBrains().map((brain, i) => {
+    const morning = utilityRowFor(brain, i, { hour: 9.5, energy: 0.15, social: 0.4, focus: 0.55 });
+    const lunch = utilityRowFor(utilityBrains()[i], i, { hour: 12.0, energy: 0.15, social: 0.4, focus: 0.55 });
+    const eat = (row) => (row.top.find((s) => s.goal === 'eat') || { score: 0 }).score;
+    return { morning: morning.routine, lunch: lunch.routine, morningEat: eat(morning), lunchEat: eat(lunch), lunchGoal: lunch.goal };
+  });
+  const lunchEatTop = routineRows.filter((r) => r.lunchGoal === 'eat').length;
+  const eatRose = routineRows.every((r) => r.lunchEat > r.morningEat * 1.4);
+  const phasesOk = routineRows.every((r) => r.morning === 'morning' && r.lunch === 'lunch') && lunchEatTop >= 8 && eatRose;
+  add('UTIL-02', 'Daily routine phases drive goals', phasesOk,
+    'morning → lunch phase on 10/10 · eat selected at lunch by ' + lunchEatTop + '/10 · lunch eat score > 1.4× morning in ' +
+    routineRows.filter((r) => r.lunchEat > r.morningEat * 1.4).length + '/10');
+
+  // UTIL-03: emotions and needs change the chosen goal.
+  const tired = utilityRowsFor({ hour: 14, energy: 0.08, social: 0.4, focus: 0.5 });
+  const social = utilityRowsFor({ hour: 14, energy: 0.8, social: 0.95, focus: 0.5 });
+  const calm = utilityRowsFor({ hour: 14, energy: 0.8, social: 0.35, focus: 0.7 });
+  const danger = utilityRowsFor({ hour: 14, energy: 0.8, social: 0.35, focus: 0.7, hazard: true });
+  const near = utilityRowsFor({ hour: 14, energy: 0.8, social: 0.35, focus: 0.7, playerNear: true });
+  const tiredEmo = tired.filter((r) => r.emotion === 'tired').length;
+  const tiredGoal = tired.filter((r) => ['rest', 'eat', 'sit'].includes(r.goal)).length;
+  const socialEmo = social.filter((r) => r.emotion === 'social').length;
+  const socialTalk = social.filter((r) => r.top[0] && r.top[0].goal === 'talk').length;
+  const dangerEmo = danger.filter((r) => ['alert', 'uneasy'].includes(r.emotion)).length;
+  const dangerGoal = danger.filter((r) => ['alert', 'shelter'].includes(r.goal)).length;
+  const greetNear = near.filter((r) => r.awareness.playerNear && r.top[0] && r.top[0].goal === 'greet').length;
+  const emotionOk = tiredEmo >= 8 && tiredGoal >= 8 && socialEmo >= 8 && socialTalk >= 7 && dangerEmo === 10 && dangerGoal >= 8 && greetNear >= 8 &&
+    new Set([calm[0].emotion, tired[0].emotion, social[0].emotion, danger[0].emotion]).size >= 3;
+  add('UTIL-03', 'Emotions, needs and awareness steer the goal', emotionOk,
+    'low energy → tired ' + tiredEmo + '/10, rest/eat/sit ' + tiredGoal + '/10 · high social → social ' + socialEmo + '/10, talk top ' + socialTalk +
+    '/10 · hazard → alert/uneasy ' + dangerEmo + '/10, alert/shelter ' + dangerGoal + '/10 · player near → greet top ' + greetNear + '/10');
+
+  // UTIL-04: awareness, hysteresis, reaction scoring and routine intents.
+  const awareHazard = awarenessFor({ self: { x: 0, z: 0 }, hazard: { x: 1.5, z: 0.5, radius: 2.5 }, player: { x: 0.5, z: 0.2 }, people: [{ id: 7, x: 1.2, z: 0.4 }], selfId: 1 });
+  const awareLeader = awarenessFor({ self: { x: 0, z: 0 }, leader: { id: 7, x: 1.5, z: 0.2 }, player: { x: 8, z: 8 } });
+  const brain = utilityBrains()[0];
+  const baseRow = utilityRowFor(brain, 0, { hour: 14, energy: 0.7, social: 0.5, focus: 0.8, follow: true });
+  const followEntry = brain.utility.scores.find((s) => s.goal === 'follow');
+  const followTop = !!(followEntry && followEntry.score > 0.2);
+  const scored = brain.utility.scores;
+  const bestGoal = scored[0].goal;
+  const keep = chooseGoal(scored, { previousGoal: 'work', goalAge: 1, maxAge: 18, hysteresis: 0.5 });
+  const switchGoal = chooseGoal(scored, { previousGoal: 'rest', goalAge: 30, maxAge: 18, hysteresis: 0.86 });
+  const intentEat = routineIntent('eat', brain, { time: 10 });
+  const intentTalk = routineIntent('talk', brain, { time: 10, host: { id: 9, profile: { id: 'x' } } });
+  const intentRest = routineIntent('rest', brain, { time: 10 });
+  const intentsOk = !!(intentEat && intentEat.place === 'lounge' && intentEat.kind === 'eat' && intentEat.duration >= 8 &&
+    intentTalk && intentTalk.place === 'colleague' && intentTalk.hostId === 9 &&
+    intentRest && intentRest.place === 'lounge' && intentRest.needs && intentRest.needs.energy > 0);
+  const utilOk = awareHazard.dangerNear && awareHazard.playerNear && awareHazard.colleagueNearId === 7 && awareLeader.leaderId === 7 &&
+    followTop && bestGoal && keep.goal && switchGoal.changed === true && intentsOk &&
+    ROUTINE_GOALS.every((g) => GOAL_LABELS[g]) && UTILITY_GOALS.length === 12;
+  add('UTIL-04', 'Awareness, hysteresis and routine intents', utilOk,
+    'awareness: hazard ' + awareHazard.dangerNear + ' / playerNear ' + awareHazard.playerNear + ' / colleague ' + awareHazard.colleagueNearId +
+    ' / leader ' + awareLeader.leaderId + ' · follow scored ' + followTop + ' · hysteresis keeps ' + (keep.goal ? keep.goal.goal : '—') +
+    ', expired plan switches ' + switchGoal.changed + ' · routine intents eat/lounge, talk/colleague, rest/lounge built');
+
+  utilityRows = utilityRowsFor({ hour: 9.5 });
+  const pass = checks.filter((c) => c.pass).length;
+  return { checks, pass, fail: checks.length - pass, goals: UTILITY_GOALS.slice(), routines: ROUTINE_PHASES.map((p) => ({ id: p.id, label: p.label, start: p.start, end: p.end })) };
+}
+
 function buildFaceRows() {
   const testBy = {};
   for (const r of (faceTest && faceTest.presets) || []) testBy[r.name] = r;
@@ -918,6 +1049,28 @@ function renderCrowd() {
     const meta = byId('clVariationMeta');
     if (meta) meta.textContent = crowdRows.length + ' models · unique variation signature per person (height, proportions, hair/outfit, accessories, resting face, gait, idle, gesture, voice) · anti-synchronised loop phases';
   }
+}
+
+/* ---------------- utility AI view ---------------- */
+function renderUtility() {
+  const host = byId('clUtility');
+  if (!host) return;
+  const head = '<tr><th>Person</th><th>Occupation</th><th>Routine</th><th>Emotion</th><th>Chosen goal</th><th>Top scores</th><th>Awareness</th><th>Plan / interrupts</th></tr>';
+  const rows = utilityRows.map((r) =>
+    '<tr class="cl-util-row" data-cl-util="' + esc(r.id) + '">' +
+    '<td><b>' + esc(r.name) + '</b><br><small>' + esc(r.profession) + '</small></td>' +
+    '<td>' + esc(r.occupation) + '</td>' +
+    '<td>' + esc(r.routineLabel) + ' (' + Number(r.hour).toFixed(1) + 'h)</td>' +
+    '<td>' + esc(r.emotion) + ' <span class="num">' + Number(r.emotionIntensity).toFixed(2) + '</span></td>' +
+    '<td><b>' + esc(r.goalLabel) + '</b> <small>' + esc(r.goal) + '</small></td>' +
+    '<td>' + r.top.map((s) => esc(s.goal) + ' ' + Number(s.score).toFixed(2)).join(' · ') + '</td>' +
+    '<td>' + (r.awareness.dangerNear ? 'danger ' : '') + (r.awareness.playerNear ? 'visitor ' : '') + (r.awareness.obstacleNear ? 'obstacle ' : '') +
+      (r.awareness.colleagueNearId !== null ? 'colleague ' + r.awareness.colleagueNearDist + 'm' : 'alone') + '</td>' +
+    '<td class="num">' + r.planChanges + ' / ' + r.interrupts + '</td></tr>').join('');
+  host.innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
+  const meta = byId('clUtilityMeta');
+  if (meta) meta.textContent = utilityRows.length + ' employee brains · ' + UTILITY_GOALS.length + ' scored goals · ' + ROUTINE_PHASES.length + ' routine phases · ' +
+    (utilityTest ? utilityTest.pass + '/' + utilityTest.checks.length + ' utility checks pass' : 'utility test pending');
 }
 
 function showExpression(name, weight = 1) {
@@ -1187,12 +1340,13 @@ async function boot() {
     resetLabReaction();
   }
   crowdTest = runCrowdTest();
+  utilityTest = runUtilityTest();
   auditData = buildAudit();
   modelRows = buildModelRows();
   clipRows = buildClipInventory();
   interactionRows = buildInteractionRows();
   faceRows = buildFaceRows();
-  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderFace(); renderReaction(); renderCrowd(); renderControls();
+  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderFace(); renderReaction(); renderCrowd(); renderUtility(); renderControls();
   setSpeed(1);
   syncPlayButton();
   lastT = performance.now() / 1000;
@@ -1250,6 +1404,15 @@ window.CHARACTER_LAB = {
     models: crowdRows.length,
     rows: crowdRows.map((r) => Object.assign({}, r, { accessories: r.accessories.slice(), voice: r.voice ? Object.assign({}, r.voice) : null }))
   }),
+  utilityTest: () => utilityTest,
+  utilityGoals: () => UTILITY_GOALS.slice(),
+  utilityRoutines: () => ROUTINE_PHASES.map((p) => ({ id: p.id, label: p.label, start: p.start, end: p.end, weights: Object.assign({}, p.weights) })),
+  utilitySim: (opts) => {
+    const rows = utilityRowsFor(opts || {});
+    if (!opts || !opts.hour && opts.energy === undefined && opts.social === undefined && !opts.hazard && !opts.playerNear) utilityRows = rows;
+    return rows.map((r) => Object.assign({}, r, { awareness: Object.assign({}, r.awareness), top: r.top.map((s) => Object.assign({}, s)), preferences: Object.assign({}, r.preferences) }));
+  },
+  utility: () => utilityRows.map((r) => Object.assign({}, r)),
   snapshot: () => ({
     ready: window.CHARACTER_LAB.ready,
     model: state.model, clip: state.clip, playing: state.playing, speed: state.speed,

@@ -20,7 +20,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
 
   const r = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
-    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), expressions: L.expressions(), faceTest: L.expressionTest(), reactionTest: L.reactionTest(), reactionPresets: L.reactionPresets(), crowdTest: L.crowdTest(), crowdTiers: L.crowdTiers(), crowdBudgets: L.crowdBudgets(), crowdSim: L.crowdSim(16, 'low'), variation: L.variation(), snap: L.snapshot() };
+    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), expressions: L.expressions(), faceTest: L.expressionTest(), reactionTest: L.reactionTest(), reactionPresets: L.reactionPresets(), crowdTest: L.crowdTest(), crowdTiers: L.crowdTiers(), crowdBudgets: L.crowdBudgets(), crowdSim: L.crowdSim(16, 'low'), variation: L.variation(), utilityTest: L.utilityTest(), utilityGoals: L.utilityGoals(), utilityRoutines: L.utilityRoutines(), utilityLunch: L.utilitySim({ hour: 12.0, energy: 0.15, social: 0.4, focus: 0.55 }), utilityTired: L.utilitySim({ hour: 14, energy: 0.08, social: 0.4, focus: 0.5 }), snap: L.snapshot() };
   });
   expect(pageErrors.filter(Boolean)).toEqual([]);
   expect(r.info.format).toBe('metahuman-glb');
@@ -33,7 +33,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(r.audit.checks).toBeGreaterThanOrEqual(15);
   const byId = {};
   for (const row of r.audit.rows) byId[row.id] = row;
-  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17', 'RIG-18', 'RIG-19', 'RIG-20']) {
+  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17', 'RIG-18', 'RIG-19', 'RIG-20', 'RIG-21']) {
     expect(byId[id], id + ' row').toBeTruthy();
     expect(byId[id].status, id + ': ' + byId[id].detail).toBe('PASS');
   }
@@ -197,6 +197,35 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   }
   expect(await page.locator('#clCrowd .cl-crowd-row').count()).toBe(3);
   expect(await page.locator('#clVariation .cl-var-row').count()).toBe(10);
+
+  // Local utility AI routines and reactions (ticket 2ec66f69).
+  expect(r.utilityTest.checks.length).toBeGreaterThanOrEqual(4);
+  expect(r.utilityTest.fail).toBe(0);
+  expect(r.utilityTest.pass).toBe(r.utilityTest.checks.length);
+  for (const id of ['UTIL-01', 'UTIL-02', 'UTIL-03', 'UTIL-04']) {
+    const row = r.utilityTest.checks.find((c) => c.id === id);
+    expect(row, id + ' check').toBeTruthy();
+    expect(row.pass, id + ': ' + row.detail).toBe(true);
+  }
+  expect(r.utilityGoals.length).toBe(12);
+  expect(r.utilityGoals).toEqual(expect.arrayContaining(['work', 'eat', 'rest', 'talk', 'shelter', 'alert', 'follow', 'greet']));
+  expect(r.utilityRoutines.length).toBeGreaterThanOrEqual(4);
+  expect(r.utilityRoutines.map((p) => p.id)).toEqual(expect.arrayContaining(['morning', 'lunch', 'afternoon', 'break']));
+  expect(r.utilityLunch.length).toBe(10);
+  for (const row of r.utilityLunch) {
+    expect(row.routine, row.name + ' lunch routine').toBe('lunch');
+    expect(row.goal, row.name + ' lunch goal').toBe('eat');
+    expect(row.top.length).toBe(4);
+    expect(row.preferences.work).toBeGreaterThan(0);
+    expect(row.emotion).toBe('tired');
+  }
+  let tiredGoals = 0;
+  for (const row of r.utilityTired) {
+    expect(row.emotion, row.name + ' emotion').toBe('tired');
+    if (['rest', 'eat', 'sit'].includes(row.goal)) tiredGoals++;
+  }
+  expect(tiredGoals).toBeGreaterThanOrEqual(8);
+  expect(await page.locator('#clUtility .cl-util-row').count()).toBe(10);
   const faceUi = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
     const ok = L.showExpression('laughing');

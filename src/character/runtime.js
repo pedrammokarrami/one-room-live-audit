@@ -9,6 +9,9 @@ import { NpcBrain, plannerInfo } from './ai/brain.js';
 import { InteractionBus } from './interactions/events.js';
 import { assignWorkforce, planWorkplace, describeAssignment } from './assignments.js';
 import { makeEmployeeBehavior, makeStageEmployeeBehavior } from './behaviors/employee.js';
+import { makeSituationBehavior } from './behaviors/situation.js';
+import { chooseConsultHost } from './assignments.js';
+import { routineFor, ROUTINE_GOALS } from './ai/utility.js';
 import { profileForSpec } from './roster.js';
 import { setCarriedVisible } from './appearance.js';
 import { WorkSystem } from './work/intelligence.js';
@@ -577,6 +580,12 @@ export class CharacterRuntime {
     };
     this.variationUsed = new Set();
     this.densityChanges = 0;
+    // Utility AI situations, routines, hazard and group activities (ticket 2ec66f69).
+    this.hazard = null;
+    this.groupActivity = null;
+    this.situationLog = [];
+    this.situationSeq = 0;
+    this.roomClock = { startHour: 9, secondsPerSecond: 20, offsetHours: 0 };
     this.settleRuns = 0;
     this._navDirty = false;
     // Workforce: every NPC has a brain and an employee/support profile, and the
@@ -1053,6 +1062,7 @@ export class CharacterRuntime {
     char.anim = new LocomotionController(char);
     char.anim.play('Idle', 0);
     char.reaction = new ReactionPhysics(char);
+    char.situation = null; char.situationBase = null; char._obstacleNoted = false;
     char.actor = this.physics.addCharacter(id, { x: sx, z: sz, radius, height });
     char.group.position.set(sx, 0, sz);
     char.group.rotation.y = char.yaw;
@@ -1196,6 +1206,10 @@ export class CharacterRuntime {
   beginDialogue(ch, faceX, faceZ) {
     if (!ch) return null;
     if (ch.dialogueActive) return ch;
+    if (ch.situation) {
+      ch.pendingDialogue = { faceX, faceZ, requestedAt: this.time };
+      return { deferred: true, reason: 'situation', state: ch.sm ? ch.sm.currentName : null, remaining: 1.2 };
+    }
     if (ch.anim && ['Sit', 'StandUp'].includes(ch.anim.current) && ch.anim.busy()) {
       ch.pendingDialogue = { faceX, faceZ, requestedAt: this.time };
       return { deferred: true, state: ch.sm ? ch.sm.currentName : null, remaining: Math.max(0, (ch.anim.oneShotDuration || 0) - (ch.anim.oneShotTime || 0)) };
@@ -2633,6 +2647,7 @@ export class CharacterRuntime {
     const spec = INTERACTION_SPECS[kind];
     if (!ch || !spec || !ch.anim) return false;
     if (ch.smartInteraction) return false;
+    if (ch.situation) return false;
     if (ch.reaction && ch.reaction.active) return false;
     if (ch.dialogueActive || ch.talking) return false;
     if (kind === 'carry') {
@@ -3013,7 +3028,7 @@ export class CharacterRuntime {
     pl.nextAt = this.time + 3.4 + ((this.stepIndex % 6) * 0.35);
     pl.ticks++;
     if (!this.list || !this.list.length) return;
-    const cands = this.list.filter((c) => !c.isPlayer && c.spawned !== false && c.anim && c.anim.current === 'Idle' && !c.smartInteraction && !c.seat && c.role !== 'walker' && !c.dialogueActive && !c.talking && !c.responding && (c.speed || 0) < 0.08 && !c.jumpState && !(c.reaction && c.reaction.active) && (this.time - (c.lastInteractionAt || -999)) > 11);
+    const cands = this.list.filter((c) => !c.isPlayer && c.spawned !== false && c.anim && c.anim.current === 'Idle' && !c.smartInteraction && !c.seat && c.role !== 'walker' && !c.dialogueActive && !c.talking && !c.responding && (c.speed || 0) < 0.08 && !c.jumpState && !c.situation && !(c.reaction && c.reaction.active) && (this.time - (c.lastInteractionAt || -999)) > 11);
     if (!cands.length) { pl.skipped++; return; }
     cands.sort((a, b) => a.id - b.id);
     let ch = null, kind = null, opts = {};
@@ -3610,7 +3625,7 @@ export class CharacterRuntime {
       if (ch.spawned === false) continue;
       ch.animationAccum = (ch.animationAccum || 0) + h;
       if (ch.anim) ch.anim.tickOneShot(h);
-      if (ch.pendingDialogue && !ch.dialogueActive && ch.anim && !ch.anim.busy()) {
+      if (ch.pendingDialogue && !ch.dialogueActive && !ch.situation && ch.anim && !ch.anim.busy()) {
         const d = ch.pendingDialogue;
         this._enterDialogueNow(ch, d.faceX, d.faceZ);
       }
@@ -3662,6 +3677,9 @@ export class CharacterRuntime {
     const step = this.brainAccum;
     this.brainAccum = 0;
     const planner = plannerInfo().configured;
+    // Utility AI think ticks and situational reactions run on their own
+    // staggered cadence (ticket 2ec66f69) before the needs drift.
+    this._updateUtilitySituations();
     const budget = this.crowdBudget || crowdBudget(this.profile ? this.profile.id : 'low');
     const farInterval = budget.brainFarInterval || 0.9;
     for (const ch of this.list) {
@@ -3903,6 +3921,7 @@ export class CharacterRuntime {
      is slowed by an obstacle or a yield. */
   _updateLocomotionClip(ch, want, h) {
     if (!ch.anim) return;
+    if (ch.situation) return;
     if (ch.reaction && ch.reaction.blocksFootPlant()) return;
     const cur = ch.anim.current;
     if (LOCO_TRANSITIONS.includes(cur)) {
@@ -3959,6 +3978,7 @@ export class CharacterRuntime {
   _updateHeldTurnClip(ch, h, diff) {
     if (!ch.anim) return;
     if (ch.smartInteraction) return;
+    if (ch.situation) return;
     if (ch.reaction && ch.reaction.blocksFootPlant()) return;
     const cur = ch.anim.current;
     if (cur === 'Turn') {
@@ -4481,7 +4501,7 @@ export class CharacterRuntime {
       // reactions at full rate; far-field scheduling accumulates elapsed time
       // rather than using a frame or step-index remainder (ticket 8faf7b14).
       const forced = !!(ch.dialogueActive || contactTransition || plantedForced || ch.pendingDialogue ||
-        ch.smartInteraction || (ch.reaction && (ch.reaction.active || ch.reaction.blocksFootPlant())));
+        ch.smartInteraction || ch.situation || (ch.reaction && (ch.reaction.active || ch.reaction.blocksFootPlant())));
       entries.push({ id: ch.id, isPlayer: false, x: ch.x, z: ch.z, height: ch.height, employee: !!ch.employee, forced });
     }
     const result = evaluateCrowd(entries, {
@@ -4948,6 +4968,12 @@ export class CharacterRuntime {
         spawned: ch.spawned !== false,
         proxy: !!ch.proxyActive,
         variation: ch.variation ? ch.variation.signatureHash : null,
+        utility: ch.brain ? {
+          goal: ch.brain.utility.goal, emotion: ch.brain.utility.emotion.label,
+          routine: ch.brain.utility.routine.phase,
+          planChanges: ch.brain.utility.planChanges, interrupts: ch.brain.utility.interrupts
+        } : null,
+        situation: ch.situation ? ch.situation.kind : null,
         reaction: ch.reaction ? {
           state: ch.reaction.state, active: ch.reaction.active,
           torso: +ch.reaction.torso.x.toFixed(3), head: +ch.reaction.head.x.toFixed(3),
@@ -5241,6 +5267,369 @@ export class CharacterRuntime {
     };
   }
 
+  /* =========================================================
+     UTILITY AI, ROUTINES AND SITUATIONAL REACTIONS (ticket 2ec66f69)
+     Deterministic local utility scoring runs on each NPC's think tick.
+     Reactions (danger → alert/shelter, group follow, player greeting,
+     obstacle) take over the body through a short situation state machine and
+     hand it back to the NPC's own behaviour state machine afterwards.
+     ========================================================= */
+  roomClockHour() {
+    const clock = this.roomClock || { startHour: 9, secondsPerSecond: 20, offsetHours: 0 };
+    const h = clock.startHour + (this.time * clock.secondsPerSecond) / 3600 + (clock.offsetHours || 0);
+    return ((h % 24) + 24) % 24;
+  }
+
+  setRoomClockHour(hour) {
+    const clock = this.roomClock || (this.roomClock = { startHour: 9, secondsPerSecond: 20, offsetHours: 0 });
+    const target = Number.isFinite(hour) ? hour : 9;
+    clock.offsetHours = target - (clock.startHour + (this.time * clock.secondsPerSecond) / 3600);
+    return +this.roomClockHour().toFixed(3);
+  }
+
+  _updateUtilitySituations() {
+    const time = this.time;
+    const hour = this.roomClockHour();
+    if (this.hazard && Number.isFinite(this.hazard.until) && time > this.hazard.until) this.hazard = null;
+    const obstacles = (this.obstacles || []).map((o) => ({ x: o.x, z: o.z, r: o.hx || o.hw || 0.4 }));
+    const people = [];
+    for (const c of this.list) if (!c.isPlayer && c.spawned !== false) people.push({ id: c.id, x: c.x, z: c.z });
+    const player = this.player ? { x: this.player.x, z: this.player.z } : null;
+    const ga = this.groupActivity;
+    let leader = null;
+    if (ga) {
+      if (ga.until <= time) this.groupActivity = null;
+      else if (ga.kind === 'follow') {
+        const l = ga.leaderId === 'player' ? this.player : this.byId.get(ga.leaderId);
+        if (l) leader = { id: ga.leaderId, x: l.x, z: l.z };
+      }
+    }
+    for (const ch of this.list) {
+      if (ch.isPlayer || ch.spawned === false || !ch.brain) continue;
+      if (ch.recovered && !ch._obstacleNoted) {
+        ch._obstacleNoted = true;
+        ch.brain.noteSituation('obstacle', { time, x: ch.x, z: ch.z, reason: 'blocked-path' });
+      } else if (!ch.recovered) ch._obstacleNoted = false;
+      const brain = ch.brain;
+      if (time - brain.utility.lastThinkAt < brain.utility.thinkEvery) continue;
+      let host = null;
+      try { host = chooseConsultHost(this, ch); } catch (e) { host = null; }
+      brain.thinkUtility({
+        time, hour, self: { x: ch.x, z: ch.z }, player, hazard: this.hazard, obstacles, people,
+        leader: leader && leader.id !== ch.id ? leader : null, host, hasSeat: !!ch.seat
+      });
+      this._maybeSituation(ch, brain);
+    }
+  }
+
+  _maybeSituation(ch, brain) {
+    if (ch.situation) return;
+    if (ch.dialogueActive || ch.pendingDialogue || ch.talking || ch.responding) return;
+    if (ch.smartInteraction || (ch.reaction && ch.reaction.active)) return;
+    if (ch.anim && ['Sit', 'StandUp'].includes(ch.anim.current) && ch.anim.busy()) return;
+    const u = brain.utility;
+    const A = u.awareness;
+    const time = this.time;
+    if (A.dangerNear && this.hazard) {
+      if (u.goal === 'alert' && A.colleagueNearId && !A.alerted && A.colleagueDist <= 6 && time >= (u.cooldowns.alert || 0)) {
+        u.cooldowns.alert = time + 8;
+        if (this.triggerSituation(ch, 'alert', { colleagueId: A.colleagueNearId })) return;
+      }
+      if (time >= (u.cooldowns.shelter || 0)) {
+        u.cooldowns.shelter = time + 4;
+        if (this.triggerSituation(ch, 'shelter', {})) return;
+      }
+      return;
+    }
+    if (this.groupActivity && this.groupActivity.kind === 'follow' && this.groupActivity.until > time) {
+      const act = this.groupActivity;
+      if (ch.id !== act.leaderId && time >= (u.cooldowns.follow || 0)) {
+        const l = act.leaderId === 'player' ? this.player : this.byId.get(act.leaderId);
+        if (l && Math.hypot(l.x - ch.x, l.z - ch.z) <= (act.radius || 5)) {
+          u.cooldowns.follow = time + 6;
+          if (this.triggerSituation(ch, 'follow', { leaderId: act.leaderId, duration: Math.max(1, act.until - time) })) return;
+        }
+      }
+      return;
+    }
+    if (u.goal === 'greet' && A.playerNear && this.player && time >= (u.cooldowns.greet || 0)) {
+      const state = ch.sm ? ch.sm.currentName : '';
+      const standing = !(ch.seat && ch.seat.occupiedBy === ch) && !['sitDown', 'standUp', 'turnToSeat'].includes(state);
+      const restPose = ch.anim && !/^(Sit|StandUp)/.test(ch.anim.current);
+      if (standing && restPose) {
+        u.cooldowns.greet = time + 16;
+        this.triggerSituation(ch, 'greet', {});
+      }
+    }
+  }
+
+  _shelterPoint(ch) {
+    const hz = this.hazard || { x: ch.x, z: ch.z, radius: 2.5 };
+    let best = null, bestScore = -Infinity;
+    const candidates = [];
+    for (const s of this.seats) if (s.approach) candidates.push(s.approach);
+    for (const c of this.list) {
+      if (c.isPlayer || c.spawned === false) continue;
+      if (c.home) candidates.push(c.home);
+      if (c.workplace && c.workplace.plaza) candidates.push(c.workplace.plaza);
+      if (c.workplace && c.workplace.station) candidates.push(c.workplace.station);
+    }
+    for (const c of candidates) {
+      const n = this.nav && this.nav.nearestPoint ? this.nav.nearestPoint(c.x, c.z) : null;
+      const p = n && n.success ? n.point : c;
+      const dH = Math.hypot(p.x - hz.x, p.z - hz.z);
+      const dS = Math.hypot(p.x - ch.x, p.z - ch.z);
+      if (dH < (hz.radius || 2.5) + 2.2) continue;
+      const score = Math.min(dH, 14) * 0.55 - dS * 0.22 - (dS > 16 ? 2 : 0);
+      if (score > bestScore) { bestScore = score; best = { x: +p.x.toFixed(3), z: +p.z.toFixed(3) }; }
+    }
+    return best;
+  }
+
+  _planSituation(ch, kind, opts = {}) {
+    if (!ch || ch.isPlayer) return null;
+    const base = {
+      target: null, targetCharId: null, leaderId: null, anim: 'Idle', duration: 1.2,
+      followDist: 1.5, fromSeat: (ch.seat && ch.seat.occupiedBy === ch) ? ch.seat : null,
+      returnPoint: null, startedAt: this.time, since: this.time, forceAlert: !!opts.forceAlert
+    };
+    if (ch.seat) base.returnPoint = { x: ch.seat.approach.x, z: ch.seat.approach.z };
+    else if (ch.home) base.returnPoint = { x: ch.home.x, z: ch.home.z };
+    else base.returnPoint = { x: ch.x, z: ch.z };
+    if (kind === 'shelter') {
+      const point = this._shelterPoint(ch);
+      if (!point) return null;
+      base.target = point; base.anim = 'Idle'; base.duration = 0; base.waitForClear = true;
+      return base;
+    }
+    if (kind === 'alert') {
+      let other = opts.colleagueId !== undefined ? this.byId.get(opts.colleagueId) : null;
+      const maxD = Number.isFinite(opts.radius) ? opts.radius : 9;
+      if (!other) {
+        let bestD = maxD;
+        for (const c of this.list) {
+          if (c === ch || c.isPlayer || c.spawned === false) continue;
+          const d = Math.hypot(c.x - ch.x, c.z - ch.z);
+          if (d < bestD && d > 0.4) { bestD = d; other = c; }
+        }
+      }
+      if (!other || other === ch) return null;
+      base.targetCharId = other.id; base.target = { x: other.x, z: other.z }; base.anim = 'Point'; base.duration = 1.4;
+      return base;
+    }
+    if (kind === 'follow') {
+      const leaderId = opts.leaderId !== undefined ? opts.leaderId : (this.groupActivity ? this.groupActivity.leaderId : null);
+      const leader = leaderId === 'player' ? this.player : this.byId.get(leaderId);
+      if (!leader || leader === ch) return null;
+      base.leaderId = leader.id; base.followDist = Number.isFinite(opts.followDist) ? opts.followDist : 1.5;
+      base.duration = Number.isFinite(opts.duration) ? opts.duration : (this.groupActivity ? Math.max(1, this.groupActivity.until - this.time) : 8);
+      base.maxDuration = Math.max(base.duration + 4, 10);
+      return base;
+    }
+    if (kind === 'greet') {
+      const nearPlayer = this.player && Math.hypot(this.player.x - ch.x, this.player.z - ch.z) <= 4;
+      let tx = opts.x ?? (nearPlayer ? this.player.x : ch.x + Math.sin(ch.yaw) * 1.1);
+      let tz = opts.z ?? (nearPlayer ? this.player.z : ch.z + Math.cos(ch.yaw) * 1.1);
+      // Walk to a clear spot ~0.8 m from the greeter, not into their capsule.
+      if (opts.x === undefined && opts.z === undefined) {
+        const ref = nearPlayer ? this.player : { x: ch.x + Math.sin(ch.yaw) * 1.2, z: ch.z + Math.cos(ch.yaw) * 1.2 };
+        const dx = ch.x - ref.x, dz = ch.z - ref.z;
+        const dl = Math.hypot(dx, dz);
+        if (dl > 0.15 && dl < 4) { tx = ref.x + (dx / dl) * 0.8; tz = ref.z + (dz / dl) * 0.8; }
+        const n = this.nav && this.nav.nearestPoint ? this.nav.nearestPoint(tx, tz) : null;
+        if (n && n.success) { tx = n.point.x; tz = n.point.z; }
+      }
+      base.target = { x: tx, z: tz }; base.anim = 'Wave'; base.duration = 1.3;
+      return base;
+    }
+    if (kind === 'obstacle') {
+      const px = opts.x ?? ch.x + Math.sin(ch.yaw) * 0.5, pz = opts.z ?? ch.z + Math.cos(ch.yaw) * 0.5;
+      base.target = { x: px, z: pz }; base.returnPoint = { x: ch.x, z: ch.z }; base.anim = 'Idle'; base.duration = 0.9;
+      if (ch.brain) ch.brain.noteSituation('obstacle', { time: this.time, x: px, z: pz, reason: opts.reason || 'blocked-path' });
+      return base;
+    }
+    return null;
+  }
+
+  _startSituation(ch, kind, plan, opts = {}) {
+    const s = Object.assign({ kind, seq: ++this.situationSeq }, plan);
+    ch.situation = s;
+    if (ch.smartInteraction) this.cancelInteraction(ch, 'situation', { keepAnim: true });
+    ch.situationBase = { sm: ch.sm, state: ch.sm ? ch.sm.currentName : null };
+    const initial = s.fromSeat ? 'rise' : 'go';
+    s.initial = initial;
+    ch.sm = makeSituationBehavior(this, ch, initial);
+    if (ch.brain) ch.brain.noteSituation(kind, { time: this.time, x: ch.x, z: ch.z, reason: opts.reason || kind });
+    this.situationLog.push({
+      id: s.seq, kind, charId: ch.id, at: +this.time.toFixed(2),
+      target: s.target ? { x: +s.target.x.toFixed(2), z: +s.target.z.toFixed(2) } : null,
+      targetCharId: s.targetCharId ?? null, leaderId: s.leaderId ?? null, fromSeat: !!s.fromSeat
+    });
+    if (this.situationLog.length > 60) this.situationLog.shift();
+    return true;
+  }
+
+  triggerSituation(chOrId, kind, opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    if (!ch || ch.isPlayer || !ch.sm || ch.situation) return false;
+    if (ch.dialogueActive || ch.pendingDialogue || ch.talking) return false;
+    if (ch.reaction && ch.reaction.active) return false;
+    const plan = this._planSituation(ch, kind, opts);
+    if (!plan) return false;
+    return this._startSituation(ch, kind, plan, opts);
+  }
+
+  _situationReactDone(ch) {
+    const s = ch.situation;
+    if (!s) return 'back';
+    if (s.kind === 'alert') {
+      const other = s.targetCharId !== undefined && s.targetCharId !== null ? this.byId.get(s.targetCharId) : null;
+      if (other && other.brain && other.spawned !== false) {
+        other.brain.utility.awareness.alerted = true;
+        other.brain.noteSituation('alerted', { time: this.time, x: ch.x, z: ch.z, reason: 'colleague-alert' });
+        if (!other.situation && this.hazard && !other.dialogueActive && !other.smartInteraction) {
+          const plan = this._planSituation(other, 'shelter', {});
+          if (plan) this._startSituation(other, 'shelter', plan, { reason: 'alert' });
+        }
+      }
+      if (this.hazard) {
+        const plan = this._planSituation(ch, 'shelter', {});
+        if (plan) {
+          const keepReturn = s.returnPoint;
+          Object.assign(s, plan, { kind: 'shelter', returnPoint: keepReturn, fromSeat: null, seq: ++this.situationSeq });
+          return 'go';
+        }
+      }
+      return 'back';
+    }
+    if (s.kind === 'follow') return null;
+    return 'back';
+  }
+
+  _finishSituation(ch) {
+    const s = ch.situation;
+    if (!s) return false;
+    const base = ch.situationBase;
+    ch.situation = null; ch.situationBase = null; ch.seatGlide = null; ch.hold = false;
+    if (base && base.sm) {
+      ch.sm = base.sm;
+      const states = ch.sm.states || {};
+      let resume = null;
+      if (states.commute) resume = 'commute';
+      else if (states.toSeat) resume = 'toSeat';
+      else if (states.patrol) resume = 'patrol';
+      else if (states.approach) resume = 'approach';
+      else if (states.idle) resume = 'idle';
+      else resume = base.state && states[base.state] ? base.state : Object.keys(states)[0];
+      if (resume && ch.sm.go) ch.sm.go(resume, true);
+    }
+    this.situationLog.push({ id: ++this.situationSeq, kind: 'finish', of: s.kind, charId: ch.id, at: +this.time.toFixed(2) });
+    if (this.situationLog.length > 60) this.situationLog.shift();
+    return true;
+  }
+
+  setHazard(hazard) {
+    if (!hazard || !Number.isFinite(hazard.x) || !Number.isFinite(hazard.z)) return this.clearHazard();
+    this.hazard = {
+      x: hazard.x, z: hazard.z,
+      radius: Number.isFinite(hazard.radius) ? hazard.radius : 2.5,
+      label: hazard.label || 'hazard',
+      since: this.time,
+      until: Number.isFinite(hazard.duration) ? this.time + hazard.duration : Infinity
+    };
+    for (const ch of this.list) {
+      if (!ch.brain) continue;
+      ch.brain.utility.awareness.alerted = false;
+      ch.brain.utility.cooldowns.alert = 0;
+      ch.brain.utility.cooldowns.shelter = 0;
+    }
+    this.situationLog.push({ id: ++this.situationSeq, kind: 'hazard', at: +this.time.toFixed(2), target: { x: +hazard.x.toFixed(2), z: +hazard.z.toFixed(2) }, radius: this.hazard.radius });
+    if (this.situationLog.length > 60) this.situationLog.shift();
+    return Object.assign({}, this.hazard);
+  }
+
+  clearHazard() {
+    const had = !!this.hazard;
+    this.hazard = null;
+    for (const ch of this.list) {
+      if (ch.brain) ch.brain.utility.awareness.alerted = false;
+      if (ch.situation && ch.situation.kind === 'alert') ch.situation.forceAlert = false;
+    }
+    if (had) this.situationLog.push({ id: ++this.situationSeq, kind: 'clear-hazard', at: +this.time.toFixed(2) });
+    return had;
+  }
+
+  startGroupActivity(kind = 'follow', opts = {}) {
+    const leaderId = opts.leaderId !== undefined ? opts.leaderId : (this.player ? this.player.id : null);
+    const duration = Number.isFinite(opts.duration) ? Math.max(1, opts.duration) : 8;
+    const radius = Number.isFinite(opts.radius) ? opts.radius : 5;
+    this.groupActivity = { kind, leaderId, radius, until: this.time + duration, startedAt: this.time };
+    let started = 0;
+    if (kind === 'follow') {
+      const leader = leaderId === 'player' ? this.player : this.byId.get(leaderId);
+      if (leader) {
+        const maxFollowers = Number.isFinite(opts.maxFollowers) ? opts.maxFollowers : 4;
+        const candidates = this.list
+          .filter((ch) => !ch.isPlayer && ch.spawned !== false && ch.id !== leaderId && ch.sm && !ch.situation)
+          .map((ch) => ({ ch, d: Math.hypot(leader.x - ch.x, leader.z - ch.z) }))
+          .filter((e) => e.d <= radius)
+          .sort((a, b) => a.d - b.d);
+        for (const { ch } of candidates) {
+          if (started >= maxFollowers) break;
+          if (this.triggerSituation(ch, 'follow', { leaderId, duration })) started++;
+        }
+      }
+    }
+    return { kind, leaderId, radius, until: +this.groupActivity.until.toFixed(2), started };
+  }
+
+  utilityReport() {
+    const hour = this.roomClockHour();
+    const rows = [];
+    for (const ch of this.list) {
+      if (!ch.brain) continue;
+      const u = ch.brain.utility;
+      rows.push({
+        id: ch.id, name: ch.profile ? ch.profile.name : null, role: ch.role,
+        occupation: u.occupation, goal: u.goal, goalLabel: (u.scores.find((s) => s.goal === u.goal) || {}).label || u.goal,
+        emotion: Object.assign({}, u.emotion),
+        awareness: Object.assign({}, u.awareness),
+        routine: { phase: u.routine.phase, label: u.routine.label, hour: u.routine.hour },
+        scores: u.scores.slice(0, 6).map((s) => ({ goal: s.goal, score: s.score })),
+        preferences: Object.assign({}, ch.brain.preferences),
+        planChanges: u.planChanges, interrupts: u.interrupts,
+        lastSituation: u.lastSituation ? Object.assign({}, u.lastSituation) : null,
+        situation: ch.situation ? {
+          kind: ch.situation.kind, seq: ch.situation.seq,
+          target: ch.situation.target ? Object.assign({}, ch.situation.target) : null,
+          targetCharId: ch.situation.targetCharId ?? null, leaderId: ch.situation.leaderId ?? null
+        } : null,
+        state: ch.sm ? ch.sm.currentName : null,
+        decisions: ch.brain.decisions,
+        tasksDone: ch.brain.tasksDone
+      });
+    }
+    const goals = {}, emotions = {};
+    for (const r of rows) {
+      goals[r.goal] = (goals[r.goal] || 0) + 1;
+      const e = r.emotion && r.emotion.label ? r.emotion.label : 'calm';
+      emotions[e] = (emotions[e] || 0) + 1;
+    }
+    return {
+      clockHour: +hour.toFixed(2),
+      routinePhase: routineFor(hour).phase,
+      hazard: this.hazard ? Object.assign({}, this.hazard) : null,
+      groupActivity: this.groupActivity ? Object.assign({}, this.groupActivity) : null,
+      count: rows.length,
+      activeSituations: rows.filter((r) => r.situation).length,
+      planChanges: rows.reduce((n, r) => n + r.planChanges, 0),
+      interrupts: rows.reduce((n, r) => n + r.interrupts, 0),
+      goals, emotions,
+      log: this.situationLog.slice(-16),
+      rows
+    };
+  }
+
   /* Crowd LOD, simulation budgets, spawn/despawn density and variation
      (ticket ee59505c). `setCrowdDensity` thins or restores the cast
      deterministically (employees first), never touching the workforce data. */
@@ -5279,6 +5668,11 @@ export class CharacterRuntime {
     }
     if (ch.agent && this.crowd) { try { this.crowd.removeAgent(ch.agent); } catch (e) { /* noop */ } }
     ch.agent = null;
+    if (ch.situation) {
+      ch.situation = null;
+      if (ch.situationBase && ch.situationBase.sm) ch.sm = ch.situationBase.sm;
+      ch.situationBase = null;
+    }
     if (ch.actor) { try { this.physics.removeCharacter(ch.actor); } catch (e) { /* noop */ } }
     ch.actor = null;
     ch.spawned = false;
