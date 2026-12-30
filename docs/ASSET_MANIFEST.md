@@ -17,6 +17,7 @@ and in the script).
 | `assets/hdr/venice_sunset_1k.hdr` | Poly Haven (via three.js examples) | CC0 | Yes | Optional credit: Poly Haven | published |
 | `assets/models/furniture/product-desk.glb` (+ `product-desk.manifest.json`) | Ulan Cabanilla / Poly Haven (`metal_office_desk`, 1k glTF → gltfpack meshopt) | CC0 | Yes | Ulan Cabanilla / Poly Haven (CC0) | published — Product desk pilot (ticket da04aa75) |
 | `assets/models/furniture/product-chair.glb` (+ `product-chair.manifest.json`) | James Ray Cock / Poly Haven (`dining_chair_02`, 1k glTF → gltfpack meshopt `-si 0.55`) | CC0 | Yes | James Ray Cock / Poly Haven (CC0) | published — Product task chair pilot (ticket f0e35a42) |
+| `assets/models/furniture/product-monitor-stand.glb` (+ `product-monitor-stand.manifest.json`) | Rico Cilliers / Poly Haven (`katana_stand_01`, 1k glTF → gltfpack meshopt) | CC0 | Yes | Rico Cilliers / Poly Haven (CC0) | published — Product monitor stand pilot (ticket 5662894e) |
 | `assets/models/avatar.glb` | Ready Player Me sample (via three.js examples) | Ready Player Me sample terms | Yes | Ready Player Me via three.js | published |
 | `assets/models/rig_source.glb` | Mixamo / Adobe (via three.js examples) | Adobe Mixamo terms | **No** (reference only, not loaded) | Mixamo / Adobe terms | published (review flagged) — removed in Phase 1 to stay under the 100 MB site limit |
 

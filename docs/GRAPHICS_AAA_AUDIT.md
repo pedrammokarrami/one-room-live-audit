@@ -433,4 +433,42 @@ triangles (3 × 12,107); the three `deskTask` seats report y/cushionTop 0.495 an
 `task-chair` unchanged; a simulated worker settles at `atStation` with pelvis Y 0.580 m, feet
 0.100 / 0.105 m (the same contact numbers as the procedural chair run) and zero runtime errors.
 `tests/e2e/scanned-furniture.spec.js` also checks the chair fit, merged batch and the 404 fallback
-for both models. Remaining pilot piece: the monitor stand (ticket 5662894e).
+for both models.
+
+## 11. Scanned monitor stand and pilot close-out (ticket 5662894e)
+
+Asset: Poly Haven **Katana Stand 01** by Rico Cilliers, CC0 (a scanned painted-wood display stand:
+curved base with two slotted uprights; official dimensions 296 × 53 × 182 mm, 3,780 triangles, 1k
+maps). There is no monitor-stand scan on Poly Haven or ambientCG, so this CC0 display stand is used
+as the Product monitor stand — its base and uprights read as a wooden screen stand and it sits
+behind the screen plane. The builder packs it with `gltfpack -cc -kn -km` into
+`assets/models/furniture/product-monitor-stand.glb`: **475,700 bytes (465 KiB, 445 KiB gzip)**,
+3,780 triangles, 1 mesh, 1 material, 3 embedded images, meshopt + quantization extensions.
+
+Runtime (`fitMode: 'height'` in `src/app/furniture-models.js`, `K.screenPlane({ scannedStand })`):
+the scanned stand is scaled uniformly to the monitor stand span (base on the desk top, top meeting
+the screen bottom; width capped at 0.44 m so the dual-monitor stands 0.67 m apart stay separate) and
+replaces the primitive neck + base plate. Every monitor on a scanned desk opts in through
+`K.desk({ scanned: 'productDesk' })` (three dual-monitor dev desks in focus, the pod desk). A thin
+prop guard change: the loader now only rejects degenerate bounding boxes (any axis ≤ 1 cm or a
+diagonal ≤ 5 cm) because the stand scan is 5 cm deep.
+
+Clean-up and budgets: with the scans loaded the Product path builds no primitive desk body
+(top / pad / apron / legs / drawers / modesty), no primitive chair (star base, gas lift, shell,
+back, arms) and no primitive monitor stand (neck, base plate); those builders stay only as the
+fallback when a model is missing or fails (covered by the 404 test). They share the cached material
+library with the other departments, so no material became unused or was left orphaned — there are no
+removed-material entries to report. The three scanned materials merge into one static batch each:
+in the Product focus room the scanned batches are desk Y 0–0.750 m / 20,694 tris, chair Y 0–1.062 m
+/ 36,321 tris and monitor stand Y 0.750–1.021 m / 22,680 tris (6 stands). Published site verified
+with `publish_preview` after the change (under the 100 MB limit; scanned assets total ~2.25 MiB).
+
+Verified live on the preview (LOW profile, startup/product): all three models `ready` (desk 6,898,
+chair 12,107, stand 3,780 triangles; zero errors), 3/3 desk groups, 3/3 chair groups and 6/6 monitor
+stand groups loaded, 3 `deskTask` seats at 0.495 m with unchanged task-chair geometry, three
+workstations with keyboard centre 0.805 m, two workers settled at `atStation` seated with the same
+contact numbers (pelvis 0.580 m, feet 0.100 / 0.105 m), zero runtime errors, 207 draw calls /
+278,869 triangles / 4 render passes in the Product focus room. The shared desktop browser reported
+~37 FPS while throttled in the background (a real-device LOW run stays the place for device FPS);
+the draw-call/triangle budget is unchanged by the pilot — three merged scanned batches replace the
+primitive batches (Product focus: 207 draw calls, 278,869 triangles, 4 render passes, 0 errors).
