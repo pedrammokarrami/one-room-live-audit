@@ -10,6 +10,7 @@
     "test:pipeline": "playwright test tests/pipeline"
   },
   "devDependencies": {
-    "@playwright/test": "1.49.1"
+    "@playwright/test": "1.49.1",
+    "gltfpack": "1.3.0"
   }
 }
