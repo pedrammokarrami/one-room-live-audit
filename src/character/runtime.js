@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PhysicsWorld, PHYS } from './physics.js';
 import { NavEngine } from './navigation.js';
 import { LocomotionController } from './locomotion.js';
+import { GROUND_GAITS, FORWARD_GAITS } from './locomotion.js';
 import { SEAT_POSE } from '../characters.js';
 import { StateMachine, faceYawTo, angleTo } from './state-machine.js';
 import { NpcBrain, plannerInfo } from './ai/brain.js';
@@ -32,6 +33,16 @@ import { MotionDiagnostics } from './motion-diagnostics.js';
 const NPC_RADIUS = 0.29;
 const ARRIVE_TOL = 0.26;
 const SEAT_SPACING = 0.78;
+// Unified locomotion state set (ticket 7f4a5d66): states driven by the
+// LocomotionController, the one-shot transitions between them and the
+// states whose feet are solved by the contact plant.
+const LOCO_TRANSITIONS = ['StartWalk', 'StopWalk', 'Accel', 'Decel', 'Turn', 'Stumble'];
+const LOCO_IDLE_STATES = ['Idle', 'CrouchIdle'];
+const FOOT_PLANT_STATES = GROUND_GAITS.concat(['StartWalk', 'StopWalk', 'Accel', 'Decel', 'Turn']);
+const STANCE_TIME = { Run: 0.34, Sprint: 0.3, Jog: 0.38, CrouchWalk: 0.62, WalkBack: 0.52, StrafeLeft: 0.52, StrafeRight: 0.52 };
+// Player jump timeline (animation-layer arc; the capsule keeps its horizontal
+// physics and lands back on the same floor height).
+const JUMP_TAKEOFF = 0.16, JUMP_AIR = 0.62, JUMP_LAND = 0.5, JUMP_G = 9.8;
 // Scratch vectors/quaternions for the seated foot plant (no allocation per frame).
 const _ikH = new THREE.Vector3(), _ikK = new THREE.Vector3(), _ikA = new THREE.Vector3();
 const _ikT = new THREE.Vector3(), _ikK2 = new THREE.Vector3(), _ikDir = new THREE.Vector3();
@@ -1048,6 +1059,7 @@ export class CharacterRuntime {
     p.x = free.x; p.z = free.z;
     p.yaw = yaw + Math.PI; p.wantYaw = p.yaw;
     p.vy = 0; p.speed = 0; p.goal = null; p.vx = 0; p.vz = 0;
+    p.jumpState = null; p.jumpY = 0; p.crouched = false; p.prevSpeed = 0;
     if (p.actor) this.physics.teleportCharacter(p.actor, p.x, PHYS.groundOffset + 0.002, p.z);
     p.previousPosition = { x: p.x, z: p.z }; p.previousYaw = p.yaw;
     p.renderX = p.x; p.renderZ = p.z; p.renderYaw = p.yaw; p.renderY = 0;
@@ -1082,7 +1094,7 @@ export class CharacterRuntime {
       ch.gaitIntent = name;
       return;
     }
-    if (!ch.isPlayer && ['StartWalk', 'StopWalk', 'Turn'].includes(ch.anim.current) &&
+    if (!ch.isPlayer && LOCO_TRANSITIONS.includes(ch.anim.current) &&
         !ch.anim.finishedOneShot() && ['Walk', 'Run', 'Idle'].includes(name)) {
       ch.gaitTarget = name;
       return;
@@ -1509,6 +1521,8 @@ export class CharacterRuntime {
         anim: ch.anim ? ch.anim.current : null, animTime: action ? action.time : 0,
         animTimeScale: action && action.getEffectiveTimeScale ? action.getEffectiveTimeScale() : 1,
         oneShotTime: ch.anim ? ch.anim.oneShotTime || 0 : 0, gait: ch.gait || null, gaitTarget: ch.gaitTarget || null,
+        locoBlend: ch.anim && ch.anim.blendInfo ? ch.anim.blendInfo() : null,
+        crouched: !!ch.crouched, jumpY: +(ch.jumpY || 0).toFixed(3),
         goal: ch.goal ? Object.assign({}, ch.goal) : null, held: !!ch.hold,
         detour: ch.detour ? Object.assign({}, ch.detour, ch.detour.resume ? { resume: Object.assign({}, ch.detour.resume) } : {}) : null,
         yieldInfo: ch.yieldInfo ? Object.assign({}, ch.yieldInfo) : null,
@@ -2477,7 +2491,7 @@ export class CharacterRuntime {
     const B = ch.bones, group = ch.group;
     if (!B || !group || !B.Bip01_L_Thigh || !B.Bip01_R_Thigh) return;
     const cur = ch.anim ? ch.anim.current : '';
-    const active = ['Walk', 'Run', 'StartWalk', 'StopWalk', 'Turn'].includes(cur);
+    const active = FOOT_PLANT_STATES.includes(cur);
     if (!active || (ch.lodDiv || 1) > 2) {
       this._releaseFootContacts(ch, 'inactive');
       return;
@@ -2561,7 +2575,7 @@ export class CharacterRuntime {
     // clip may swing freely. The foot target moves from heel to toe pivot as
     // stance time passes, keeping the pivot itself fixed.
     const age = Math.max(0, this.time - c.since);
-    const stance = cur === 'Run' ? 0.34 : 0.52;
+    const stance = STANCE_TIME[cur] || 0.52;
     const u = Math.max(0, Math.min(1, age / stance));
     const ankleWorld = p.ankle;
     c.ankleTarget = { x: c.anchor.x, y: c.ankleTarget.y, z: c.anchor.z };
@@ -2572,7 +2586,11 @@ export class CharacterRuntime {
       // the toe anchor in world space.
       const r = Math.min(1, (u - 0.55) / 0.35);
       const roll = r * r * (3 - 2 * r) * 0.52;
-      const right = new THREE.Vector3(Math.cos(ch.yaw || 0), 0, -Math.sin(ch.yaw || 0));
+      // Roll about the foot's own right axis (perpendicular to the foot's
+      // forward), so forward, backward and strafed steps all pivot the sole
+      // over the toe rather than about the body's axis.
+      const fwdX = p.fwd ? p.fwd.x : Math.sin(ch.yaw || 0), fwdZ = p.fwd ? p.fwd.z : Math.cos(ch.yaw || 0);
+      const right = new THREE.Vector3(fwdZ, 0, -fwdX);
       const qRoll = new THREE.Quaternion().setFromAxisAngle(right, roll);
       _ftQFoot.premultiply(qRoll);
       const off = new THREE.Vector3(c.toeOffset.x, c.toeOffset.y, c.toeOffset.z).applyQuaternion(qRoll);
@@ -2721,18 +2739,21 @@ export class CharacterRuntime {
     const p = this.player;
     if (p.warpStep) { p.warpStep = false; return; }
     const inp = this.input;
+    const fIn = inp.f || 0, sIn = inp.s || 0;
+    const crouching = !!inp.crouch && !p.jumpState;
+    p.crouched = crouching && p.grounded;
     let tvx = 0, tvz = 0;
     if (inp.canMove && !p.hold) {
       const fwdX = -Math.sin(inp.yaw), fwdZ = -Math.cos(inp.yaw);
       const rightX = Math.cos(inp.yaw), rightZ = -Math.sin(inp.yaw);
-      let mx = fwdX * inp.f + rightX * inp.s; let mz = fwdZ * inp.f + rightZ * inp.s;
-      const rawMag = Math.min(1, Math.hypot(inp.f, inp.s));
+      let mx = fwdX * fIn + rightX * sIn; let mz = fwdZ * fIn + rightZ * sIn;
+      const rawMag = Math.min(1, Math.hypot(fIn, sIn));
       const ml = Math.hypot(mx, mz);
       // Apply the analog magnitude exactly once: direction is normalised and
       // the (curved) pressure scales speed. Previously a sub-unit stick vector
       // was normalised by the vector length and then multiplied by mag again.
       if (ml > 1e-5) { mx /= ml; mz /= ml; }
-      const speed = inp.sprint ? PHYS.player.runSpeed : PHYS.player.walkSpeed;
+      const speed = (inp.sprint ? PHYS.player.runSpeed : PHYS.player.walkSpeed) * (p.crouched ? 0.55 : 1);
       tvx = mx * speed * rawMag; tvz = mz * speed * rawMag;
     }
     const accel = 1 - Math.exp(-(inp.canMove ? PHYS.player.accel : PHYS.player.decel) * h);
@@ -2759,10 +2780,17 @@ export class CharacterRuntime {
     const mx = p.x - prevX, mz = p.z - prevZ;
     p.speed = Math.hypot(mx, mz) / h;
     p.pvx = mx / h; p.pvz = mz / h;
-    // Standing still, the player turns in place toward the direction the
-    // camera looks (the input yaw); walking, toward the movement itself.
-    if (p.speed > 0.12) p.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
-    else if (inp.canMove && !p.hold) p.wantYaw = inp.yaw + Math.PI;
+    const prevSpeed = p.prevSpeed || 0;
+    p.prevSpeed = p.speed;
+    // Facing: strafing or backpedalling keeps the body on the camera axis so
+    // the directional clips (StrafeLeft/Right, WalkBack) line up with the
+    // input; pure forward movement turns the body toward the movement itself.
+    const strafeIntent = Math.abs(sIn) > 0.15 && Math.abs(sIn) >= Math.abs(fIn) - 0.05;
+    const backIntent = fIn < -0.15 && !strafeIntent;
+    if (p.speed > 0.12) {
+      if (strafeIntent || backIntent) p.wantYaw = inp.yaw + Math.PI;
+      else p.wantYaw = Math.atan2(-mx, -mz) + Math.PI;
+    } else if (inp.canMove && !p.hold) p.wantYaw = inp.yaw + Math.PI;
     // A turn in place is bounded (6.5/s exponential approach, under the
     // 0.55 rad per 50 ms the Mission 03 turn test allows, instead of the
     // 0.63 rad a 9.5/s approach gave from a quarter turn away). The angular
@@ -2770,44 +2798,118 @@ export class CharacterRuntime {
     const diff = angleTo(p.yaw, p.wantYaw);
     const maxTurn = 6 * h;
     p.yaw += Math.max(-maxTurn, Math.min(maxTurn, diff * Math.min(1, h * 6.5)));
+    const jumpPressed = !!inp.jump;
     if (p.anim) {
+      // Jump state machine: JumpStart → airborne JumpAir with a visual arc →
+      // JumpLand, then back to the grounded locomotion state.
+      if (jumpPressed && !p.jumpHeld && p.grounded && !p.jumpState && !p.seat) {
+        p.jumpState = { t: 0 };
+        p.jumpY = 0;
+        p.crouched = false;
+        p.anim.play('JumpStart', 0.08);
+        p.gait = 'JumpStart'; p.gaitTarget = null;
+      }
+      p.jumpHeld = jumpPressed;
+      if (p.jumpState) {
+        p.jumpState.t += h;
+        const t = p.jumpState.t;
+        const v0 = JUMP_G * JUMP_AIR / 2;
+        if (t < JUMP_TAKEOFF) {
+          p.jumpY = 0;
+        } else if (t < JUMP_TAKEOFF + JUMP_AIR) {
+          const ta = t - JUMP_TAKEOFF;
+          p.jumpY = Math.max(0, v0 * ta - 0.5 * JUMP_G * ta * ta);
+          if (p.anim.current !== 'JumpAir') { p.anim.play('JumpAir', 0.12); p.gait = 'JumpAir'; }
+        } else if (t < JUMP_TAKEOFF + JUMP_AIR + JUMP_LAND) {
+          p.jumpY = 0;
+          if (p.anim.current !== 'JumpLand') { p.anim.play('JumpLand', 0.1); p.gait = 'JumpLand'; }
+        } else {
+          p.jumpY = 0; p.jumpState = null;
+          const rest = p.crouched ? 'CrouchIdle' : 'Idle';
+          p.anim.play(rest, 0.18); p.gait = rest; p.gaitTarget = null;
+        }
+        if (p.jumpState) { p.anim.setSpeed(p.speed); return; }
+      }
       const sp = p.speed;
+      // A collision impact at speed is a stumble (weighted decel when the
+      // speed dropped without a contact flag); it plays once and hands back
+      // to the gait controller.
+      const impact = prevSpeed > 0.8 && sp < prevSpeed * 0.45;
+      if (impact && sp > 0.14 && !LOCO_TRANSITIONS.includes(p.anim.current)) {
+        if (res.collisions > 0 && this.time - (p.lastStumbleAt || -9) > 2.2 && p.anim.available('Stumble')) {
+          p.lastStumbleAt = this.time;
+          p.anim.play('Stumble', 0.07);
+          p.gait = 'Stumble'; p.gaitTarget = null;
+        } else if (prevSpeed > 1.3 && p.anim.available('Decel')) {
+          p.anim.play('Decel', 0.08);
+          p.gait = 'Decel'; p.gaitTarget = null;
+        }
+      }
+      let locF = 1, locR = 0;
+      if (!p.crouched && (strafeIntent || backIntent)) {
+        const m = Math.hypot(fIn, sIn);
+        locF = m > 1e-4 ? fIn / m : 1; locR = m > 1e-4 ? sIn / m : 0;
+      }
+      const want = sp > 0.14
+        ? p.anim.resolve(sp, locF, locR, { crouch: p.crouched, current: p.anim.current })
+        : (p.crouched ? 'CrouchIdle' : 'Idle');
       const remainingTurn = angleTo(p.yaw, p.wantYaw);
-      const turnNeeded = sp < 0.12 && Math.abs(remainingTurn) > 0.22;
-      const want = sp > 0.14 ? this._selectGait(p, sp) : 'Idle';
-      if (turnNeeded && (p.anim.current !== 'Turn' || p.anim.finishedOneShot())) {
+      const turnNeeded = !p.crouched && sp < 0.12 && Math.abs(remainingTurn) > 0.22;
+      const cur = p.anim.current;
+      if (turnNeeded && (cur !== 'Turn' || p.anim.finishedOneShot())) {
         p.turnDirection = remainingTurn < 0 ? 'left' : 'right';
         p.anim.play('Turn', 0.16);
         p.gait = 'Turn';
-      } else if (p.anim.current === 'Turn' && !p.anim.finishedOneShot()) {
+      } else if (cur === 'Turn' && !p.anim.finishedOneShot()) {
         // Let the authored turn finish; yaw remains owned by the bounded body turn.
-      } else if (p.anim.current === 'StartWalk' || p.anim.current === 'StopWalk') {
+      } else if (LOCO_TRANSITIONS.includes(cur)) {
         if (p.anim.finishedOneShot()) {
           const nextGait = p.gaitTarget || want;
-          p.anim.play(nextGait, nextGait === 'Idle' ? 0.2 : 0.16);
+          p.anim.play(nextGait, nextGait === 'Idle' || nextGait === 'CrouchIdle' ? 0.2 : 0.14);
           p.gait = nextGait; p.gaitTarget = null;
+        } else if (want !== 'Idle' && want !== 'CrouchIdle' && !p.gaitTarget) {
+          p.gaitTarget = want;
         }
-      } else if (want !== p.gait || p.anim.current !== want) {
-        if (want !== 'Idle' && (p.gait === 'Idle' || p.anim.current === 'Idle')) {
-          p.anim.play('StartWalk', 0.12);
-          p.gait = 'StartWalk'; p.gaitTarget = want;
-        } else if (want === 'Idle' && sp < 0.22 && (p.gait === 'Walk' || p.gait === 'Run')) {
-          p.anim.play('StopWalk', 0.12);
-          p.gait = 'StopWalk'; p.gaitTarget = 'Idle';
+      } else if (want !== p.gait || cur !== want) {
+        const isMove = want !== 'Idle' && want !== 'CrouchIdle';
+        const wasIdle = p.gait === 'Idle' || p.gait === 'CrouchIdle' || cur === 'Idle' || cur === 'CrouchIdle';
+        if (isMove && wasIdle) {
+          if (want === 'Walk') {
+            p.anim.play('StartWalk', 0.12);
+            p.gait = 'StartWalk'; p.gaitTarget = want;
+          } else if (FORWARD_GAITS.includes(want) && p.anim.available('Accel')) {
+            p.anim.play('Accel', 0.1);
+            p.gait = 'Accel'; p.gaitTarget = want;
+          } else {
+            p.anim.play(want, 0.16);
+            p.gait = want;
+          }
+        } else if (!isMove && sp < 0.22 && !wasIdle && p.gait !== 'CrouchWalk') {
+          const high = ['Jog', 'Run', 'Sprint'].includes(p.gait) || ['Jog', 'Run', 'Sprint'].includes(cur);
+          const stopClip = high && p.anim.available('Decel') ? 'Decel' : 'StopWalk';
+          if (p.anim.available(stopClip)) {
+            p.anim.play(stopClip, 0.12);
+            p.gait = stopClip; p.gaitTarget = want;
+          } else {
+            p.anim.play(want, 0.2);
+            p.gait = want;
+          }
         } else {
-          p.anim.play(want, want === 'Idle' ? 0.24 : 0.18);
+          p.anim.play(want, want === 'Idle' || want === 'CrouchIdle' ? 0.24 : 0.18);
           p.gait = want;
         }
       }
       p.anim.setSpeed(sp);
+    } else {
+      p.jumpHeld = jumpPressed;
     }
   }
 
-  /* Central walking/running choice after physics. The Walk cycle can follow
-     the body up to 1.35x its source cadence; above that the body takes the Run
-     cycle instead of clamping the Walk rate and slipping the stride. Run keeps
-     the boundary with hysteresis until the speed falls clearly below it. */
-  _selectGait(ch, speed) {
+  /* Central forward-gait choice (kept for callers of the old helper): the
+     unified controller resolves Walk → Jog → Run → Sprint from velocity and
+     heading, with stride matching and hysteresis on every boundary. */
+  _selectGait(ch, speed, fwd = 1, right = 0) {
+    if (ch.anim && ch.anim.resolve) return ch.anim.resolve(speed, fwd, right, { crouch: !!ch.crouched, current: ch.anim.current });
     const walkSpeed = ch.walkClipSpeed || ch.walkSourceSpeed || 1.2;
     const up = walkSpeed * 1.35;
     const down = up * 0.9;
@@ -2817,40 +2919,59 @@ export class CharacterRuntime {
   }
 
   /* Central gait selector after physics: behaviours only state intent, this
-     controller owns the visible base clip, StartWalk / StopWalk transitions and
-     the actual-speed time scale. Actual speed beats desired speed when the body
+     controller owns the visible locomotion state, the weighted transitions
+     (StartWalk / Accel / StopWalk / Decel / Turn / Stumble) and the
+     actual-speed time scale. Actual speed beats desired speed when the body
      is slowed by an obstacle or a yield. */
   _updateLocomotionClip(ch, want, h) {
     if (!ch.anim) return;
     const cur = ch.anim.current;
-    if (['StartWalk', 'StopWalk', 'Turn'].includes(cur)) {
-      if (want) ch.gaitTarget = want;
+    if (LOCO_TRANSITIONS.includes(cur)) {
+      if (want && want !== 'Idle') ch.gaitTarget = want;
       if (!ch.anim.finishedOneShot()) { ch.anim.setSpeed(ch.speed); return; }
       const next = ch.gaitTarget || want || 'Idle';
       ch.gaitTarget = null;
-      ch.anim.play(next, next === 'Idle' ? 0.2 : 0.14);
+      ch.anim.play(next, next === 'Idle' || next === 'CrouchIdle' ? 0.2 : 0.14);
       ch.gait = next; ch.anim.setSpeed(ch.speed);
       return;
     }
-    if (want === cur) { ch.gait = want; ch.anim.setSpeed(ch.speed); return; }
+    const wantState = ch.anim.resolveState(want);
+    if (wantState === cur) { ch.gait = wantState; ch.anim.setSpeed(ch.speed); return; }
     // Start/Stop weight shifts are for the player, employees and seated cast;
     // background patrol walkers keep their loop (their route has no stops to
     // gather from) and existing patrol checks still read Walk throughout.
     const useWeightedStartStop = ch.isPlayer || ch.employee || (ch.role !== 'walker' && ch.spec && ch.spec.activity !== 'walk');
-    if (useWeightedStartStop && (want === 'Walk' || want === 'Run') && cur === 'Idle') {
-      ch.gaitTarget = want;
-      ch.anim.play('StartWalk', 0.1);
-      ch.gait = 'StartWalk';
+    const movingFromIdle = LOCO_IDLE_STATES.includes(cur) && GROUND_GAITS.includes(wantState);
+    if (useWeightedStartStop && movingFromIdle) {
+      if (wantState === 'Walk') {
+        ch.gaitTarget = wantState;
+        ch.anim.play('StartWalk', 0.1);
+        ch.gait = 'StartWalk';
+        return;
+      }
+      if (FORWARD_GAITS.includes(wantState) && ch.anim.available('Accel')) {
+        ch.gaitTarget = wantState;
+        ch.anim.play('Accel', 0.1);
+        ch.gait = 'Accel';
+        return;
+      }
+      ch.anim.play(wantState, 0.14);
+      ch.gait = wantState;
+      ch.anim.setSpeed(ch.speed);
       return;
     }
-    if (useWeightedStartStop && want === 'Idle' && (cur === 'Walk' || cur === 'Run')) {
-      ch.gaitTarget = 'Idle';
-      ch.anim.play('StopWalk', 0.1);
-      ch.gait = 'StopWalk';
-      return;
+    if (useWeightedStartStop && LOCO_IDLE_STATES.includes(wantState) && GROUND_GAITS.includes(cur)) {
+      const high = ['Jog', 'Run', 'Sprint'].includes(cur);
+      const stopClip = high && ch.anim.available('Decel') ? 'Decel' : 'StopWalk';
+      if (ch.anim.available(stopClip)) {
+        ch.gaitTarget = wantState;
+        ch.anim.play(stopClip, 0.1);
+        ch.gait = stopClip;
+        return;
+      }
     }
-    ch.anim.play(want, want === 'Idle' ? 0.22 : 0.16);
-    ch.gait = want;
+    ch.anim.play(wantState, wantState === 'Idle' || wantState === 'CrouchIdle' ? 0.22 : 0.16);
+    ch.gait = wantState;
     ch.anim.setSpeed(ch.speed);
   }
 
@@ -3090,16 +3211,23 @@ export class CharacterRuntime {
       }
     }
     if (ch.anim) {
-      // A walking state keeps its Walk clip through a stop-start (the crowd
+      // A walking state keeps its gait through a short stop-start (the crowd
       // agent braking at a waypoint or accelerating out of a pause) for a
-      // short grace; only a body that stays stopped is Idle, and Run is for a
-      // body actually moving at run speed.
+      // short grace; only a body that stays stopped is Idle. Selection uses
+      // the real velocity in the body's own frame: forward / backward /
+      // strafing and the forward speed blend space.
       if (ch.speed < 0.05) ch.slowTime = (ch.slowTime || 0) + h; else ch.slowTime = 0;
       const cur = ch.anim.current;
       let want;
-      if (ch.speed > 0.05) want = this._selectGait(ch, ch.speed);
-      else if ((cur === 'Walk' || cur === 'Run') && (ch.slowTime || 0) < 0.35) want = cur;
-      else want = 'Idle';
+      if (ch.speed > 0.05) {
+        const yaw = ch.yaw || 0;
+        const fx = Math.sin(yaw), fz = Math.cos(yaw);
+        const vx = ch.pvx || 0, vz = ch.pvz || 0;
+        const localF = vx * fx + vz * fz;
+        const localR = vx * (-Math.cos(yaw)) + vz * Math.sin(yaw);
+        want = ch.anim.resolve(ch.speed, localF, localR, { crouch: !!ch.crouched, current: cur });
+      } else if (GROUND_GAITS.includes(cur) && (ch.slowTime || 0) < 0.35) want = cur;
+      else want = ch.crouched ? 'CrouchIdle' : 'Idle';
       this._updateLocomotionClip(ch, want, h);
     }
   }
@@ -3394,7 +3522,7 @@ export class CharacterRuntime {
       }
       const factor = ch.seat ? this._seatFactor(ch) : 0;
       const lift = (ch.seat && ch.seatLift) ? ch.seatLift * factor : 0;
-      let y = baseY + lift;
+      let y = baseY + lift + (ch.jumpY || 0);
       ch.renderX = renderX; ch.renderZ = renderZ;
       const prevYaw = Number.isFinite(ch.previousYaw) ? ch.previousYaw : ch.yaw;
       const renderYaw = prevYaw + angleTo(prevYaw, ch.yaw) * alpha;
@@ -3404,7 +3532,7 @@ export class CharacterRuntime {
       if (!ch.pelvisOffset) ch.pelvisOffset = { x: 0, y: 0, z: 0 };
       if (!Number.isFinite(ch.pelvisOffset.y)) ch.pelvisOffset.y = 0;
       if (ch.seat) { ch.pelvisOffset.x = 0; ch.pelvisOffset.y = 0; ch.pelvisOffset.z = 0; }
-      else if (['Walk', 'Run', 'StartWalk', 'StopWalk', 'Turn'].includes(curAnim)) {
+      else if (FOOT_PLANT_STATES.includes(curAnim)) {
         ch.pelvisOffset.x *= 0.62; ch.pelvisOffset.y *= 0.62; ch.pelvisOffset.z *= 0.62;
       } else {
         ch.pelvisOffset.x *= 0.45; ch.pelvisOffset.y *= 0.45; ch.pelvisOffset.z *= 0.45;
@@ -3745,6 +3873,8 @@ export class CharacterRuntime {
         realClip: ch.anim && ch.anim.clipName ? ch.anim.clipName() : null,
         clipPhase: ch.anim && ch.anim.phase ? +ch.anim.phase().toFixed(3) : null,
         gait: ch.gait || null, gaitIntent: ch.gaitIntent || null,
+        locoBlend: ch.anim && ch.anim.blendInfo ? ch.anim.blendInfo() : null,
+        crouched: !!ch.crouched, jumpY: +(ch.jumpY || 0).toFixed(3),
         x: +ch.x.toFixed(2), z: +ch.z.toFixed(2),
         renderX: Number.isFinite(ch.renderX) ? +ch.renderX.toFixed(3) : null,
         renderZ: Number.isFinite(ch.renderZ) ? +ch.renderZ.toFixed(3) : null,

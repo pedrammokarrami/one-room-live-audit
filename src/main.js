@@ -1210,6 +1210,7 @@ function bindInput(canvas) {
       runtime.stepMotionDebug(1);
       return;
     }
+    if (code === 'Space' || code === 'ControlLeft' || code === 'ControlRight') { keys.add(code); if (code === 'Space') ev.preventDefault(); return; }
     if (MOVE_CODES.has(code)) { if (cam.mode === 'tour') exitTour(); keys.add(code); ev.preventDefault(); return; }
     if (code === 'ShiftLeft' || code === 'ShiftRight') keys.add(code);
   });
@@ -1290,7 +1291,9 @@ function updatePlayerControl() {
   }
   const canMove = state.entered && cam.mode === 'orbit' && !state.transitioning && !state.inspecting && !state.introActive && !ui.isHelpOpen() && !state.helpOpen;
   const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
-  if (runtime) runtime.setPlayerControl({ f: canMove ? raw.f : 0, s: canMove ? raw.s : 0, sprint, canMove, yaw: orbit.yaw });
+  const jump = canMove && keys.has('Space');
+  const crouch = canMove && (keys.has('ControlLeft') || keys.has('ControlRight'));
+  if (runtime) runtime.setPlayerControl({ f: canMove ? raw.f : 0, s: canMove ? raw.s : 0, sprint, canMove, yaw: orbit.yaw, jump, crouch });
   // Camera and prompts follow the body the physics core actually moved.
   const ps = runtime ? runtime.playerState() : { x: player.x, z: player.z, yaw: player.yaw };
   player.x = ps.x; player.z = ps.z; player.yaw = ps.yaw;
