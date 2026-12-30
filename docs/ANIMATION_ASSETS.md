@@ -248,3 +248,17 @@ animation asset integration is made.
   `per-layout-report.json`, M03/S1–S8 screenshots, mission03 and scenarios
   videos). The branch has since moved on with two later workforce commits
   from another chat, outside this pass.
+
+
+## Compact clip pack builder (ticket 9d4a96d4)
+
+`tools/build-clip-pack.mjs` builds a compact, versioned animation clip pack without changing runtime loading yet:
+
+1. starts `tools/serve.mjs` on a local port;
+2. boots the real app in headless Chromium (Playwright, SwiftShader flags, `?quality=low`);
+3. reads the adapted clip record the existing loader writes to IndexedDB (`oneRoomAssets` → `clips`, key `clips-v1:glb:<tier>`);
+4. rewrites it as one compact binary file `<name>.pack`: `uint32 LE` JSON-header length, JSON manifest padded to 4 bytes (format, version, cache key, tier, clip list with track names/types/offsets, clip metrics, walk/run speeds), then a Float32 blob of every track's times and values. Compaction: constant tracks (static face bones, non-root position tracks) collapse to 2 keys; moving tracks of one clip share a single times array when their key times are equal; the track type is derived from the values/times ratio (4 = quaternion, 3 = vector) instead of the minified constructor name;
+5. validates all 34 clip keys (`Idle`…`TurnRight` × M/F), positive durations, track dimension/key-count consistency and the `Bip01.position` root track (X/Z zeroed, standing/seated Y in metre range);
+6. gzips the pack (`<name>.pack.gz`, target under 10 MB), writes `<name>.manifest.json` with SHA-256, source/gzip sizes, collapsed/moving track counts and a per-clip table (duration, tracks, static tracks, stored keys, bytes, root Y range), prints the table and appends it to the GitHub Actions step summary.
+
+`.github/workflows/clip-pack.yml` runs it on `ubuntu-latest` (path-filtered on the script, the workflow, `assets/rocketbox/anim/**` and `src/character/rocketbox.js`, plus `workflow_dispatch`) and uploads `rocketbox-clips.v1.pack.gz` and `rocketbox-clips.v1.manifest.json` as the `rocketbox-clip-pack` artifact. It is a build-only job (no commit, no deploy); the next ticket (`ec823052`) teaches the loader to prefer this pack and fall back to the FBX path when it is absent or invalid.
