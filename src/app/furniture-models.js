@@ -179,7 +179,10 @@ function loadOne(name, def) {
       }
     });
     const bounds = measure(root);
-    if (!(bounds.size.x > 0.1) || !(bounds.size.y > 0.1) || !(bounds.size.z > 0.1)) throw new Error('scanned model has an empty bounding box');
+    // Thin props (a monitor stand is ~5 cm deep) are valid: only reject an
+    // empty or degenerate box.
+    const diag = bounds.size.length();
+    if (!(bounds.size.x > 0.01) || !(bounds.size.y > 0.01) || !(bounds.size.z > 0.01) || !(diag > 0.05)) throw new Error('scanned model has an empty bounding box');
     entry.proto = root;
     entry.bounds = bounds;
     if (def.fitMode === 'seat') entry.seat = analyzeSeat(root, bounds, def);
