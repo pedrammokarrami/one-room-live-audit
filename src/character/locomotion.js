@@ -131,7 +131,9 @@ export class LocomotionController {
     const r = this.cadenceFor('Run');
     const b0 = w * 1.45;
     const b1 = Math.max(r * 0.95, b0 + 0.15);
-    const b2 = Math.max(r * 1.18, b1 + 0.15);
+    // Run → Sprint sits below the player's own sprint speed (3.45 m/s) even
+    // with the +4% hysteresis band, so a sprinting player always reaches Sprint.
+    const b2 = Math.max(r * 1.12, b1 + 0.15);
     return [b0, b1, b2];
   }
 

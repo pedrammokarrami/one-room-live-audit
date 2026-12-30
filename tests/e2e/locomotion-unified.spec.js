@@ -194,13 +194,13 @@ test('unified locomotion: contacts, transitions, turn root and impact recovery s
     R.teleport(0, 7.1); R.simulate(0.4, { input: base });
     gaitRows.push(phase('sprint', { f: 1, sprint: true }, 1.1));
 
-    // Transition continuity sampled every fixed step: pelvis world position
-    // never jumps, every running action keeps a finite weight.
+    // Transition continuity sampled every rendered frame: pelvis world
+    // position never jumps, every running action keeps a finite weight.
     R.teleport(0, 7.1); R.simulate(0.4, { input: base });
     let maxStep = 0, badWeights = 0, badPos = 0, prev = null;
     const states = new Set();
     const stepSample = () => {
-      rt._fixedStep(1 / 60);
+      rt.update(1 / 60, 1 / 60);
       p.group.updateMatrixWorld(true);
       const hip = p.bones && p.bones.Bip01_Pelvis;
       const cur = hip ? [hip.matrixWorld.elements[12], hip.matrixWorld.elements[13], hip.matrixWorld.elements[14]] : null;

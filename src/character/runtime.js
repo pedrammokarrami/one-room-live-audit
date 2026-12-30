@@ -2874,7 +2874,17 @@ export class CharacterRuntime {
         const isMove = want !== 'Idle' && want !== 'CrouchIdle';
         const wasIdle = p.gait === 'Idle' || p.gait === 'CrouchIdle' || cur === 'Idle' || cur === 'CrouchIdle';
         if (isMove && wasIdle) {
-          if (want === 'Walk') {
+          // Sprint input leaves the ground with the Accel blend (Idle → Jog)
+          // and goes straight to the high-speed gaits; a normal start uses the
+          // weighted StartWalk (and degrades through Walk → Jog as speed rises).
+          let startTarget = null;
+          if (inp.sprint && !p.crouched && FORWARD_GAITS.includes(want)) {
+            startTarget = p.anim.resolve((inp.sprint ? PHYS.player.runSpeed : PHYS.player.walkSpeed), locF, locR, { crouch: false, current: 'Walk' });
+          }
+          if (startTarget && startTarget !== 'Walk' && p.anim.available('Accel')) {
+            p.anim.play('Accel', 0.1);
+            p.gait = 'Accel'; p.gaitTarget = startTarget;
+          } else if (want === 'Walk') {
             p.anim.play('StartWalk', 0.12);
             p.gait = 'StartWalk'; p.gaitTarget = want;
           } else if (FORWARD_GAITS.includes(want) && p.anim.available('Accel')) {
