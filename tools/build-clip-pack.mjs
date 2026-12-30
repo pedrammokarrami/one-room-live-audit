@@ -23,8 +23,11 @@
      4. Saves the pack, gzips it, validates names/durations/keys/root motion,
         writes <name>.manifest.json and prints + logs a per-clip table.
 
-   The pack is an artifact for the next ticket (ec823052), which will teach
-   the loader to prefer it and fall back to the FBX path.
+   The committed pack is also a valid source (ticket ec823052): when the app
+   boots from assets/anim-pack/ it writes the same tracks to the IndexedDB
+   record under the bumped v2 cache key, and this script re-encodes them
+   losslessly. The manifest has no timestamp so an unchanged clip set rebuilds
+   to the same bytes and the workflow commits nothing.
    ========================================================= */
 
 import fs from 'node:fs';
@@ -144,9 +147,10 @@ async function main() {
           };
           cur.onerror = () => reject(cur.error || new Error('cursor failed'));
         });
-        const candidates = pairs.filter((p) => /^clips-v1:/.test(p.key) && p.value && p.value.clips && Object.keys(p.value.clips).length > 0);
+        const candidates = pairs.filter((p) => /^clips-v[12]:/.test(p.key) && p.value && p.value.clips && Object.keys(p.value.clips).length > 0);
         if (!candidates.length) throw new Error('No adapted clip record found in IndexedDB');
-        candidates.sort((a, b) => (String(b.key).startsWith('clips-v1:glb:') ? 1 : 0) - (String(a.key).startsWith('clips-v1:glb:') ? 1 : 0) || Object.keys(b.value.clips).length - Object.keys(a.value.clips).length);
+        const rank = (k) => (String(k).startsWith('clips-v1:glb:') ? 2 : (String(k).startsWith('clips-v2:glb:') ? 1 : 0));
+        candidates.sort((a, b) => rank(b.key) - rank(a.key) || Object.keys(b.value.clips).length - Object.keys(a.value.clips).length);
         const rec = candidates[0];
         const toFloat = (v) => {
           if (v instanceof ArrayBuffer) return new Float32Array(v);
@@ -170,8 +174,7 @@ async function main() {
           source: 'rocketbox-fbx-adapted',
           cacheKey: rec.key,
           tier: rec.key.split(':').slice(2).join(':') || 'glb',
-          createdAt: new Date().toISOString(),
-          encoding: { tracks: 'static-collapse(2 keys) + shared times per clip', values: 'quaternions as normalised int16 (q16), positions as Float32 (f32), times Float32', type: 'derived from values.length / times.length (4 quaternion, 3 vector)' },
+          encoding: { tracks: 'static-collapse(2 keys) + shared times per clip', values: 'quaternions as int16 scaled by 32767 (q16), positions as Float32 (f32), times Float32', type: 'derived from values.length / times.length (4 quaternion, 3 vector)' },
           clipCount: entries.length,
           clips: [],
           clipMetrics: rec.value.clipMetrics || {},

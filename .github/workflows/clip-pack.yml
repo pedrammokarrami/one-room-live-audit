@@ -1,8 +1,10 @@
 name: Animation clip pack
 
-# Ticket 9d4a96d4 — builds the compact clip pack artifact from the Rocketbox FBX
-# clips using the app's own loader in headless Chromium. Build only: no runtime
-# loading changes and no commit push; download the artifact from the run page.
+# Tickets 9d4a96d4 / ec823052 — builds the compact animation clip pack from the
+# Rocketbox clips using the app's own loader in headless Chromium (or, once the
+# pack is committed, from the cached tracks the pack loader writes back), then
+# commits the gzipped pack + manifest back to the branch when they changed so
+# the app can serve them from assets/anim-pack/.
 
 on:
   workflow_dispatch:
@@ -14,7 +16,7 @@ on:
       - 'src/character/rocketbox.js'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   clip-pack:
@@ -39,3 +41,15 @@ jobs:
             assets/anim-pack/rocketbox-clips.v1.pack.gz
             assets/anim-pack/rocketbox-clips.v1.manifest.json
           if-no-files-found: error
+      - name: Commit clip pack when it changed
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/anim-pack/rocketbox-clips.v1.pack.gz assets/anim-pack/rocketbox-clips.v1.manifest.json
+          if git diff --cached --quiet; then
+            echo "clip pack unchanged"
+            exit 0
+          fi
+          git commit -m "Build compact animation clip pack"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
