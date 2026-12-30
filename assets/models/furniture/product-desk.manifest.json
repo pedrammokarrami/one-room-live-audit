@@ -1,0 +1,33 @@
+{
+  "asset": "metal_office_desk",
+  "name": "Metal Office Desk",
+  "author": "Ulan Cabanilla (Poly Haven)",
+  "source": "https://polyhaven.com/a/metal_office_desk",
+  "api": "https://api.polyhaven.com/files/metal_office_desk",
+  "license": "CC0",
+  "licenseUrl": "https://polyhaven.com/license",
+  "dimensionsMm": [
+    2000,
+    947,
+    788
+  ],
+  "resolution": "1k",
+  "tool": "gltfpack -cc -kn -km (meshoptimizer)",
+  "file": "product-desk.glb",
+  "bytes": 1418572,
+  "gzipBytes": 1367552,
+  "sha256": "846b4d0e7a310a3815efdaa3394f110d66b2d189f71529ea3a950ed61da65868",
+  "triangles": 6898,
+  "meshes": 9,
+  "materials": 1,
+  "images": 3,
+  "extensionsUsed": [
+    "KHR_mesh_quantization",
+    "EXT_meshopt_compression",
+    "KHR_texture_transform"
+  ],
+  "validation": {
+    "ok": true,
+    "failures": []
+  }
+}
