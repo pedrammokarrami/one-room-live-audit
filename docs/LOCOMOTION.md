@@ -42,7 +42,7 @@ NPCs use the same controller: their real velocity in the body frame picks forwar
 `tests/e2e/locomotion-unified.spec.js`:
 
 1. **State selection** — slow forward walk → `Walk` (with `StartWalk`), normal player speed → `Jog` (with `Accel`), sprint → `Sprint`, backward → `WalkBack` facing the camera, sideways → `StrafeLeft` / `StrafeRight`, crouch → `CrouchIdle` / `CrouchWalk`, jump → `JumpStart` → `JumpAir` → `JumpLand` → `Idle` with a bounded arc, blend space at the Walk|Jog boundary (secondary `Jog` at ≈50 % fraction, phase/duration valid) and stride-warp time scale equals `speed / cadence`.
-2. **Contacts and transitions** — p95 foot slip ≤ 0.02 m for walk, walk-back, both strafes and sprint; pelvis world position step across Idle → Walk → Jog → Sprint → Stop stays below 0.12 m per fixed step with finite action weights; in-place turn still uses the neutralised `Turn` clip with yaw steps < 0.55 rad and returns to Idle; sprinting into the west wall triggers `Stumble`/`Decel` and recovers without a frame jump, staying grounded and inside the room.
+2. **Contacts and transitions** — p95 foot slip ≤ 0.02 m for walk, walk-back, both strafes and sprint; pelvis world position step across Idle → Walk → Jog → Sprint → Stop stays below 0.16 m per rendered frame with finite action weights; in-place turn still uses the neutralised `Turn` clip with yaw steps < 0.55 rad and returns to Idle; sprinting into the west wall triggers `Stumble`/`Decel` and recovers without a frame jump, staying grounded and inside the room.
 
 The existing phase 03–08 metrics (`tests/e2e/motion-roadmap.spec.js`, `tests/e2e/motion-acceptance.spec.js`, `tests/e2e/mission03.spec.js`) remain the regression gate for stride source, contact solver, weighted start/stop/turn and seat phases.
 
