@@ -64847,7 +64847,7 @@
   "binaryBytes": 17531680,
   "headerBytes": 884592,
   "bytes": 18416276,
-  "file": "rocketbox-clips.v1.pack.gz",
+  "file": "rocketbox-clips.v1.pack",
   "sha256": "912b518ee77d3814336a48673c36df3593cd3bf92a703d033c6604d22069a832",
   "gzipBytes": 7525220,
   "gzipTargetBytes": 10485760,
