@@ -12,8 +12,13 @@ test.describe.configure({ mode: 'serial' });
 
 const LOGICAL = ['Idle', 'Type', 'Walk', 'Run', 'StartWalk', 'StopWalk', 'Sit', 'StandUp', 'SitIdle', 'SitIdleTable', 'SitType', 'Talk', 'Listen', 'Present', 'Interact', 'TurnLeft', 'TurnRight'];
 const EXPECTED_KEYS = LOGICAL.flatMap((l) => [l + 'M', l + 'F']).sort();
+// Locomotion mocap pack (ticket ebfcba90): 13 logical clips x M/F on top of the
+// 34 Rocketbox clips; the base IndexedDB cache record still stores 34 only.
+const LOCO_LOGICAL = ['WalkBack', 'StrafeLeft', 'StrafeRight', 'Jog', 'Sprint', 'Accel', 'Decel', 'Stumble', 'CrouchIdle', 'CrouchWalk', 'JumpStart', 'JumpAir', 'JumpLand'];
+const LOCO_KEYS = LOCO_LOGICAL.flatMap((l) => [l + 'M', l + 'F']).sort();
+const ALL_KEYS = EXPECTED_KEYS.concat(LOCO_KEYS).sort();
 
-test('clip pack: first boot loads all 34 clips from the compact pack and caches them under v2', async ({ page }) => {
+test('clip pack: first boot loads all 60 clips from the compact packs and caches the 34 Rocketbox clips under v2', async ({ page }) => {
   test.setTimeout(900000);
   const errors = await boot(page, 'low');
   expect(errors).toEqual([]);
@@ -65,10 +70,14 @@ test('clip pack: first boot loads all 34 clips from the compact pack and caches 
     });
     const res = performance.getEntriesByType('resource');
     const pack = res.find((e) => /rocketbox-clips\.v1\.pack/.test(e.name));
+    const locoPack = res.find((e) => /locomotion-clips\.v1\.pack/.test(e.name));
     return {
       clipSource: rb.clipSource,
       castClipSource: R.charactersInfo.cast.clipSource,
       clipPackError: rb.clipPackError,
+      locoSource: rb.locoSource,
+      locoPackError: rb.locoPackError,
+      locoClips: rb.locoClipCount,
       clips: Object.keys(C.clips).sort(),
       durations,
       tracks, quatTracks, badTracks,
@@ -78,6 +87,7 @@ test('clip pack: first boot loads all 34 clips from the compact pack and caches 
       walkSpeed: rb.walkSpeed, runSpeed: rb.runSpeed,
       cache,
       packBytes: pack ? (pack.transferSize || pack.encodedBodySize) : 0,
+      locoPackBytes: locoPack ? (locoPack.transferSize || locoPack.encodedBodySize) : 0,
       fbxRequests: res.filter((e) => /rocketbox\/anim\/.*\.fbx/.test(e.name)).length,
       errors: R.errors
     };
@@ -86,10 +96,15 @@ test('clip pack: first boot loads all 34 clips from the compact pack and caches 
   expect(r.clipSource).toBe('pack');
   expect(r.castClipSource).toBe('pack');
   expect(r.clipPackError).toBe(null);
-  expect(r.clips).toEqual(EXPECTED_KEYS);
-  expect(r.fbxRequests, 'no FBX animation file is fetched when the pack loads').toBe(0);
+  expect(r.locoSource).toBe('pack');
+  expect(r.locoPackError).toBe(null);
+  expect(r.locoClips).toBe(26);
+  expect(r.clips).toEqual(ALL_KEYS);
+  expect(r.fbxRequests, 'no FBX animation file is fetched when the packs load').toBe(0);
   expect(r.packBytes).toBeGreaterThan(1000000);
   expect(r.packBytes, 'first-boot clip transfer stays under 10 MB').toBeLessThan(10 * 1024 * 1024);
+  expect(r.locoPackBytes).toBeGreaterThan(50000);
+  expect(r.locoPackBytes, 'locomotion pack stays under 1.5 MB gzipped').toBeLessThan(1.5 * 1024 * 1024);
   expect(r.durations.IdleM).toBeCloseTo(11.667, 2);
   expect(r.durations.TalkF).toBeCloseTo(27.333, 2);
   expect(r.durations.SitIdleM).toBeCloseTo(36.1, 1);
@@ -112,7 +127,7 @@ test('clip pack: first boot loads all 34 clips from the compact pack and caches 
   const v2 = r.cache.find((c) => /^clips-v2:glb:/.test(c.key));
   expect(v2, 'the pack boot writes the v2 cache record: ' + JSON.stringify(r.cache)).toBeTruthy();
   expect(v2.version).toBe(2);
-  expect(v2.clips).toBe(34);
+  expect(v2.clips, 'the base cache record stores the 34 Rocketbox clips; locomotion clips merge at load').toBe(34);
 });
 
 test('clip pack: a missing pack falls back to the FBX loader with the same clips', async ({ page }) => {
@@ -126,6 +141,8 @@ test('clip pack: a missing pack falls back to the FBX loader with the same clips
     return {
       clipSource: C.rb.clipSource,
       clipPackError: C.rb.clipPackError,
+      locoSource: C.rb.locoSource,
+      locoPackError: C.rb.locoPackError,
       clips: Object.keys(C.clips).sort(),
       walkSpeed: C.rb.walkSpeed,
       errors: R.errors
@@ -134,6 +151,8 @@ test('clip pack: a missing pack falls back to the FBX loader with the same clips
   expect(r.errors).toEqual([]);
   expect(r.clipSource).toBe('fbx');
   expect(r.clipPackError).toMatch(/404/);
+  expect(r.locoSource).toBe('none');
+  expect(r.locoPackError).toBeNull();
   expect(r.clips).toEqual(EXPECTED_KEYS);
   expect(r.walkSpeed).toBeGreaterThan(0);
 });

@@ -2,8 +2,11 @@ import { test, expect } from '@playwright/test';
 
 /* Character Lab (ticket a0e06a5d): the opt-in rig/animation audit page.
    It loads the real Rocketbox PBR cast through RocketboxCast (KTX2 mobile
-   GLBs + compact clip pack), validates the 81-bone Bip01 rig, 175 blendshapes
-   and skin weights, lists all 34 clips and plays any clip on any model. */
+   GLBs + compact clip packs), validates the 81-bone Bip01 rig, 175
+   blendshapes and skin weights, lists all 60 clips (34 Rocketbox + 26
+   locomotion, tickets ebfcba90) and plays any clip on any model. */
+const LOCO_KEYS = ['Accel', 'CrouchIdle', 'CrouchWalk', 'Decel', 'Jog', 'JumpAir', 'JumpLand', 'JumpStart', 'Sprint', 'StrafeLeft', 'StrafeRight', 'Stumble', 'WalkBack']
+  .flatMap((l) => [l + 'M', l + 'F']);
 test('Character Lab: rig audit validates the Rocketbox cast and plays clips on any model', async ({ page }) => {
   test.setTimeout(600000);
   const pageErrors = [];
@@ -19,6 +22,9 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(pageErrors.filter(Boolean)).toEqual([]);
   expect(r.info.format).toBe('metahuman-glb');
   expect(r.info.clipSource).toBe('pack');
+  expect(r.info.locoSource).toBe('pack');
+  expect(r.info.locoPackError).toBeNull();
+  expect(r.info.locoClips).toBe(26);
   expect(r.info.chars).toBe(10);
   expect(r.audit).toBeTruthy();
   expect(r.audit.checks).toBeGreaterThanOrEqual(15);
@@ -49,11 +55,21 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     expect(m.tris, m.name + ' triangles').toBeGreaterThan(2000);
     expect(m.skins, m.name + ' skinned meshes').toBeGreaterThanOrEqual(3);
   }
-  expect(r.clips.length).toBe(34);
+  expect(r.clips.length).toBe(60);
+  for (const k of LOCO_KEYS) expect(r.clips.find((c) => c.key === k), k + ' clip row').toBeTruthy();
   for (const c of r.clips) {
     expect(c.duration, c.key + ' duration').toBeGreaterThan(0.1);
-    expect(c.tracks, c.key + ' tracks').toBeGreaterThan(100);
+    if (LOCO_KEYS.includes(c.key)) expect(c.tracks, c.key + ' tracks').toBeGreaterThanOrEqual(40);
+    else expect(c.tracks, c.key + ' tracks').toBeGreaterThan(100);
   }
+  // Provenance is explicit: captured Quaternius clips vs derived (combined) ones.
+  const jogM = r.clips.find((c) => c.key === 'JogM');
+  expect(jogM.derived).toBe(false);
+  expect(jogM.source).toMatch(/Jog_Fwd_Loop/);
+  expect(jogM.source).not.toMatch(/^combined · /);
+  const stumbleM = r.clips.find((c) => c.key === 'StumbleM');
+  expect(stumbleM.derived).toBe(true);
+  expect(stumbleM.source).toMatch(/^combined · /);
   const walkM = r.clips.find((c) => c.key === 'WalkM');
   expect(walkM.rootY).toBeTruthy();
   expect(walkM.rootY[1]).toBeGreaterThan(0.2);
@@ -64,7 +80,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(await page.locator('#clAudit .cl-audit-row[data-cl-check="RIG-14"][data-cl-status="FAIL"]').count()).toBe(1);
   expect(await page.locator('#clAudit .cl-audit-row[data-cl-check="RIG-06"][data-cl-status="PASS"]').count()).toBe(1);
   expect(await page.locator('#clModels .cl-model-row').count()).toBe(10);
-  expect(await page.locator('#clClips .cl-clip-row').count()).toBe(34);
+  expect(await page.locator('#clClips .cl-clip-row').count()).toBe(60);
 
   // Playback: model swap, clip switch, mixer advance, speed, pause, skeleton overlay.
   const p = await page.evaluate(() => {

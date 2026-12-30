@@ -272,3 +272,34 @@ animation asset integration is made.
 3. **FBX fallback**: any failure in step 2 (`clip pack HTTP 404`, missing `DecompressionStream`, bad header/format, truncated blob, key-count mismatch, unexpected track) records `cast.clipPackError`, clears the partial clips and runs the unchanged 32-FBX path, which caches under `clips-v1:fbx:fbx`. The FBX sources are stored gzip-compressed in place inside their `assets/rocketbox/anim/*.max.fbx` files (83.3 MB → about 15.5 MB, converted and round-trip verified by `tools/compress-anim-fbx.mjs` in `.github/workflows/compress-anim.yml`) so the published site stays under its 100 MB limit; `loadFbxAsset` inflates a fetched FBX when the gzip magic is present and accepts a plain uncompressed one too, and `tools/serve.mjs` no longer gzips `.fbx` on the wire.
 
 After a pack boot the restored tracks are written to IndexedDB as `{ version: 2, clips, clipMetrics, walkSpeeds, runSpeeds }`. `ONE_ROOM.charactersInfo.cast` exposes `clipSource` (`pack` | `cache` | `fbx`) and `clipPackError`. First-boot clip transfer is the pack request: 7.54 MB (under the 10 MB target). `tests/e2e/clip-pack.spec.js` checks the pack boot (34 clip names, durations, track types/key counts, walk/sit root motion, zero FBX requests, pack transfer < 10 MB, v2 cache record) and the FBX fallback when the pack returns 404.
+
+## Locomotion mocap clip pack (ticket ebfcba90)
+
+`tools/build-locomotion-pack.mjs` adds a second, versioned clip pack with the locomotion set the mission asks for, from licence-checked CC0 humanoid animation:
+
+- **Source:** Quaternius **Universal Animation Library** (standard free pack, author Quaternius) — licence **CC0 1.0** (`https://creativecommons.org/publicdomain/zero/1.0/`), pack page `https://quaternius.com/packs/universalanimationlibrary.html`. The build reads the glTF mirror `https://github.com/J-Ponzo/gltf-universal-animation-library` pinned to commit `e24c23cf2a1323488a3faa226ea7ea21f644b73e` (`glTF/AnimationLibrary_Godot_Standard.gltf` + `.bin`), so every build is byte-reproducible and the licence/provenance is recorded in `assets/anim-pack/locomotion-clips.v1.manifest.json` and `src/qa/asset-manifest.js`.
+- **Retarget:** the script reads the target Rocketbox Bip01 rest rig straight from `assets/metahuman/mobile/business-male-01.glb` / `business-female-01.glb` (81 bones, `Bip01` rest height 0.8952 m / 0.9233 m), samples each Quaternius clip at 30 fps, and retargets in world-space delta form: `q_target_world(t) = (q_src_world(t) · q_src_world_rest⁻¹) · q_target_world_rest` for 22 body bones (`DEF-*` → `Bip01_*`) plus 30 finger bones (5 digits × 3 segments per hand), converted back to parent-local rotations top-down. Hip vertical delta becomes the `Bip01.position` Y root track (X/Z zeroed, scaled to the target hip height); `Bip01.quaternion` keeps the GLB rest orientation. Face bones stay at rest.
+- **Clips (13 logical × M/F = 26 keys, 54 tracks each, 1,404 tracks total: 696 collapsed static, 682 moving):**
+
+| Logical clip | Kind | Duration (s) | Source / derivation |
+| --- | --- | --- | --- |
+| `Jog` | captured | 0.92 | `Jog_Fwd_Loop` (in-place jog cycle) |
+| `Sprint` | captured | 0.67 | `Sprint_Loop` (in-place sprint cycle) |
+| `CrouchIdle` | captured | 2.92 | `Crouch_Idle_Loop` (crouched idle) |
+| `CrouchWalk` | captured | 2.00 | `Crouch_Fwd_Loop` (crouched walk cycle) |
+| `JumpStart` | captured | 1.33 | `Jump_Start` (take-off) |
+| `JumpAir` | captured | 2.50 | `Jump_Loop` (airborne loop) |
+| `JumpLand` | captured | 1.25 | `Jump_Land` (landing) |
+| `WalkBack` | derived | 1.33 | `Walk_Loop` time-reversed |
+| `StrafeLeft` | derived | 1.33 | `Walk_Loop`, leg chain yawed +90° in world space, torso facing forward |
+| `StrafeRight` | derived | 1.33 | `Walk_Loop`, leg chain yawed −90° in world space, torso facing forward |
+| `Accel` | derived | 0.55 | `Idle_Loop` → `Jog_Fwd_Loop` blend (0.55 s ease) |
+| `Decel` | derived | 0.65 | `Jog_Fwd_Loop` → `Idle_Loop` blend (0.65 s ease) |
+| `Stumble` | derived | 1.33 | `Walk_Loop` + procedural forward torso lean (0.26 rad) and hip dip (−0.05 m) |
+
+The free pack has **no captured** backward walk, strafe, acceleration, deceleration or stumble clips, so those six are derived from captured Quaternius loops and labelled `combined · …` (`derived` field in the pack manifest, `clip.derived` / `clip.sourceClips` in the loader, `Source` column in Character Lab). Captured clips keep `source · <Quaternius clip>`.
+
+- **Pack:** same `one-room-clip-pack` v1 binary layout as the base pack (`uint32 LE` header length | 4-byte-padded JSON manifest | typed blob; q16 quaternions, Float32 root positions and times, 2-key static collapse, shared times per clip), gzipped into `assets/anim-pack/locomotion-clips.v1.pack` (506.7 KiB raw → **194.0 KiB gzip**, sha256 `6cacae2588a00d044950d3937043522e6eca515e83017f4ee4fdffd98f1a2987`), with `locomotion-clips.v1.manifest.json` recording provenance, capture map, sizes and validation. Root Y ranges are in metre range: standing loops 0.846–0.949 m, crouch 0.453–0.529 m, jump land 0.423–0.933 m. The builder validates all 26 keys, every track node against the target rig, q16/f32 encodings and key counts, and the 1.5 MB gzip budget.
+- **Workflow:** `.github/workflows/locomotion-pack.yml` runs the builder on `ubuntu-latest` (path-filtered on the script and workflow, plus `workflow_dispatch`, no npm install), uploads the pack + manifest as the `locomotion-clip-pack` artifact and commits them back to the branch when they changed.
+- **Loader:** `RocketboxCast._loadClips` merges `locomotion-clips.v1.pack` on the GLB path only — after a compact-pack boot (before returning) and after a cache restore — through the same `fetchClipPack` + `decodeClipPack` path (gzip sniffed, format/version/bounds checked, q16/f32 rebuilt). `cast` info exposes `locoSource` (`pack` | `none` | `pending`), `locoPackError` and `locoClips`; a missing or invalid locomotion pack only sets `locoPackError` and leaves the 34 base clips working. The locomotion clips are **not** written into the IndexedDB base clip cache (`clips-v2:glb:<tier>` still stores 34 clips), so `tools/build-clip-pack.mjs` rebuilds the base pack unchanged. The FBX fallback path keeps its 34 clips and sets `locoSource = 'none'`. Root causes/limits: the derived strafes and stumble are approximations built from the walk cycle (marked combined), not captured performances; no crawl, fall, slide, climb/vault/mantle, stairs/slope or swim clips yet.
+- **Tests:** `tests/e2e/clip-pack.spec.js` (60 clips total, locomotion pack loaded under 1.5 MB, base cache still 34, FBX fallback still 34 with `locoSource: none`), `tests/e2e/character-lab.spec.js` (60 clip rows, captured vs combined labels, 15 PASS / 1 FAIL audit) and `tests/e2e/metahuman-cast.spec.js` (60 clips).

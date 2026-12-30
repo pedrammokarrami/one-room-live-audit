@@ -44,6 +44,11 @@ const BASIS_PATH = 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/libs
 // The file holds the gzip stream under a .pack name (the publish host rejects
 // .gz files); fetchClipPack inflates it when it sees the gzip magic.
 const CLIP_PACK_URL = 'assets/anim-pack/rocketbox-clips.v1.pack';
+// Locomotion mocap clip pack (ticket ebfcba90): Quaternius Universal Animation
+// Library (CC0) clips retargeted to the Bip01 rig by
+// tools/build-locomotion-pack.mjs. Merged on top of the base clips on the GLB
+// path only; a missing or invalid file leaves the base clips untouched.
+const LOCO_PACK_URL = 'assets/anim-pack/locomotion-clips.v1.pack';
 const CLIP_PACK_FORMAT = 'one-room-clip-pack';
 const CLIP_PACK_VERSION = 1;
 // IndexedDB cache version of the adapted tracks. The GLB cast moves to 2 so a
@@ -413,6 +418,18 @@ function decodeClipPack(buffer) {
       }
     }
     clips[c.key] = new THREE.AnimationClip(c.key, c.duration, tracks);
+    // Provenance carried by supplemented packs (the base Rocketbox pack has
+    // neither field): captured clips keep their source label, derived clips
+    // are marked `combined` so the Character Lab never presents them as
+    // captured mocap.
+    if (c.source) clips[c.key].source = c.source;
+    if (c.derived) {
+      clips[c.key].derived = c.derived;
+      clips[c.key].sourceClips = [c.source || c.derived];
+      clips[c.key].reviewerLabel = 'combined · ' + (c.source || c.derived);
+    } else if (c.source) {
+      clips[c.key].reviewerLabel = 'source · ' + c.source;
+    }
   }
   return {
     clips,
@@ -441,6 +458,9 @@ export class RocketboxCast {
     this.clipMetrics = {};
     this.clipSource = 'pending';
     this.clipPackError = null;
+    this.locoSource = 'pending';
+    this.locoPackError = null;
+    this.locoClipCount = 0;
     this.detailProtos = new Map();
     this.heroDetail = { name: 'Business_Female_02', levels: { high: 'business-female-02.glb', mid: 'business-female-02_lod1.glb', low: 'business-female-02_lod2.glb' } };
     this.walkSpeed = 1.2;
@@ -524,7 +544,8 @@ export class RocketboxCast {
     return {
       height: +this.baseHeight.toFixed(3), clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length,
       format: 'metahuman-glb', tier: this.tier, triangles: this.stats.triangles, morphTargets: morphMax, animationMode: this.animationMode,
-      clipSource: this.clipSource, clipPackError: this.clipPackError
+      clipSource: this.clipSource, clipPackError: this.clipPackError,
+      locoSource: this.locoSource, locoPackError: this.locoPackError, locoClips: this.locoClipCount
     };
   }
 
@@ -632,6 +653,7 @@ export class RocketboxCast {
       for (const _u of urls) { n++; tick('Loading motion clips ' + n + '/' + urls.length + ' (cached)'); }
       this.walkSpeed = (this.walkSpeeds.M + this.walkSpeeds.F) / 2;
       this.runSpeed = (this.runSpeeds.M + this.runSpeeds.F) / 2;
+      if (glb) await this._loadLocoPack();
       return;
     }
     if (glb) {
@@ -650,6 +672,7 @@ export class RocketboxCast {
         let n = 0;
         for (const _u of urls) { n++; tick('Loading motion clips ' + n + '/' + urls.length + ' (pack)'); }
         await this._writeClipCache(cacheKey, cacheVersion);
+        await this._loadLocoPack();
         return;
       } catch (e) {
         this.clipPackError = e && e.message ? e.message : String(e);
@@ -726,9 +749,31 @@ export class RocketboxCast {
       tick('Loading motion clips ' + clipDone + '/' + urls.length);
     });
     this.clipSource = 'fbx';
+    this.locoSource = 'none';
     this.walkSpeed = (this.walkSpeeds.M + this.walkSpeeds.F) / 2;
     this.runSpeed = (this.runSpeeds.M + this.runSpeeds.F) / 2;
     await this._writeClipCache(cacheKey, cacheVersion);
+  }
+
+  /* Merge the locomotion mocap clip pack (Jog, Sprint, Crouch*, Jump*,
+     WalkBack, StrafeLeft/Right, Accel, Decel, Stumble × M/F) on top of the
+     base clips. Best-effort: a missing or invalid pack is recorded in
+     locoPackError and the base clips keep working. The loco clips are not
+     written to the IndexedDB cache, so the base cache record stays at the
+     34 Rocketbox clips and tools/build-clip-pack.mjs rebuilds unchanged. */
+  async _loadLocoPack() {
+    try {
+      const pack = decodeClipPack(await fetchClipPack(LOCO_PACK_URL));
+      const keys = Object.keys(pack.clips);
+      for (const k of keys) this.clips[k] = pack.clips[k];
+      this.locoClipCount = keys.length;
+      this.locoSource = 'pack';
+      this.locoPackError = null;
+    } catch (e) {
+      this.locoSource = 'none';
+      this.locoClipCount = 0;
+      this.locoPackError = e && e.message ? e.message : String(e);
+    }
   }
 
   async _writeClipCache(cacheKey, version) {

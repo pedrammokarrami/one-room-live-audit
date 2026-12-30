@@ -23,12 +23,18 @@ export const ASSET_LICENCES = {
     name: 'Poly Haven', license: 'CC0', licenseUrl: 'https://polyhaven.com/license',
     rawRedistribution: true, attribution: 'Optional credit: Poly Haven (CC0).',
     source: 'https://polyhaven.com/our-api'
+  },
+  quaternius: {
+    name: 'Quaternius Universal Animation Library', license: 'CC0', licenseUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
+    rawRedistribution: true, attribution: 'Quaternius Universal Animation Library (CC0 1.0); optional credit.',
+    source: 'https://quaternius.com/packs/universalanimationlibrary.html'
   }
 };
 
 const R = ASSET_LICENCES.rocketbox;
 const T = ASSET_LICENCES.threeExamples;
 const P = ASSET_LICENCES.polyHaven;
+const Q = ASSET_LICENCES.quaternius;
 
 const GLB_CAST = ['business-male-01', 'business-male-02', 'business-male-03', 'business-male-04', 'business-male-05', 'business-male-06',
   'business-female-01', 'business-female-02', 'business-female-03', 'business-female-04'];
@@ -60,6 +66,14 @@ export const ASSET_MANIFEST = [
     path: 'assets/anim-pack/rocketbox-clips.v1.pack', kind: 'animation-pack', author: 'Microsoft Rocketbox / ONE ROOM compact clip-pack build',
     sourceUrl: R.source, license: R.license, licenseUrl: R.licenseUrl,
     rawRedistribution: true, attribution: R.attribution, destination: 'published', bytes: null, sha256: null
+  },
+  {
+    path: 'assets/anim-pack/locomotion-clips.v1.pack', kind: 'animation-pack', author: 'Quaternius Universal Animation Library (CC0) / ONE ROOM Bip01 retarget + derived blends',
+    sourceUrl: Q.source, license: Q.license, licenseUrl: Q.licenseUrl,
+    rawRedistribution: true, attribution: Q.attribution, destination: 'published', bytes: null, sha256: null,
+    mirror: 'https://github.com/J-Ponzo/gltf-universal-animation-library@e24c23cf2a1323488a3faa226ea7ea21f644b73e',
+    clips: 26, captured: 7, derived: 6,
+    note: 'Captured clips (Jog, Sprint, CrouchIdle, CrouchWalk, JumpStart, JumpAir, JumpLand) are Quaternius clips retargeted to the Rocketbox Bip01 rig; derived clips (WalkBack, StrafeLeft, StrafeRight, Accel, Decel, Stumble) are marked combined in the pack manifest and the Character Lab.'
   },
   {
     path: 'assets/hdr/venice_sunset_1k.hdr', kind: 'hdri', author: 'Poly Haven (originally via three.js examples)',

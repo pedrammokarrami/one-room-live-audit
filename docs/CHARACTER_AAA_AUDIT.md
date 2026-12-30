@@ -22,7 +22,7 @@
 | Layer | Files | What it does today |
 | --- | --- | --- |
 | Cast & rig loader | `src/character/rocketbox.js` (`RocketboxCast`), `src/characters.js` (`CharacterSystem`) | Loads the ten Microsoft Rocketbox Business avatars as CodePawl PBR GLB conversions (MIT), KTX2 **mobile** tier (512 px textures, ~25 % triangles) through `GLTFLoader` + `KTX2Loader` + `MeshoptDecoder`; falls back to the untextured FBX cast, then to the Ready Player Me procedural avatar. Builds per-character clones via `SkeletonUtils.clone`, per-character morph arrays, persona material tinting and proportions. |
-| Animation storage | `assets/anim-pack/rocketbox-clips.v1.pack` (built by `tools/build-clip-pack.mjs`) | One 7.19 MiB gzip container (7.54 MB transfer) with **34 clips / 5,508 tracks** (q16 quaternions, collapsed static tracks, shared times), preferred by the loader; the 32 Rocketbox animation FBX files remain gzipped in place as fallback. IndexedDB cache `clips-v2:glb:<tier>`. |
+| Animation storage | `assets/anim-pack/rocketbox-clips.v1.pack` (built by `tools/build-clip-pack.mjs`) + `assets/anim-pack/locomotion-clips.v1.pack` (built by `tools/build-locomotion-pack.mjs`) | Base pack: one 7.19 MiB gzip container (7.54 MB transfer) with **34 clips / 5,508 tracks** (q16 quaternions, collapsed static tracks, shared times). Locomotion pack: **26 clips / 1,404 tracks** in 194.0 KiB gzip (Quaternius UAL CC0 retargeted to Bip01; 7 captured, 6 derived/combined × M/F). The 32 Rocketbox animation FBX files remain gzipped in place as fallback. IndexedDB cache `clips-v2:glb:<tier>` (base 34 clips; locomotion clips merge at load). |
 | Animation runtime | `src/character/runtime.js`, `locomotion.js`, `src/character/behavior*` | `AnimationMixer` under the model root; one action per clip pre-bound; locomotion controller with weighted start/stop, heel-toe foot planting, seat IK/anchors, turn-root neutralisation, look-at and dialogue turn-taking. Deterministic fixed-step simulation for tests. |
 | Behaviour & work | `src/character/runtime.js`, `work/*`, `ai/brain.js`, `src/startup/*` | NpcBrain needs/roles, work system (tasks, tools, knowledge), Startup World org/OS layer, shared schedule/day state. Behaviour is currently state/task driven, not a utility planner. |
 | Face | `src/character/face-rig.js` (`FaceRig`), `src/metahuman/face.js` (`EXPRESSION_SHAPES`, `VISEME_CYCLE`), `src/metahuman/voice.js` (`textToVisemes`) | Drives the 175 blendshapes per character: resting personality expression, activity expression (listening/thinking/talking), blinking, small gaze drift, viseme timeline lip-sync when `attachSpeechTimeline` supplies a timed utterance, synthetic jaw/mouth fallback while talking. |
@@ -49,12 +49,12 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 | Shared skeleton | **PASS** | All 10 GLBs share the identical 81-bone Bip01 skeleton; clips bind by bone name, retargeting across the cast is a rebind-free scale/build on the group. |
 | Varied proportions | **PASS** | Male/female heights 1.69–1.88 m (per-model measured); per-persona scale, build width and torso/arm length are applied at clone time without touching clips. |
 | **IK helper bones** | **FAIL (gap)** | No authored IK/pole target bones exist in the skeleton. Foot, hand, seat and look-at IK are procedural in `src/character/runtime.js`; a retarget/export workflow (Unreal Control Rig / IK Rig) will need helper bones authored or generated. |
-| Clip binding | **PASS** | All 5,508 track node names resolve to rig bones (2,754 quaternion + 2,754 vector tracks after the pack is loaded). |
+| Clip binding | **PASS** | All 6,912 track node names resolve to rig bones (5,508 Rocketbox tracks + 1,404 locomotion tracks: 3,786 quaternion + 3,126 vector tracks after both packs are loaded). |
 | Export readiness | **PARTIAL** | The rig is clean and reusable, but exporting to FBX/glTF or retargeting to MetaHuman/Mixamo needs a bake step; this is the sourcing ticket's job (`ebfcba90`). |
 
-## 4. Animation asset inventory (loaded from the compact clip pack)
+## 4. Animation asset inventory (loaded from the compact clip packs)
 
-34 clips = 17 logical rows × M/F. Source: Microsoft Rocketbox animation FBX (MIT), adapted to the GLB armature; `StartWalk`/`StopWalk` are combined blends derived from Idle + Walk (labelled `combined`).
+**Base pack — 34 clips = 17 logical rows × M/F.** Source: Microsoft Rocketbox animation FBX (MIT), adapted to the GLB armature; `StartWalk`/`StopWalk` are combined blends derived from Idle + Walk (labelled `combined`).
 
 | Category | Clips (× M/F) | Duration range (s) | Notes |
 | --- | --- | --- | --- |
@@ -66,11 +66,18 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 | Gesture / work | Type, Talk, Listen, Present, Interact | 11.3–35.6 / 21.4–32.5 / 21.4–32.5 / 16.0–22.4 / 16.0–22.4 | Long gesture loops; `Interact` reuses the presentation clip. |
 | Turn | TurnLeft, TurnRight | 2.2 – 2.3 | Authored 90° turns; runtime neutralises the root yaw so the capsule owns heading. |
 
-**Root motion:** `Bip01.position` is kept for the vertical root motion only (X/Z zeroed); standing clips Y 0.86–0.93 m, seated clip Y 0.59–0.61 m. Full locomotion root motion stays with the capsule by design (phase 03–08 acceptance).
+**Locomotion pack (ticket ebfcba90) — 26 clips = 13 logical rows × M/F, 194.0 KiB gzip.** Source: Quaternius Universal Animation Library (CC0 1.0, glTF mirror pinned to commit `e24c23cf`), retargeted to the Bip01 rig by `tools/build-locomotion-pack.mjs`; every clip carries a `source` label and derived clips are marked `combined`.
+
+| Category | Clips (× M/F) | Duration range (s) | Notes |
+| --- | --- | --- | --- |
+| Captured | Jog, Sprint, CrouchIdle, CrouchWalk, JumpStart, JumpAir, JumpLand | 0.92 / 0.67 / 2.92 / 2.00 / 1.33 / 2.50 / 1.25 | Direct Quaternius loops retargeted (22 body + 30 finger bones, `Bip01.position` Y root motion). |
+| Derived | WalkBack, StrafeLeft, StrafeRight, Accel, Decel, Stumble | 1.33 / 1.33 / 1.33 / 0.55 / 0.65 / 1.33 | `combined · …`: time-reversed walk, walk with leg chain yawed ±90°, Idle↔Jog blends, walk + procedural stumble lean; not captured mocap. |
+
+**Root motion:** `Bip01.position` is kept for the vertical root motion only (X/Z zeroed); standing clips Y 0.86–0.93 m, seated clip Y 0.59–0.61 m, locomotion standing loops 0.846–0.949 m, crouch 0.453–0.529 m. Full locomotion root motion stays with the capsule by design (phase 03–08 acceptance).
 
 **Missing clip inventory (gap vs the mission):**
 
-- Locomotion: slow / fast walk, backward walk, strafe left/right, jog, sprint, accelerate / decelerate cycles, stumble, crouch/crouch-walk, crawl, jump (take-off, air, land), fall, slide, climb/vault/mantle, stairs and slope gait, swim/dive.
+- Locomotion: crawl, fall, slide, climb/vault/mantle, stairs and slope gait, swim/dive; captured (non-derived) backward walk, strafe and stumble performances; slow/fast walk variants beyond Jog/Sprint.
 - Interaction: door open/close, wall lean, pick up / put down, phone use, wave, point, handshake, hug, carrying, vehicle enter/exit, public-facility use (several one-shots can be blended from existing clips later, but no authored clips exist today).
 - Facial: 13 full emotions are not shipped as presets (`EXPRESSION_SHAPES` currently covers neutral/friendly/serious/focused/listening/thinking and similar tonal variants); laughing and crying clips do not exist.
 
@@ -80,7 +87,7 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 | --- | --- | --- |
 | 1. Project audit | **Done** — this document + `character-lab.html` | — |
 | 2. Rigging | **Mostly done** — 81-bone Bip01 rig, 15 finger bones/hand, toe bones, 24 face bones, 175 blendshapes, clean weights, 10 models share the skeleton; no authored IK helper bones (procedural IK) | IK/export bake step in `ebfcba90`/`7f4a5d66`; body-proportion presets already work via persona scale/build. |
-| 3. Locomotion | **Partial** — Idle/Walk/Run/Start/Stop/Turn with stride, heel-toe planting, weighted turns and foot IK (phases 03–08 green in CI) | Missing strafes, backward, jog/sprint, jump/land, crouch, stumble, slope/stairs, motion matching. Tickets `ebfcba90` (clips) + `7f4a5d66` (state set). |
+| 3. Locomotion | **Partial** — Idle/Walk/Run/Start/Stop/Turn with stride, heel-toe planting, weighted turns and foot IK (phases 03–08 green in CI); 26 locomotion clips loaded from the CC0 mocap pack (jog, sprint, crouch, jump take-off/air/land captured; backward, strafes, accel/decel, stumble derived) | Runtime does not yet select/warp the new clips (strafes, jump/crouch states, motion matching, slope/stairs) → `7f4a5d66`. |
 | 4. Environmental interaction | **Partial** — sitting/standing on seven seat kinds, desk keyboard/mouse contact, turning, dialogue gesture; anchors exist for seats and workstations | Doors, wall leans, pick-up/put-down, phone, wave, point, handshake, hug, carry, vehicle, smart-object layer → `740f7efd`. |
 | 5. Facial animation | **Partial** — 175 blendshapes driven for blinking, gaze drift, personality and activity expression, timed viseme lip-sync in dialogue | Full 13-emotion preset set, micro-expressions, saccadic eye tracking targets, blink cadence checks → `a0ea733b`. |
 | 6. Speech & conversation | **Partial** — NPC↔NPC and player↔NPC dialogue, turn-taking, listening/speaking states, HRTF audio, voice variation, speech-timeline visemes | Gesture synchronisation to speech beats, emotion-based voice delivery beyond tone tags, interruption edge cases → covered inside `a0ea733b` and `2ec66f69`. |
@@ -89,7 +96,7 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 | 9. Crowd simulation | **Partial** — up to ~16 characters on the coarse profile, navmesh avoidance (phase 08), per-layout merged batches, static layout merging; no LOD tiers or animation budgeting | Crowd LOD 0/1/2, budgets, spawn/despawn, distant instancing → `ee59505c`. |
 | 10. Character variation | **Partial** — 10 GLBs, per-persona outfit tint, height/build/torso variation, beards/glasses/accessories, distinct voices, per-person resting faces and idle seeds | Walking-style variation, idle variation clips, anti-synchronised loop scheduling → `ee59505c`. |
 | 11. Performance | **Partial** — measured budgets in `docs/PERFORMANCE.md`; LOW 58–60 FPS on the target phone; 15–16 people on the coarse profile; clip pack cut first-boot transfer from 67.5 MB to ~7.5 MB of clips | Character-specific cost dashboard (CPU/GPU animation, skeleton count, evaluation time, physics/crowd/facial cost) → `8575b17e`. |
-| 12. Asset & technology research | **Done in this audit** (table in §6); sourcing remains | Mocap pack + licence verification → `ebfcba90`. |
+| 12. Asset & technology research | **Done** — table in §6; CC0 Quaternius locomotion pack sourced, retargeted and licensed in `ebfcba90` | Further clips (crawl/fall/slide/climb/stairs/swim, interactions) need additional CC0 sources. |
 | 13. Automated validation | **Partial** — 34-layout sweep, motion acceptance/roadmap phases 01–12, review desk, cast, clip-pack and scanned-furniture specs already run in CI | The 20-check character validation suite with evidence capture → `8575b17e`. |
 | 14. Deliverables | **Partial** — this audit plus in-app lab; implementation follows the roadmap | Remaining roadmap tickets. |
 
@@ -107,7 +114,7 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 | Mixamo (Adobe) | Adobe terms: free with an Adobe account, usable in projects, **raw asset redistribution not allowed** | Usable as *source* for extra mocap after a signed-in download + retarget, not for committing raw packs without checking terms. | Bone names differ (mixamorig:*), needs retarget onto Bip01. |
 | Unreal Engine Game Animation Sample / MetaHuman Animator / City Sample | **Epic Games EULA** (content licensed for use in Unreal Engine projects; redistributing standalone assets outside UE is restricted) | **Reference only** for motion-matching/pose-search design, not for direct web redistribution. | Exporting UE assets to a web game needs a licence review. |
 | Carnegie Mellon Graphics Lab Motion Capture Database | Free for use; cite the database (check exact terms before shipping) | Possible CCR/BVH source if a clean licence statement is archived. | BVH skeletons need retargeting. |
-| Quaternius (CC0 packs), Kenney (CC0) | **CC0** | Usable, but stylised low-poly rigs (not photoreal mocap); retarget + quality check needed. | Good for prototype locomotion if scanned mocap is unavailable. |
+| Quaternius (CC0 packs), Kenney (CC0) | **CC0** | **Used** for the locomotion pack (`ebfcba90`): Universal Animation Library, humanoid Bip01-compatible retarget, CC0 1.0 recorded in `src/qa/asset-manifest.js` and `locomotion-clips.v1.manifest.json`. | Stylised mannequin source rig (no scanned faces); clips retargeted to the Rocketbox Bip01 rig. |
 
 **Decision for the next ticket:** prefer a CC0 mocap library whose licence page explicitly allows commercial use and redistribution (archived in the asset manifest); avoid UE/MetaHuman assets unless the licence permits redistribution outside Unreal Engine.
 
@@ -127,11 +134,11 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 
 - Loads the real cast through `RocketboxCast` (`format: glb`, `tier: mobile`, the same clip pack and fallback path as the room). No mock data.
 - Renders the **rig validation table** (16 checks, PASS/FAIL badges, evidence text) live from the loaded skeleton, morph dictionaries and skin-weight attributes; the current run reports **15 PASS / 1 FAIL (no authored IK helper bones)**.
-- Lists the **ten models** (GLB, gender, height, triangles, blendshapes, bones) and the **34 clips** (duration, track count, root-motion Y range, source/derived label).
+- Lists the **ten models** (GLB, gender, height, triangles, blendshapes, bones) and the **60 clips** (34 Rocketbox + 26 locomotion; duration, track count, root-motion Y range, source/derived label).
 - Plays any clip on any model with an orbit camera (drag to orbit, wheel to zoom), playback speed slider (0.1–2×), pause/play, skeleton overlay toggle and camera reset.
 - Exposes `window.CHARACTER_LAB` (`ready`, `info()`, `audit()`, `models()`, `clips()`, `snapshot()`, `selectModel(name)`, `playClip(key)`, `setPlaying`, `setSpeed`, `setSkeleton`, `setOrbit`, `advance(seconds)`, `errors`) for tests and automation.
 - Linked from the room's help sheet (**Character lab**) and `ONE_ROOM.openCharacterLab()`; never imported by `src/main.js`.
-- Covered by `tests/e2e/character-lab.spec.js` (rig audit rows, ten models, 34 clips, model swap + clip playback + mixer advance + speed + pause + skeleton overlay, help-sheet link).
+- Covered by `tests/e2e/character-lab.spec.js` (rig audit rows, ten models, 60 clips, captured vs combined labels, model swap + clip playback + mixer advance + speed + pause + skeleton overlay, help-sheet link).
 - Live preview check (`character-lab.html?ci=1`): page READY with `info.format: metahuman-glb`, 10 chars, 81 bones, 34 clips; audit **16 checks / 15 PASS / 1 FAIL** (`RIG-14` IK helper bones); `Business_Male_01` playing `IdleM` at ~60 FPS in the lab renderer, zero runtime errors.
 
 ## 9. Why these systems were not replaced
