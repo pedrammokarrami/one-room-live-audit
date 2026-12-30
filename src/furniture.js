@@ -493,6 +493,15 @@ export function createFurnitureKit(mats, screenManager) {
       const cx = x - 0.02 * Math.sin(ry), cz = z - 0.02 * Math.cos(ry);
       o.ctx.col(cx, cz, 0.32, 0.32, ry);
     }
+    // Scanned CC0 chair (ticket f0e35a42): when the named model is loaded its
+    // seat-fitted clone (seat surface at the registered 0.495 m cushion top,
+    // base on the floor, seat centre on the anchor, front toward +Z) replaces
+    // the primitive base/shell/back/arm meshes. The seat registration and the
+    // collider above stay exactly the same; a missing model keeps them.
+    const scannedName = o.scanned || null;
+    const scan = scannedName ? makeFurnitureInstance(scannedName, { seatZ: 0.02 }) : null;
+    if (scannedName) g.userData.furnitureModel = { name: scannedName, loaded: !!scan };
+    if (scan) { g.add(scan); return g; }
     if (o.star !== false) {
       for (let i = 0; i < 5; i++) {
         const a = i * Math.PI * 2 / 5 + 0.3; const leg = new THREE.Group(); leg.rotation.y = a; g.add(leg);

@@ -25,6 +25,21 @@ export const FURNITURE_MODELS = {
     source: 'https://polyhaven.com/a/metal_office_desk',
     license: 'CC0',
     scanSize: [2.0, 0.947, 0.788]   // official scan dimensions in metres, for the record
+  },
+  productChair: {
+    url: 'assets/models/furniture/product-chair.glb',
+    name: 'Dining Chair 02',
+    author: 'James Ray Cock (Poly Haven)',
+    source: 'https://polyhaven.com/a/dining_chair_02',
+    license: 'CC0',
+    scanSize: [0.434, 0.576, 0.973],
+    // Seat-fitted: the scan is scaled so its measured seat surface lands on
+    // the 0.495 m cushion top the task-chair seat registration and the seated
+    // clips are authored for, its base stays on the floor and its seat centre
+    // sits on the chair anchor (local z = +0.02), front toward +Z.
+    fitMode: 'seat',
+    seatHeight: 0.495,
+    seatZ: 0.02
   }
 };
 
@@ -40,7 +55,8 @@ export function furnitureModelReport() {
       state: e ? e.state : 'idle', loaded: !!(e && e.state === 'ready'),
       error: e && e.error ? e.error : null,
       triangles: e && e.tris ? e.tris : 0, draws: e && e.draws ? e.draws : 0,
-      bytes: e && e.bytes ? e.bytes : 0, scannedSize: e && e.size ? e.size : null
+      bytes: e && e.bytes ? e.bytes : 0, scannedSize: e && e.size ? e.size : null,
+      seatFit: e && e.seat ? e.seat : null
     };
   }
   out.instances = stats.instances;
@@ -54,6 +70,70 @@ function measure(root) {
   const size = new THREE.Vector3(); box.getSize(size);
   const center = new THREE.Vector3(); box.getCenter(center);
   return { min: box.min.clone(), max: box.max.clone(), size, center };
+}
+
+/* Find a chair scan's seat surface so it can be mapped onto the procedural
+   seat registration (cushion top 0.495 m, seat centre on the anchor, front
+   toward +Z). The front is the half along Z whose top vertices are lower
+   (the backrest makes the other half taller); the seat top is the highest
+   vertex in the front half near the centre line (arms sit outside that band,
+   the backrest behind it). Returns the unscaled measurements. */
+function analyzeSeat(root, bounds, fit) {
+  const size = bounds.size, center = bounds.center;
+  root.updateMatrixWorld(true);
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const v = new THREE.Vector3();
+  let backMax = -Infinity, frontMax = -Infinity;
+  let seatTop = -Infinity;
+  const verts = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const pos = o.geometry && o.geometry.attributes && o.geometry.attributes.position;
+    if (!pos) return;
+    const m = new THREE.Matrix4().multiplyMatrices(rootInv, o.matrixWorld);
+    const step = Math.max(1, Math.floor(pos.count / 12000));
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m);
+      verts.push(v.x, v.y, v.z);
+    }
+  });
+  const cz = center.z, cx = center.x;
+  for (let i = 0; i < verts.length; i += 3) {
+    const z = verts[i + 2], y = verts[i + 1];
+    if (z < cz) { if (y > backMax) backMax = y; }
+    else { if (y > frontMax) frontMax = y; }
+  }
+  const frontSign = (frontMax + 0.05 < backMax) ? 1 : ((backMax + 0.05 < frontMax) ? -1 : 1);
+  const halfW = Math.max(0.05, 0.3 * size.x);
+  const seatLimitH = bounds.min.y + 0.82 * size.y;
+  let sx = 0, sz = 0, sn = 0;
+  for (let i = 0; i < verts.length; i += 3) {
+    const x = verts[i], y = verts[i + 1], z = verts[i + 2];
+    if (Math.abs(x - cx) > halfW) continue;
+    if ((z - cz) * frontSign < 0) continue;      // behind the middle: backrest / rear frame
+    if (y > seatLimitH) continue;
+    if (y > seatTop) seatTop = y;
+  }
+  if (!(seatTop > -Infinity)) throw new Error('seat surface not found');
+  for (let i = 0; i < verts.length; i += 3) {
+    const x = verts[i], y = verts[i + 1], z = verts[i + 2];
+    if (Math.abs(x - cx) > halfW) continue;
+    if ((z - cz) * frontSign < 0) continue;
+    if (y < seatTop - 0.025 || y > seatTop + 0.004) continue;
+    sx += x; sz += z; sn++;
+  }
+  const seatCenter = sn ? [sx / sn, sz / sn] : [cx, cz];
+  const seatAboveFloor = seatTop - bounds.min.y;
+  let scale = (fit.seatHeight || 0.495) / Math.max(0.05, seatAboveFloor);
+  scale = Math.min(1.35, Math.max(0.75, scale));
+  return {
+    frontSign,
+    seatTop: +seatTop.toFixed(3),
+    seatAboveFloor: +seatAboveFloor.toFixed(3),
+    seatCenter: [+seatCenter[0].toFixed(3), +seatCenter[1].toFixed(3)],
+    scale: +scale.toFixed(4),
+    worldSeatHeight: +(seatAboveFloor * scale).toFixed(3)
+  };
 }
 
 function loadOne(name, def) {
@@ -90,6 +170,7 @@ function loadOne(name, def) {
     if (!(bounds.size.x > 0.1) || !(bounds.size.y > 0.1) || !(bounds.size.z > 0.1)) throw new Error('scanned model has an empty bounding box');
     entry.proto = root;
     entry.bounds = bounds;
+    if (def.fitMode === 'seat') entry.seat = analyzeSeat(root, bounds, def);
     entry.tris = tris; entry.draws = draws;
     entry.bytes = 0;
     entry.size = { x: +bounds.size.x.toFixed(3), y: +bounds.size.y.toFixed(3), z: +bounds.size.z.toFixed(3) };
@@ -121,13 +202,39 @@ export async function preloadFurnitureModels(opts = {}) {
   return furnitureModelReport();
 }
 
-/* Clone the loaded scan and map it onto the exact box of the desk it
-   replaces: x in [-w/2, w/2], y in [0, h], z in [-d/2, d/2]. Returns null
-   while the model is not ready so the caller keeps its primitive desk. */
+/* Clone the loaded scan and place it.
+   Box fit (desks and other furniture): map the scan onto x in [-w/2, w/2],
+   y in [0, h], z in [-d/2, d/2].
+   Seat fit (chairs): scale uniformly so the measured seat surface sits at the
+   registered cushion height (0.495 m), keep the base on the floor, put the seat
+   centre on the anchor (local z = +0.02) with the front facing +Z.
+   Returns null while the model is not ready so the caller keeps its primitive
+   piece. */
 export function makeFurnitureInstance(name, fit = {}) {
   const entry = entries.get(name);
   if (!entry || entry.state !== 'ready' || !entry.proto) return null;
+  const def = FURNITURE_MODELS[name] || {};
   const b = entry.bounds;
+  if (def.fitMode === 'seat') {
+    if (!entry.seat) return null;
+    const s = entry.seat.scale;
+    const flip = entry.seat.frontSign < 0;
+    const inst = entry.proto.clone(true);
+    inst.name = name + ':mesh';
+    if (flip) inst.rotation.y = Math.PI;
+    inst.scale.setScalar(s);
+    const cx = entry.seat.seatCenter[0], cz = entry.seat.seatCenter[1];
+    const rx = flip ? -cx : cx, rz = flip ? -cz : cz;
+    const seatZ = fit.seatZ !== undefined ? fit.seatZ : (def.seatZ !== undefined ? def.seatZ : 0.02);
+    inst.position.set(-s * rx, -s * b.min.y, seatZ - s * rz);
+    const g = new THREE.Group();
+    g.name = 'ScannedModel:' + name;
+    g.add(inst);
+    g.userData.furnitureModel = { name, triangles: entry.tris, draws: entry.draws, fit: { mode: 'seat', seatHeight: +(s * entry.seat.seatAboveFloor).toFixed(3) } };
+    stats.instances++;
+    stats.lastFit = { name, mode: 'seat', seatHeight: +(s * entry.seat.seatAboveFloor).toFixed(3), scale: s };
+    return g;
+  }
   const w = fit.w || 1, h = fit.h || 1, d = fit.d || 1;
   const sx = w / Math.max(1e-4, b.size.x);
   const sy = h / Math.max(1e-4, b.size.y);

@@ -19,29 +19,45 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
     const R = window.ONE_ROOM;
     const rt = R.runtime;
     const model = R.furnitureModels.productDesk;
+    const chairModel = R.furnitureModels.productChair;
     R.switchInstant('startup', 'product');
     const THREE = await import('three');
     const scene = R.scene;
     scene.updateMatrixWorld(true);
     // The scanned meshes merge into one static batch per layout (their shared
-    // material is tagged with the model name); the desk groups keep their
-    // furnitureModel marker.
-    let merged = null;
-    let desks = 0, desksLoaded = 0;
+    // material is tagged with the model name); the desk and chair groups keep
+    // their furnitureModel marker.
+    let merged = null, chairMerged = null;
+    let desks = 0, desksLoaded = 0, chairs = 0, chairsLoaded = 0;
     scene.traverse((o) => {
-      if (o.isMesh && o.material && o.material.userData && o.material.userData.scannedFurniture === 'productDesk') merged = o;
-      if (o.userData && o.userData.furnitureModel && o.userData.furnitureModel.name === 'productDesk') {
-        desks++;
-        if (o.userData.furnitureModel.loaded) desksLoaded++;
+      if (o.isMesh && o.material && o.material.userData) {
+        if (o.material.userData.scannedFurniture === 'productDesk') merged = o;
+        if (o.material.userData.scannedFurniture === 'productChair') chairMerged = o;
+      }
+      if (o.userData && o.userData.furnitureModel) {
+        const name = o.userData.furnitureModel.name;
+        if (name === 'productDesk') { desks++; if (o.userData.furnitureModel.loaded) desksLoaded++; }
+        if (name === 'productChair') { chairs++; if (o.userData.furnitureModel.loaded) chairsLoaded++; }
       }
     });
-    let box = null, tris = 0;
-    if (merged) {
-      const b = new THREE.Box3().setFromObject(merged);
-      box = { minY: +b.min.y.toFixed(3), maxY: +b.max.y.toFixed(3) };
-      const g = merged.geometry;
-      tris = Math.floor((g.index ? g.index.count : g.attributes.position.count) / 3);
-    }
+    const meshInfo = (m) => {
+      if (!m) return null;
+      const b = new THREE.Box3().setFromObject(m);
+      const g = m.geometry;
+      return {
+        box: { minY: +b.min.y.toFixed(3), maxY: +b.max.y.toFixed(3) },
+        tris: Math.floor((g.index ? g.index.count : g.attributes.position.count) / 3)
+      };
+    };
+    const deskBox = meshInfo(merged);
+    const chairBox = meshInfo(chairMerged);
+    const taskSeats = rt.seats.filter((s) => s.kind === 'deskTask').map((s) => ({
+      y: +s.y.toFixed(3),
+      family: s.geometry && s.geometry.family,
+      cushionTop: s.geometry && s.geometry.cushionTop,
+      halfWidth: s.geometry && s.geometry.halfWidth,
+      depth: s.geometry && s.geometry.depth
+    }));
     const workstations = rt.workstations.map((w) => ({
       deskTopY: w.deskTopY,
       keyboardY: w.keyboard ? +w.keyboard.center.y.toFixed(3) : null,
@@ -54,7 +70,7 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
       seated = rt.list.filter((c) => !c.isPlayer && c.seat && c.workstation && c.sm && c.sm.currentName === 'atStation').length;
     }
     return {
-      model, box, tris, desks, desksLoaded,
+      model, chairModel, deskBox, chairBox, desks, desksLoaded, chairs, chairsLoaded, taskSeats,
       instances: R.furnitureModels.instances,
       workstations,
       seated,
@@ -72,11 +88,37 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
   expect(r.instances).toBeGreaterThanOrEqual(4); // one Product pod desk at boot + the three focus desks
   expect(r.desks).toBe(3);
   expect(r.desksLoaded).toBe(3);
-  expect(r.box, 'the scanned desks merged into one static batch').toBeTruthy();
-  expect(r.box.minY).toBeGreaterThan(-0.02);
-  expect(r.box.maxY).toBeGreaterThan(0.72);
-  expect(r.box.maxY).toBeLessThan(0.78);      // top surface stays on the 0.75 m desk height
-  expect(r.tris).toBeGreaterThan(3 * 6500);   // three scanned desks (6,898 triangles each)
+  expect(r.deskBox, 'the scanned desks merged into one static batch').toBeTruthy();
+  expect(r.deskBox.box.minY).toBeGreaterThan(-0.02);
+  expect(r.deskBox.box.maxY).toBeGreaterThan(0.72);
+  expect(r.deskBox.box.maxY).toBeLessThan(0.78);      // top surface stays on the 0.75 m desk height
+  expect(r.deskBox.tris).toBeGreaterThan(3 * 6500);   // three scanned desks (6,898 triangles each)
+  // Scanned chair: seat-fitted to the registered 0.495 m cushion top, merged
+  // into its own static batch, seat registration unchanged.
+  expect(r.chairModel.loaded).toBe(true);
+  expect(r.chairModel.state).toBe('ready');
+  expect(r.chairModel.error).toBe(null);
+  expect(r.chairModel.license).toBe('CC0');
+  expect(r.chairModel.triangles).toBeGreaterThan(6000);
+  expect(r.chairModel.seatFit, 'measured seat fit of the chair scan').toBeTruthy();
+  expect(r.chairModel.seatFit.worldSeatHeight).toBeCloseTo(0.495, 2);
+  expect(r.chairModel.seatFit.scale).toBeGreaterThan(0.75);
+  expect(r.chairModel.seatFit.scale).toBeLessThan(1.35);
+  expect(r.chairs).toBe(3);
+  expect(r.chairsLoaded).toBe(3);
+  expect(r.chairBox, 'the scanned chairs merged into one static batch').toBeTruthy();
+  expect(r.chairBox.box.minY).toBeGreaterThan(-0.02);
+  expect(r.chairBox.box.maxY).toBeGreaterThan(0.82);
+  expect(r.chairBox.box.maxY).toBeLessThan(1.4);
+  expect(r.chairBox.tris).toBeGreaterThan(3 * 6000);
+  expect(r.taskSeats.length).toBe(3);
+  for (const s of r.taskSeats) {
+    expect(s.family).toBe('task-chair');
+    expect(s.y).toBeCloseTo(0.495, 2);
+    expect(s.cushionTop).toBeCloseTo(0.495, 2);
+    expect(s.halfWidth).toBeCloseTo(0.265, 3);
+    expect(s.depth).toBeCloseTo(0.51, 2);
+  }
   expect(r.workstations.length).toBe(3);
   for (const w of r.workstations) {
     expect(w.deskTopY).toBeCloseTo(0.75, 2);
@@ -87,30 +129,35 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
   expect(r.seated).toBeGreaterThanOrEqual(1);
 });
 
-test('scanned Product desk falls back to the procedural desk when the GLB is missing', async ({ page }) => {
+test('scanned Product desk and chair fall back to the procedural models when the GLBs are missing', async ({ page }) => {
   test.setTimeout(900000);
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(String(e && e.message ? e.message : e)));
-  await page.route('**/assets/models/furniture/product-desk.glb', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'missing' }));
+  await page.route('**/assets/models/furniture/*', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'missing' }));
   await boot(page, 'low');
   const r = await page.evaluate(() => {
     const R = window.ONE_ROOM;
     R.switchInstant('startup', 'product');
     const model = R.furnitureModels.productDesk;
-    let scanned = 0, desks = 0, desksLoaded = 0;
+    const chairModel = R.furnitureModels.productChair;
+    let scanned = 0, desks = 0, desksLoaded = 0, chairs = 0, chairsLoaded = 0;
     R.scene.traverse((o) => {
-      if (o.name === 'ScannedModel:productDesk') scanned++;
-      if (o.isMesh && o.material && o.material.userData && o.material.userData.scannedFurniture === 'productDesk') scanned++;
-      if (o.userData && o.userData.furnitureModel && o.userData.furnitureModel.name === 'productDesk') {
-        desks++;
-        if (o.userData.furnitureModel.loaded) desksLoaded++;
+      if (o.name && o.name.indexOf('ScannedModel:') === 0) scanned++;
+      if (o.isMesh && o.material && o.material.userData) {
+        if (o.material.userData.scannedFurniture === 'productDesk' || o.material.userData.scannedFurniture === 'productChair') scanned++;
+      }
+      if (o.userData && o.userData.furnitureModel) {
+        const name = o.userData.furnitureModel.name;
+        if (name === 'productDesk') { desks++; if (o.userData.furnitureModel.loaded) desksLoaded++; }
+        if (name === 'productChair') { chairs++; if (o.userData.furnitureModel.loaded) chairsLoaded++; }
       }
     });
     R.simulate(3);
     return {
-      model,
-      scanned, desks, desksLoaded,
+      model, chairModel,
+      scanned, desks, desksLoaded, chairs, chairsLoaded,
       workstations: R.runtime.workstations.length,
+      seats: R.runtime.seats.filter((s) => s.kind === 'deskTask').length,
       keyboardY: R.runtime.workstations[0] && R.runtime.workstations[0].keyboard ? +R.runtime.workstations[0].keyboard.center.y.toFixed(3) : null,
       errors: R.errors
     };
@@ -120,9 +167,15 @@ test('scanned Product desk falls back to the procedural desk when the GLB is mis
   expect(r.model.loaded).toBe(false);
   expect(r.model.state).toBe('failed');
   expect(r.model.error).toMatch(/404/);
+  expect(r.chairModel.loaded).toBe(false);
+  expect(r.chairModel.state).toBe('failed');
+  expect(r.chairModel.error).toMatch(/404/);
   expect(r.scanned).toBe(0);
   expect(r.desks).toBe(3);
   expect(r.desksLoaded).toBe(0);
+  expect(r.chairs).toBe(3);
+  expect(r.chairsLoaded).toBe(0);
   expect(r.workstations).toBe(3);
+  expect(r.seats).toBe(3);
   expect(r.keyboardY).toBeCloseTo(0.805, 2);
 });

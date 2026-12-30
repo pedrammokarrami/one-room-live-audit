@@ -84,7 +84,7 @@ function workerAtDesk(ctx, d, o = {}) {
   // Every desk has a task chair at the worker's place, facing the desk: it is
   // the seat the worker sits on, registered like every other chair.
   if (ctx.root && o.chair !== false) {
-    ctx.K.officeChair(ctx.root, ctx.opt({ x, z, ry: ry + PI, material: o.chairMaterial || 'leatherCharcoal', base: 'steel', seatKind: 'deskTask' }));
+    ctx.K.officeChair(ctx.root, ctx.opt({ x, z, ry: ry + PI, material: o.chairMaterial || 'leatherCharcoal', base: 'steel', seatKind: 'deskTask', scanned: o.chairModel || null }));
   }
 }
 function addTalkers(ctx, x1, z1, x2, z2, o = {}) {
@@ -219,14 +219,14 @@ const product = {
     // dev desks, left bank
     const dA = { x: -8.6, z: -4.35, ry: 0.08, w: 1.6, d: 0.74, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, dA, { scanned: 'productDesk', top: 'walnut', body: 'walnut', monitors: 2, monitorSpecs: [ctx.spec({ title: 'Design Ops', subtitle: 'ARTBOARDS' }), ctx.spec({ kind: 'code', title: 'Build', subtitle: 'FEATURE / ATLAS' })], lamp: true, drawerSide: 1 })));
-    workerAtDesk(ctx, dA, { suit: 1 });
+    workerAtDesk(ctx, dA, { suit: 1, chairModel: 'productChair' });
     const dB = { x: -8.45, z: -2.05, ry: -0.05, w: 1.6, d: 0.74, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, dB, { scanned: 'productDesk', top: 'whiteLacquer', body: 'whiteLacquer', base: 'blackMetal', monitors: 2, monitorSpecs: [ctx.spec({ kind: 'code', title: 'IDE', subtitle: 'ENGINEERING' }), ctx.spec({ title: 'Sprint', subtitle: '6 / 8 SHIPPED' })], lamp: false, drawerSide: -1 })));
-    workerAtDesk(ctx, dB, { suit: 2 });
+    workerAtDesk(ctx, dB, { suit: 2, chairModel: 'productChair' });
     // right dev desk
     const dC = { x: 8.45, z: -4.35, ry: -0.08, w: 1.6, d: 0.74, h: 0.75 };
     K.desk(root, ctx.opt(Object.assign({}, dC, { scanned: 'productDesk', top: 'whiteLacquer', body: 'whiteLacquer', base: 'blackMetal', monitors: 2, monitorSpecs: [ctx.spec({ kind: 'code', title: 'Engine', subtitle: 'REALTIME PIPELINE' }), ctx.spec({ kind: 'design', title: 'Prototype', subtitle: 'REVIEW 04' })], lamp: false, drawerSide: 1 })));
-    workerAtDesk(ctx, dC, { suit: 3 });
+    workerAtDesk(ctx, dC, { suit: 3, chairModel: 'productChair' });
     // collaboration table
     const table = { x: 0.2, z: -0.75, ry: 0, w: 3.3, d: 1.35, h: 0.75 };
     K.meetingTable(root, ctx.opt(Object.assign({}, table, { top: 'oakLight', base: 'blackMetal', chairs: 6, chairMaterial: 'leatherCharcoal', chairLegs: 'blackMetal', settings: true, centerpiece: false })));
@@ -253,7 +253,7 @@ const product = {
     heroWall(ctx, root, { x: 0, z: -1.38, y: 2.38, w: 3.25, h: 1.72, back: 'whiteLacquer', success: 'Design views advanced.' });
     const d = { x: -0.95, z: -0.38, ry: 0.03, w: 1.5, d: 0.62, h: 0.74 };
     K.desk(root, ctx.opt(Object.assign({}, d, { scanned: 'productDesk', top: 'whiteLacquer', body: 'whiteLacquer', base: 'blackMetal', monitors: 2, monitorSpecs: [ctx.spec(), ctx.secondarySpec()], lamp: false, drawerSide: -1, mug: false })));
-    workerAtDesk(ctx, d, { suit: 1, gap: 0.42 });
+    workerAtDesk(ctx, d, { suit: 1, gap: 0.42, chairModel: 'productChair' });
     K.productPlinth(root, ctx.opt({ x: 1.38, z: -0.78, h: 0.9, shape: 'box', mat: 'creamLacquer', top: 'marbleLight', type: 'device', accent: ctx.accent, body: 'whiteLacquer' }));
     K.whiteboard(root, ctx.opt({ x: 1.5, z: 0.5, ry: -1.2, w: 0.95, h: 0.72, y: 1.35, style: 'journey', title: 'FLOWS', accent: ctx.accent, frame: 'blackMetal', seed: 4 }));
     K.plant(root, { x: -1.86, z: 0.94, scale: 0.56, pot: 'ceramicWhite', seed: 22 });
