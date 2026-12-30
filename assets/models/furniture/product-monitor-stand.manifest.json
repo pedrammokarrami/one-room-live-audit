@@ -1,0 +1,33 @@
+{
+  "asset": "katana_stand_01",
+  "name": "Katana Stand 01",
+  "author": "Rico Cilliers (Poly Haven)",
+  "source": "https://polyhaven.com/a/katana_stand_01",
+  "api": "https://api.polyhaven.com/files/katana_stand_01",
+  "license": "CC0",
+  "licenseUrl": "https://polyhaven.com/license",
+  "dimensionsMm": [
+    296,
+    53,
+    182
+  ],
+  "resolution": "1k",
+  "tool": "gltfpack -cc -kn -km (meshoptimizer)",
+  "file": "product-monitor-stand.glb",
+  "bytes": 475700,
+  "gzipBytes": 455225,
+  "sha256": "e1e0940687c314d9a44d8d40b189ea46abd45a926aa52c828a8a46bd2036cc2d",
+  "triangles": 3780,
+  "meshes": 1,
+  "materials": 1,
+  "images": 3,
+  "extensionsUsed": [
+    "KHR_mesh_quantization",
+    "EXT_meshopt_compression",
+    "KHR_texture_transform"
+  ],
+  "validation": {
+    "ok": true,
+    "failures": []
+  }
+}
