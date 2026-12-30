@@ -53,6 +53,15 @@ export function createPeople(ctx) {
     return ctx.getPortraitStudio().photoFor(ch, chars.clips);
   }
 
+  function renderNpcLiveFrame(profileId) {
+    const chars = characters();
+    if (!chars || !chars.clips) return null;
+    const ch = npcCharacterByProfile(profileId);
+    if (!ch) return null;
+    if (!ctx.getPortraitStudio()) ctx.setPortraitStudio(new PortraitStudio());
+    return ctx.getPortraitStudio().liveFrameFor(ch, chars.clips);
+  }
+
   function npcPeopleList() {
     const rt = runtime();
     if (!rt || !Array.isArray(rt.list)) return [];
@@ -115,5 +124,5 @@ export function createPeople(ctx) {
     return res;
   }
 
-  return { npcRoomLabel, npcCharacterByProfile, cachedNpcPhoto, renderNpcPhoto, npcPeopleList, addNpcSkill, removeNpcSkill };
+  return { npcRoomLabel, npcCharacterByProfile, cachedNpcPhoto, renderNpcPhoto, renderNpcLiveFrame, npcPeopleList, addNpcSkill, removeNpcSkill };
 }

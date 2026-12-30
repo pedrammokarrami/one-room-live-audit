@@ -34,6 +34,7 @@ import { roomOutputs } from './startup/outputs.js';
 import { SyncClient } from './sync.js';
 import { PeoplePanel } from './people.js';
 import { BoardPanel } from './board-panel.js';
+import { ReviewDesk } from './qa/review-desk.js';
 import { applyStoredSkills } from './character/skills.js';
 import { loadPresets, savePresets, makePreset, encodeRoomHash, decodeRoomHash } from './presets.js';
 import { QA_ROOM_VIEWS, qaFrames } from './qa/room-views.js';
@@ -65,7 +66,7 @@ function mark(name) { dbg.timing[name] = Math.round((typeof performance !== 'und
 
 let renderer, scene, camera, realism, caps, profileInfo;
 let mats, K, arch, screenManager, characters, runtime;
-let startupOrg = null, startupUI = null, startupOS = null, osUI = null, dialogueUI = null, peopleUI = null, portraitStudio = null, boardUI = null;
+let startupOrg = null, startupUI = null, startupOS = null, osUI = null, dialogueUI = null, peopleUI = null, portraitStudio = null, boardUI = null, reviewDesk = null;
 let activeLayout = null, activeInteractions = [], promptTarget = null, promptId = null;
 let pixelRatio = 1;
 let loopStarted = false;
@@ -120,7 +121,7 @@ const people = createPeople({
   getPortraitStudio: () => portraitStudio,
   setPortraitStudio: (p) => { portraitStudio = p; }
 });
-const { npcRoomLabel, npcCharacterByProfile, cachedNpcPhoto, renderNpcPhoto, npcPeopleList, addNpcSkill, removeNpcSkill } = people;
+const { npcRoomLabel, npcCharacterByProfile, cachedNpcPhoto, renderNpcPhoto, renderNpcLiveFrame, npcPeopleList, addNpcSkill, removeNpcSkill } = people;
 const {
   dialoguePointBlocked: _dialoguePointBlocked,
   dialogueSegmentBlocked: _dialogueSegmentBlocked,
@@ -159,7 +160,8 @@ const ui = new UI({
   onTour: () => { if (cam.mode === 'tour') exitTour(false); else startGuidedTour(0); },
   onTourPrev: () => tourGo(-1),
   onTourNext: () => tourGo(1),
-  onTourExit: () => exitTour(true)
+  onTourExit: () => exitTour(true),
+  onReviewDesk: () => { if (reviewDesk) reviewDesk.open(); }
 });
 ui.setupIdentityNav(IDENTITIES);
 ui.setIdentity(getIdentity('startup'), 'all');
@@ -189,6 +191,16 @@ boardUI = new BoardPanel({
     return boardProcessData(item, { log: false });
   },
   getData: (item) => boardProcessData(item, { log: false })
+});
+reviewDesk = new ReviewDesk({
+  getCast: () => npcPeopleList().map((p) => ({
+    id: p.id, name: p.name, job: p.job, profession: p.profession, room: p.room,
+    model: p.model || (p.persona && p.persona.model) || null
+  })),
+  getCachedPhoto: (profileId) => cachedNpcPhoto(profileId),
+  renderPhoto: (profileId) => renderNpcPhoto(profileId),
+  renderLive: (profileId) => renderNpcLiveFrame(profileId),
+  onOpen: () => { try { keys.clear(); } catch (e) { /* noop */ } if (cam.mode === 'screen' || (boardUI && boardUI.isOpen())) closeBoardFocus(); }
 });
 ui.setLoading(0.02, 'Preparing the room');
 
@@ -2903,6 +2915,9 @@ window.ONE_ROOM = {
   get people() { return npcPeopleList().map((p) => ({ id: p.id, name: p.name, job: p.job, profession: p.profession, room: p.room, level: p.level, status: p.status, skills: p.skills.slice(), customSkills: p.customSkills.slice() })); },
   openPeople: () => { if (peopleUI) peopleUI.open(); return !!(peopleUI && peopleUI.isOpen()); },
   closePeople: () => { if (peopleUI) peopleUI.close(); return false; },
+  openReviewDesk: () => { if (reviewDesk) reviewDesk.open(); return !!(reviewDesk && reviewDesk.isOpen()); },
+  closeReviewDesk: () => { if (reviewDesk) reviewDesk.close(); return false; },
+  get reviewDesk() { return reviewDesk ? reviewDesk.snapshot() : null; },
   addNpcSkill: (profileId, skill) => addNpcSkill(profileId, skill),
   removeNpcSkill: (profileId, skill) => removeNpcSkill(profileId, skill),
   inspectEmployee: (nameOrId) => {

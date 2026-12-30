@@ -27,6 +27,7 @@ export class PortraitStudio {
     this.current = null;
     this.canvas2d = null;
     this.cache = new Map();
+    this.liveCache = new Map();
     this.unavailable = false;
   }
 
@@ -167,10 +168,89 @@ export class PortraitStudio {
     }
   }
 
-  clear() { this.cache.clear(); }
+  /* Wide 1.2 m framing capture of the same employee, used by the blind identity
+     review desk as the "live" side: head, shoulders and torso against a cooler
+     room-like backdrop (deliberately different from the head-and-shoulders
+     People studio photo so matching them is a real identity test). */
+  liveFrameFor(ch, clips) {
+    if (!ch || !ch.model || !ch.group || !clips) return null;
+    const key = 'live|' + this._key(ch);
+    if (this.liveCache.has(key)) return this.liveCache.get(key);
+    if (!this._ensure()) return null;
+    let root = null, model = null, mixer = null;
+    try {
+      root = new THREE.Group();
+      root.scale.copy(ch.group.scale);
+      model = cloneSkeleton(ch.model);
+      root.add(model);
+      this.scene.add(root);
+      const clip = clips['Idle' + (ch.clipSet || 'M')] || clips.IdleM || clips.IdleF || null;
+      if (clip) {
+        mixer = new THREE.AnimationMixer(model);
+        const action = mixer.clipAction(clip);
+        action.play();
+        mixer.setTime(0.31);
+      }
+      model.traverse((o) => {
+        if (o.isSkinnedMesh) {
+          o.frustumCulled = false;
+          if (o.morphTargetInfluences) o.morphTargetInfluences.fill(0);
+        }
+      });
+      root.updateMatrixWorld(true);
+      const personaAll = Object.assign({}, (ch.profile && ch.profile.persona) || {}, ch.persona || {});
+      const bodyH = Number(ch.height) > 0.9 ? Number(ch.height) : (Number(personaAll.height) || 1.75);
+      const windowH = 1.2; // 1.2 m vertical framing
+      const top = bodyH + bodyH * 0.055;
+      const targetY = Math.max(windowH / 2 - 0.2, top - windowH / 2);
+      const dist = (windowH / 2) / Math.tan((this.camera.fov / 2) * Math.PI / 180);
+      this.camera.position.set(0, targetY + 0.06, dist);
+      this.camera.lookAt(0, targetY, 0);
+      this.camera.updateProjectionMatrix();
+      this.renderer.render(this.scene, this.camera);
+
+      const ctx = this.canvas2d.getContext('2d');
+      const accent = safeHex(personaAll.accent, '#c8a46f');
+      const bg = ctx.createLinearGradient(0, 0, 0, SIZE);
+      bg.addColorStop(0, '#2c3644');
+      bg.addColorStop(0.70, '#1b2330');
+      bg.addColorStop(0.71, '#121821');
+      bg.addColorStop(1, '#0a0e14');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, SIZE, SIZE);
+      const glow = ctx.createRadialGradient(SIZE * 0.5, SIZE * 0.3, 8, SIZE * 0.5, SIZE * 0.46, SIZE * 0.82);
+      glow.addColorStop(0, rgba(accent, 0.26));
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, SIZE, SIZE);
+      ctx.drawImage(this.renderer.domElement, 0, 0, SIZE, SIZE);
+      const vig = ctx.createRadialGradient(SIZE * 0.5, SIZE * 0.5, SIZE * 0.34, SIZE * 0.5, SIZE * 0.5, SIZE * 0.8);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, 'rgba(4,6,10,0.35)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, SIZE, SIZE);
+      const url = this.canvas2d.toDataURL('image/jpeg', 0.88);
+      this.liveCache.set(key, url);
+      return url;
+    } catch (e) {
+      return null;
+    } finally {
+      if (root) {
+        try {
+          if (mixer) mixer.stopAllAction();
+          const skels = new Set();
+          root.traverse((o) => { if (o.isSkinnedMesh && o.skeleton) skels.add(o.skeleton); });
+          for (const s of skels) if (s.boneTexture) { try { s.boneTexture.dispose(); } catch (e) { /* noop */ } }
+          this.scene.remove(root);
+        } catch (e) { /* noop */ }
+      }
+    }
+  }
+
+  clear() { this.cache.clear(); this.liveCache.clear(); }
 
   dispose() {
     try { if (this.renderer) this.renderer.dispose(); } catch (e) { /* noop */ }
-    this.renderer = null; this.scene = null; this.camera = null; this.cache.clear(); this.current = null;
+    this.renderer = null; this.scene = null; this.camera = null; this.cache.clear(); this.liveCache.clear(); this.current = null;
   }
 }
