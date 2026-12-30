@@ -40,6 +40,18 @@ export const FURNITURE_MODELS = {
     fitMode: 'seat',
     seatHeight: 0.495,
     seatZ: 0.02
+  },
+  productMonitorStand: {
+    url: 'assets/models/furniture/product-monitor-stand.glb',
+    name: 'Katana Stand 01',
+    author: 'Rico Cilliers (Poly Haven)',
+    source: 'https://polyhaven.com/a/katana_stand_01',
+    license: 'CC0',
+    scanSize: [0.296, 0.053, 0.182],
+    // Height fit: the scanned display stand (base + slotted uprights) is
+    // scaled uniformly to the monitor stand's neck height and width cap, with
+    // its base on the desk top and centred under the screen.
+    fitMode: 'height'
   }
 };
 
@@ -215,6 +227,23 @@ export function makeFurnitureInstance(name, fit = {}) {
   if (!entry || entry.state !== 'ready' || !entry.proto) return null;
   const def = FURNITURE_MODELS[name] || {};
   const b = entry.bounds;
+  if (def.fitMode === 'height') {
+    const targetH = fit.h || 0.2, maxW = fit.w || 0.3;
+    let s = targetH / Math.max(1e-4, b.size.y);
+    if (b.size.x * s > maxW) s = maxW / Math.max(1e-4, b.size.x);
+    const g = new THREE.Group();
+    g.name = 'ScannedModel:' + name;
+    const inst = entry.proto.clone(true);
+    inst.name = name + ':mesh';
+    inst.scale.setScalar(s);
+    inst.position.set(-b.center.x * s, -b.min.y * s, -b.center.z * s);
+    g.add(inst);
+    const fitOut = { mode: 'height', h: +(b.size.y * s).toFixed(3), w: +(b.size.x * s).toFixed(3) };
+    g.userData.furnitureModel = { model: name, triangles: entry.tris, draws: entry.draws, fit: fitOut };
+    stats.instances++;
+    stats.lastFit = { name, mode: 'height', h: fitOut.h, w: fitOut.w, scale: +s.toFixed(3) };
+    return g;
+  }
   if (def.fitMode === 'seat') {
     if (!entry.seat) return null;
     const s = entry.seat.scale;

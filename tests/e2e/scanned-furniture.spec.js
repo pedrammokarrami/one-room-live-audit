@@ -20,24 +20,31 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
     const rt = R.runtime;
     const model = R.furnitureModels.productDesk;
     const chairModel = R.furnitureModels.productChair;
+    const standModel = R.furnitureModels.productMonitorStand;
     R.switchInstant('startup', 'product');
     const THREE = await import('three');
     const scene = R.scene;
     scene.updateMatrixWorld(true);
     // The scanned meshes merge into one static batch per layout (their shared
     // material is tagged with the model name); the desk and chair groups keep
-    // their furnitureModel marker.
-    let merged = null, chairMerged = null;
-    let desks = 0, desksLoaded = 0, chairs = 0, chairsLoaded = 0;
+    // their furnitureModel marker and each monitor keeps its scannedStand flag.
+    let merged = null, chairMerged = null, standMerged = null;
+    let desks = 0, desksLoaded = 0, chairs = 0, chairsLoaded = 0, stands = 0, standsLoaded = 0;
     scene.traverse((o) => {
       if (o.isMesh && o.material && o.material.userData) {
-        if (o.material.userData.scannedFurniture === 'productDesk') merged = o;
-        if (o.material.userData.scannedFurniture === 'productChair') chairMerged = o;
+        const tag = o.material.userData.scannedFurniture;
+        if (tag === 'productDesk') merged = o;
+        if (tag === 'productChair') chairMerged = o;
+        if (tag === 'productMonitorStand') standMerged = o;
       }
       if (o.userData && o.userData.furnitureModel) {
         const name = o.userData.furnitureModel.name;
         if (name === 'productDesk') { desks++; if (o.userData.furnitureModel.loaded) desksLoaded++; }
         if (name === 'productChair') { chairs++; if (o.userData.furnitureModel.loaded) chairsLoaded++; }
+      }
+      if (o.userData && o.userData.scannedStand) {
+        stands++;
+        if (o.userData.scannedStand.loaded) standsLoaded++;
       }
     });
     const meshInfo = (m) => {
@@ -51,6 +58,7 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
     };
     const deskBox = meshInfo(merged);
     const chairBox = meshInfo(chairMerged);
+    const standBox = meshInfo(standMerged);
     const taskSeats = rt.seats.filter((s) => s.kind === 'deskTask').map((s) => ({
       y: +s.y.toFixed(3),
       family: s.geometry && s.geometry.family,
@@ -70,7 +78,8 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
       seated = rt.list.filter((c) => !c.isPlayer && c.seat && c.workstation && c.sm && c.sm.currentName === 'atStation').length;
     }
     return {
-      model, chairModel, deskBox, chairBox, desks, desksLoaded, chairs, chairsLoaded, taskSeats,
+      model, chairModel, standModel, deskBox, chairBox, standBox,
+      desks, desksLoaded, chairs, chairsLoaded, stands, standsLoaded, taskSeats,
       instances: R.furnitureModels.instances,
       workstations,
       seated,
@@ -119,6 +128,21 @@ test('scanned Product desk loads, fits the desk box and keeps the workstation ta
     expect(s.halfWidth).toBeCloseTo(0.265, 3);
     expect(s.depth).toBeCloseTo(0.51, 2);
   }
+  // Scanned monitor stand: one per monitor on the scanned desks (3 x 2 = 6),
+  // standing on the 0.75 m desk top below the screens.
+  expect(r.standModel.loaded).toBe(true);
+  expect(r.standModel.state).toBe('ready');
+  expect(r.standModel.error).toBe(null);
+  expect(r.standModel.license).toBe('CC0');
+  expect(r.standModel.triangles).toBeGreaterThan(1000);
+  expect(r.stands).toBe(6);
+  expect(r.standsLoaded).toBe(6);
+  expect(r.standBox, 'the scanned monitor stands merged into one static batch').toBeTruthy();
+  expect(r.standBox.box.minY).toBeGreaterThan(0.72);
+  expect(r.standBox.box.minY).toBeLessThan(0.78);
+  expect(r.standBox.box.maxY).toBeGreaterThan(0.95);
+  expect(r.standBox.box.maxY).toBeLessThan(1.15);
+  expect(r.standBox.tris).toBeGreaterThan(6 * 3000);
   expect(r.workstations.length).toBe(3);
   for (const w of r.workstations) {
     expect(w.deskTopY).toBeCloseTo(0.75, 2);
@@ -140,22 +164,28 @@ test('scanned Product desk and chair fall back to the procedural models when the
     R.switchInstant('startup', 'product');
     const model = R.furnitureModels.productDesk;
     const chairModel = R.furnitureModels.productChair;
-    let scanned = 0, desks = 0, desksLoaded = 0, chairs = 0, chairsLoaded = 0;
+    const standModel = R.furnitureModels.productMonitorStand;
+    let scanned = 0, desks = 0, desksLoaded = 0, chairs = 0, chairsLoaded = 0, stands = 0, standsLoaded = 0;
     R.scene.traverse((o) => {
       if (o.name && o.name.indexOf('ScannedModel:') === 0) scanned++;
       if (o.isMesh && o.material && o.material.userData) {
-        if (o.material.userData.scannedFurniture === 'productDesk' || o.material.userData.scannedFurniture === 'productChair') scanned++;
+        const tag = o.material.userData.scannedFurniture;
+        if (tag === 'productDesk' || tag === 'productChair' || tag === 'productMonitorStand') scanned++;
       }
       if (o.userData && o.userData.furnitureModel) {
         const name = o.userData.furnitureModel.name;
         if (name === 'productDesk') { desks++; if (o.userData.furnitureModel.loaded) desksLoaded++; }
         if (name === 'productChair') { chairs++; if (o.userData.furnitureModel.loaded) chairsLoaded++; }
       }
+      if (o.userData && o.userData.scannedStand) {
+        stands++;
+        if (o.userData.scannedStand.loaded) standsLoaded++;
+      }
     });
     R.simulate(3);
     return {
-      model, chairModel,
-      scanned, desks, desksLoaded, chairs, chairsLoaded,
+      model, chairModel, standModel,
+      scanned, desks, desksLoaded, chairs, chairsLoaded, stands, standsLoaded,
       workstations: R.runtime.workstations.length,
       seats: R.runtime.seats.filter((s) => s.kind === 'deskTask').length,
       keyboardY: R.runtime.workstations[0] && R.runtime.workstations[0].keyboard ? +R.runtime.workstations[0].keyboard.center.y.toFixed(3) : null,
@@ -170,11 +200,16 @@ test('scanned Product desk and chair fall back to the procedural models when the
   expect(r.chairModel.loaded).toBe(false);
   expect(r.chairModel.state).toBe('failed');
   expect(r.chairModel.error).toMatch(/404/);
+  expect(r.standModel.loaded).toBe(false);
+  expect(r.standModel.state).toBe('failed');
+  expect(r.standModel.error).toMatch(/404/);
   expect(r.scanned).toBe(0);
   expect(r.desks).toBe(3);
   expect(r.desksLoaded).toBe(0);
   expect(r.chairs).toBe(3);
   expect(r.chairsLoaded).toBe(0);
+  expect(r.stands).toBe(6);
+  expect(r.standsLoaded).toBe(0);
   expect(r.workstations).toBe(3);
   expect(r.seats).toBe(3);
   expect(r.keyboardY).toBeCloseTo(0.805, 2);

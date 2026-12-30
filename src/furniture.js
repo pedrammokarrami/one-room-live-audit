@@ -346,13 +346,13 @@ export function createFurnitureKit(mats, screenManager) {
       K.laptop(g, { x: 0, z: 0.12, y: h + 0.006, ry: 0.0, w: 0.36, spec: mkSpec(0, 'design'), screens: screensList, interaction: null });
     } else if (o.monitors === 1) {
       const mw = 0.84, mh = 0.48; const spec = mkSpec(0, 'design'); const item = screenManager.create(spec); if (screensList) screensList.push(item);
-      const mesh = K.screenPlane(g, { x: 0, y: h + mh / 2 + 0.26, z: -d * 0.18, w: mw, h: mh, item, interaction: mkInter(item, spec), stand: true, standBaseY: h });
+      const mesh = K.screenPlane(g, { x: 0, y: h + mh / 2 + 0.26, z: -d * 0.18, w: mw, h: mh, item, interaction: mkInter(item, spec), stand: true, standBaseY: h, scannedStand: o.scanned ? 'productMonitorStand' : null });
       if (mesh) mesh.userData.screenItem = item;
     } else if (o.monitors === 2) {
       const mw = 0.64, mh = 0.38;
       [-1, 1].forEach((s, idx) => {
         const spec = mkSpec(idx, idx === 0 ? 'design' : 'code'); const item = screenManager.create(spec); if (screensList) screensList.push(item);
-        const mesh = K.screenPlane(g, { x: s * 0.335, y: h + mh / 2 + 0.25, z: -d * 0.18, ry: -s * 0.12, w: mw, h: mh, item, interaction: mkInter(item, spec), stand: true, standBaseY: h });
+        const mesh = K.screenPlane(g, { x: s * 0.335, y: h + mh / 2 + 0.25, z: -d * 0.18, ry: -s * 0.12, w: mw, h: mh, item, interaction: mkInter(item, spec), stand: true, standBaseY: h, scannedStand: o.scanned ? 'productMonitorStand' : null });
         if (mesh) mesh.userData.screenItem = item;
       });
     }
@@ -407,12 +407,23 @@ export function createFurnitureKit(mats, screenManager) {
       const baseY = (o.standBaseY !== undefined) ? o.standBaseY : y - h / 2 - 0.24;
       // Coordinates below are in this group's local space (origin = screen centre).
       const baseLocal = baseY - y + 0.008;
-      const neckBottom = baseLocal + 0.018;
       const neckTop = -h / 2 + 0.035;
-      const neckH = Math.max(0.06, neckTop - neckBottom);
-      const neckCY = neckBottom + neckH / 2;
-      K.add(g, K.rbox(0.065, neckH, 0.04, 0.012, mats.screenBezel, true, true), 0, neckCY, -0.045);
-      K.add(g, K.rbox(0.26, 0.016, 0.18, 0.008, mats.screenBezel, true, true), 0, baseLocal, 0.0);
+      // Scanned CC0 monitor stand (ticket 5662894e): when the named model is
+      // loaded it replaces the primitive neck and base plate, height-fitted to
+      // the same stand span with its base on the desk top under the screen.
+      const scanBase = baseLocal - 0.008;
+      const standScan = o.scannedStand ? makeFurnitureInstance(o.scannedStand, { w: 0.3, h: Math.max(0.1, neckTop - scanBase) }) : null;
+      if (o.scannedStand) g.userData.scannedStand = { name: o.scannedStand, loaded: !!standScan };
+      if (standScan) {
+        standScan.position.set(0, scanBase, -0.02);
+        g.add(standScan);
+      } else {
+        const neckBottom = baseLocal + 0.018;
+        const neckH = Math.max(0.06, neckTop - neckBottom);
+        const neckCY = neckBottom + neckH / 2;
+        K.add(g, K.rbox(0.065, neckH, 0.04, 0.012, mats.screenBezel, true, true), 0, neckCY, -0.045);
+        K.add(g, K.rbox(0.26, 0.016, 0.18, 0.008, mats.screenBezel, true, true), 0, baseLocal, 0.0);
+      }
     }
     if (o.led) { const led = K.add(g, K.box(0.014, 0.014, 0.008, K.glowMat('#7dffb2')), w / 2 - 0.03, -h / 2 - 0.006, 0.02, 0, 0, 0, false); led.castShadow = false; }
     g.userData.screen = screen; g.userData.screenItem = o.item || null;
