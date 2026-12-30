@@ -1,0 +1,34 @@
+{
+  "asset": "dining_chair_02",
+  "name": "Dining Chair 02",
+  "author": "James Ray Cock (Poly Haven)",
+  "source": "https://polyhaven.com/a/dining_chair_02",
+  "api": "https://api.polyhaven.com/files/dining_chair_02",
+  "license": "CC0",
+  "licenseUrl": "https://polyhaven.com/license",
+  "dimensionsMm": [
+    434,
+    576,
+    973
+  ],
+  "resolution": "1k",
+  "tool": "gltfpack -cc -kn -km -si 0.55 (meshoptimizer)",
+  "simplify": 0.55,
+  "file": "product-chair.glb",
+  "bytes": 449280,
+  "gzipBytes": 433467,
+  "sha256": "bb3355bd08f4c2e36dbf9456897a44df5a4ca54c03fdee594216d778884cc366",
+  "triangles": 12107,
+  "meshes": 1,
+  "materials": 1,
+  "images": 3,
+  "extensionsUsed": [
+    "KHR_mesh_quantization",
+    "EXT_meshopt_compression",
+    "KHR_texture_transform"
+  ],
+  "validation": {
+    "ok": true,
+    "failures": []
+  }
+}
