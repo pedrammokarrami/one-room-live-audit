@@ -39,6 +39,16 @@ import { FaceRig } from './face-rig.js';
 const ROOT = 'assets/rocketbox/';
 const GLB_ROOT = 'assets/metahuman/';
 const BASIS_PATH = 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/libs/basis/';
+// Compact animation clip pack (ticket ec823052): built by
+// tools/build-clip-pack.mjs and preferred over the 32 Rocketbox FBX files.
+const CLIP_PACK_URL = 'assets/anim-pack/rocketbox-clips.v1.pack.gz';
+const CLIP_PACK_FORMAT = 'one-room-clip-pack';
+const CLIP_PACK_VERSION = 1;
+// IndexedDB cache version of the adapted tracks. The GLB cast moves to 2 so a
+// v1 record (written before the clip pack, with the minified constructor name
+// in `type`) is refreshed; the FBX fallback path keeps version 1.
+const CLIP_CACHE_VERSION_GLB = 2;
+const CLIP_CACHE_VERSION_FBX = 1;
 const NATIVE = 0.01;             // FBX centimetres -> metres
 const CHARS = [
   'Business_Male_01', 'Business_Male_02', 'Business_Male_03', 'Business_Male_04', 'Business_Male_05', 'Business_Male_06',
@@ -293,7 +303,10 @@ function serializeClip(clip) {
     duration: clip.duration,
     tracks: clip.tracks.map((tr) => ({
       name: tr.name,
-      type: tr.constructor && tr.constructor.name ? tr.constructor.name : 'VectorKeyframeTrack',
+      // The production three build minifies constructor names, so decide the
+      // track type from the data as well as the name: four values per key is
+      // a quaternion, three a vector.
+      type: (/\.quaternion$/.test(tr.name) || tr.values.length === tr.times.length * 4) ? 'QuaternionKeyframeTrack' : 'VectorKeyframeTrack',
       times: tr.times.buffer.slice(tr.times.byteOffset, tr.times.byteOffset + tr.times.byteLength),
       values: tr.values.buffer.slice(tr.values.byteOffset, tr.values.byteOffset + tr.values.byteLength)
     }))
@@ -301,10 +314,89 @@ function serializeClip(clip) {
 }
 function deserializeClip(obj) {
   const tracks = obj.tracks.map((t) => {
-    const Ctor = t.type === 'QuaternionKeyframeTrack' ? THREE.QuaternionKeyframeTrack : THREE.VectorKeyframeTrack;
-    return new Ctor(t.name, new Float32Array(t.times), new Float32Array(t.values));
+    const times = new Float32Array(t.times), values = new Float32Array(t.values);
+    const isQuat = t.type === 'QuaternionKeyframeTrack' || /\.quaternion$/.test(t.name) || values.length === times.length * 4;
+    const Ctor = isQuat ? THREE.QuaternionKeyframeTrack : THREE.VectorKeyframeTrack;
+    return new Ctor(t.name, times, values);
   });
   return new THREE.AnimationClip(obj.name, obj.duration, tracks);
+}
+
+/* ---------- compact clip pack (assets/anim-pack) ---------- */
+async function fetchClipPack(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('clip pack HTTP ' + res.status);
+  const buffer = await res.arrayBuffer();
+  const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+  // Served as a raw .gz file; a host that sends Content-Encoding: gzip has
+  // already inflated it, so decode only when the gzip magic is present.
+  if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('gzip DecompressionStream unavailable');
+    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).arrayBuffer();
+  }
+  return buffer;
+}
+
+/* Decode a pack into AnimationClips. Layout: uint32 LE header length | JSON
+   manifest padded to 4 bytes | typed binary blob. Quaternion tracks are int16
+   scaled by 32767 (q16), positions and times are Float32, constant tracks hold
+   two equal keys, and the moving tracks of a clip may share one times array.
+   Any inconsistency throws so the caller falls back to the FBX path. */
+function decodeClipPack(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 8) throw new Error('clip pack too small');
+  const headerBytes = new DataView(buffer).getUint32(0, true);
+  if (!headerBytes || headerBytes % 4 !== 0 || 4 + headerBytes > buffer.byteLength) throw new Error('clip pack header out of range');
+  const manifest = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerBytes)));
+  if (!manifest || manifest.format !== CLIP_PACK_FORMAT || manifest.version !== CLIP_PACK_VERSION) throw new Error('clip pack format ' + (manifest && manifest.format));
+  if (!Array.isArray(manifest.clips) || !manifest.clips.length) throw new Error('clip pack has no clips');
+  const dataStart = 4 + headerBytes;
+  if (dataStart + (manifest.binaryBytes || 0) > buffer.byteLength) throw new Error('clip pack truncated');
+  const float32 = (meta, what) => {
+    if (!meta || !(meta.count > 0)) throw new Error('clip pack missing ' + what);
+    const at = dataStart + meta.offset;
+    if (at % 4 !== 0 || at + meta.count * 4 > buffer.byteLength) throw new Error('clip pack ' + what + ' out of range');
+    return new Float32Array(buffer, at, meta.count);
+  };
+  const int16 = (meta, what) => {
+    if (!meta || !(meta.count > 0)) throw new Error('clip pack missing ' + what);
+    const at = dataStart + meta.offset;
+    if (at % 2 !== 0 || at + meta.count * 2 > buffer.byteLength) throw new Error('clip pack ' + what + ' out of range');
+    return new Int16Array(buffer, at, meta.count);
+  };
+  const clips = {};
+  for (const c of manifest.clips) {
+    if (!c || !c.key || !(c.duration > 0) || !Array.isArray(c.tracks) || !c.tracks.length) throw new Error('clip pack bad clip ' + (c && c.key));
+    const shared = c.sharedTimes ? new Float32Array(float32(c.sharedTimes, c.key + ' shared times')) : null;
+    const tracks = [];
+    for (const t of c.tracks) {
+      if (!t || !t.name) throw new Error('clip pack bad track in ' + c.key);
+      const quat = /\.quaternion$/.test(t.name);
+      if (!quat && !/\.position$/.test(t.name)) throw new Error('clip pack unexpected track ' + t.name + ' in ' + c.key);
+      const dim = quat ? 4 : 3;
+      const times = t.times ? new Float32Array(float32(t.times, c.key + ' ' + t.name + ' times')) : shared;
+      if (!times || times.length < 2) throw new Error('clip pack missing times for ' + c.key + ' ' + t.name);
+      if (t.values.count !== times.length * dim) throw new Error('clip pack key count mismatch on ' + c.key + ' ' + t.name);
+      if (quat) {
+        if (t.encoding !== 'q16') throw new Error('clip pack quaternion encoding ' + t.encoding + ' on ' + c.key + ' ' + t.name);
+        const raw = int16(t.values, c.key + ' ' + t.name + ' values');
+        const values = new Float32Array(raw.length);
+        for (let i = 0; i < raw.length; i++) values[i] = raw[i] / 32767;
+        tracks.push(new THREE.QuaternionKeyframeTrack(t.name, times, values));
+      } else {
+        if (t.encoding !== 'f32') throw new Error('clip pack position encoding ' + t.encoding + ' on ' + c.key + ' ' + t.name);
+        const values = new Float32Array(float32(t.values, c.key + ' ' + t.name + ' values'));
+        tracks.push(new THREE.VectorKeyframeTrack(t.name, times, values));
+      }
+    }
+    clips[c.key] = new THREE.AnimationClip(c.key, c.duration, tracks);
+  }
+  return {
+    clips,
+    clipMetrics: manifest.clipMetrics || {},
+    walkSpeeds: manifest.walkSpeeds || null,
+    runSpeeds: manifest.runSpeeds || null
+  };
 }
 
 export class RocketboxCast {
@@ -324,6 +416,8 @@ export class RocketboxCast {
     this.walkSpeeds = { M: 1.2, F: 1.2 };
     this.runSpeeds = { M: 2.4, F: 2.4 };
     this.clipMetrics = {};
+    this.clipSource = 'pending';
+    this.clipPackError = null;
     this.detailProtos = new Map();
     this.heroDetail = { name: 'Business_Female_02', levels: { high: 'business-female-02.glb', mid: 'business-female-02_lod1.glb', low: 'business-female-02_lod2.glb' } };
     this.walkSpeed = 1.2;
@@ -406,7 +500,8 @@ export class RocketboxCast {
     this.ready = true;
     return {
       height: +this.baseHeight.toFixed(3), clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length,
-      format: 'metahuman-glb', tier: this.tier, triangles: this.stats.triangles, morphTargets: morphMax, animationMode: this.animationMode
+      format: 'metahuman-glb', tier: this.tier, triangles: this.stats.triangles, morphTargets: morphMax, animationMode: this.animationMode,
+      clipSource: this.clipSource, clipPackError: this.clipPackError
     };
   }
 
@@ -487,17 +582,20 @@ export class RocketboxCast {
     }
     this.stats = { format: 'fbx', tier: 'fbx', chars: this.protos.length, triangles: 0, morphs: 0 };
     this.ready = true;
-    return { height: this.baseHeight, clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length, format: 'rocketbox-fbx' };
+    return { height: this.baseHeight, clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length, format: 'rocketbox-fbx', clipSource: this.clipSource };
   }
 
   /* Shared Rocketbox animation import for both character formats. */
   async _loadClips(load, boneNames, tick, glb) {
     const { entries, urls } = clipFiles();
-    const cacheKey = 'clips-v1:' + (glb ? 'glb' : 'fbx') + ':' + (glb ? this.tier : 'fbx');
+    const cacheVersion = glb ? CLIP_CACHE_VERSION_GLB : CLIP_CACHE_VERSION_FBX;
+    const cacheKey = glb
+      ? ('clips-v' + cacheVersion + ':glb:' + this.tier)
+      : ('clips-v' + cacheVersion + ':fbx:fbx');
     let restored = false;
     try {
       const record = await clipCacheTx('readonly', (store) => store.get(cacheKey));
-      if (record && record.version === 1 && record.clips) {
+      if (record && record.version === cacheVersion && record.clips) {
         for (const [k, v] of Object.entries(record.clips)) this.clips[k] = deserializeClip(v);
         if (record.clipMetrics) this.clipMetrics = record.clipMetrics;
         if (record.walkSpeeds) this.walkSpeeds = record.walkSpeeds;
@@ -506,11 +604,37 @@ export class RocketboxCast {
       }
     } catch (e) { restored = false; }
     if (restored) {
+      this.clipSource = 'cache';
       let n = 0;
       for (const _u of urls) { n++; tick('Loading motion clips ' + n + '/' + urls.length + ' (cached)'); }
       this.walkSpeed = (this.walkSpeeds.M + this.walkSpeeds.F) / 2;
       this.runSpeed = (this.runSpeeds.M + this.runSpeeds.F) / 2;
       return;
+    }
+    if (glb) {
+      // The compact clip pack replaces the 32 FBX files (about 80 MB of
+      // download and parsing) with one ~7.5 MB gzip file. Any failure keeps
+      // the FBX path below exactly as it was.
+      try {
+        const pack = decodeClipPack(await fetchClipPack(CLIP_PACK_URL));
+        this.clips = pack.clips;
+        this.clipMetrics = pack.clipMetrics;
+        if (pack.walkSpeeds) this.walkSpeeds = pack.walkSpeeds;
+        if (pack.runSpeeds) this.runSpeeds = pack.runSpeeds;
+        this.walkSpeed = (this.walkSpeeds.M + this.walkSpeeds.F) / 2;
+        this.runSpeed = (this.runSpeeds.M + this.runSpeeds.F) / 2;
+        this.clipSource = 'pack';
+        let n = 0;
+        for (const _u of urls) { n++; tick('Loading motion clips ' + n + '/' + urls.length + ' (pack)'); }
+        await this._writeClipCache(cacheKey, cacheVersion);
+        return;
+      } catch (e) {
+        this.clipPackError = e && e.message ? e.message : String(e);
+        this.clips = {};
+        this.clipMetrics = {};
+        this.walkSpeeds = { M: 1.2, F: 1.2 };
+        this.runSpeeds = { M: 2.4, F: 2.4 };
+      }
     }
     const byUrl = new Map();
     for (const e of entries) {
@@ -578,10 +702,15 @@ export class RocketboxCast {
       clipDone++;
       tick('Loading motion clips ' + clipDone + '/' + urls.length);
     });
+    this.clipSource = 'fbx';
     this.walkSpeed = (this.walkSpeeds.M + this.walkSpeeds.F) / 2;
     this.runSpeed = (this.runSpeeds.M + this.runSpeeds.F) / 2;
+    await this._writeClipCache(cacheKey, cacheVersion);
+  }
+
+  async _writeClipCache(cacheKey, version) {
     try {
-      const pack = { version: 1, clips: {}, clipMetrics: this.clipMetrics, walkSpeeds: this.walkSpeeds, runSpeeds: this.runSpeeds };
+      const pack = { version, clips: {}, clipMetrics: this.clipMetrics, walkSpeeds: this.walkSpeeds, runSpeeds: this.runSpeeds };
       for (const [k, clip] of Object.entries(this.clips)) pack.clips[k] = serializeClip(clip);
       await clipCacheTx('readwrite', (store) => store.put(pack, cacheKey));
     } catch (e) { /* cache is an optimisation only */ }

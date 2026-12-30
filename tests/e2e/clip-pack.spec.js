@@ -1,0 +1,139 @@
+import { test, expect } from '@playwright/test';
+import { boot } from './helpers.js';
+
+/* Compact animation clip pack loader (ticket ec823052).
+
+   The GLB cast now fetches one gzipped clip pack instead of the 32 Rocketbox
+   FBX files: the decoded clips keep the same 34 names, durations, track types
+   and root motion, and the adapted tracks are cached in IndexedDB under the
+   bumped v2 key. When the pack is missing or invalid the loader falls back to
+   the unchanged FBX path. */
+test.describe.configure({ mode: 'serial' });
+
+const LOGICAL = ['Idle', 'Type', 'Walk', 'Run', 'StartWalk', 'StopWalk', 'Sit', 'StandUp', 'SitIdle', 'SitIdleTable', 'SitType', 'Talk', 'Listen', 'Present', 'Interact', 'TurnLeft', 'TurnRight'];
+const EXPECTED_KEYS = LOGICAL.flatMap((l) => [l + 'M', l + 'F']).sort();
+
+test('clip pack: first boot loads all 34 clips from the compact pack and caches them under v2', async ({ page }) => {
+  test.setTimeout(900000);
+  const errors = await boot(page, 'low');
+  expect(errors).toEqual([]);
+  const r = await page.evaluate(async () => {
+    const R = window.ONE_ROOM;
+    const C = R.characters, rb = C.rb;
+    const rootRange = (clip, name) => {
+      const tr = clip.tracks.find((t) => t.name === name);
+      if (!tr) return null;
+      let min = Infinity, max = -Infinity, xz = 0;
+      for (let i = 0; i + 2 < tr.values.length; i += 3) {
+        const y = tr.values[i + 1];
+        if (y < min) min = y;
+        if (y > max) max = y;
+        xz = Math.max(xz, Math.abs(tr.values[i]), Math.abs(tr.values[i + 2]));
+      }
+      return { min, max, xz };
+    };
+    const durations = {};
+    for (const k of ['IdleM', 'TalkF', 'SitIdleM', 'WalkM', 'RunF', 'TurnLeftF']) durations[k] = +C.clips[k].duration.toFixed(3);
+    let tracks = 0, quatTracks = 0, badTracks = 0;
+    for (const clip of Object.values(C.clips)) {
+      for (const tr of clip.tracks) {
+        tracks++;
+        const size = tr.getValueSize();
+        if (size === 4) quatTracks++;
+        if (size !== 3 && size !== 4) badTracks++;
+        if (tr.values.length !== tr.times.length * size) badTracks++;
+      }
+    }
+    const cache = await new Promise((resolve) => {
+      const req = indexedDB.open('oneRoomAssets', 1);
+      req.onupgradeneeded = () => { try { req.result.createObjectStore('clips'); } catch (e) { /* exists */ } };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('clips')) { resolve([]); return; }
+        const cur = db.transaction('clips', 'readonly').objectStore('clips').openCursor();
+        const out = [];
+        cur.onsuccess = () => {
+          const c = cur.result;
+          if (c) {
+            out.push({ key: String(c.key), version: c.value && c.value.version, clips: c.value && c.value.clips ? Object.keys(c.value.clips).length : 0 });
+            c.continue();
+          } else resolve(out);
+        };
+        cur.onerror = () => resolve(out);
+      };
+      req.onerror = () => resolve([]);
+    });
+    const res = performance.getEntriesByType('resource');
+    const pack = res.find((e) => /rocketbox-clips\.v1\.pack\.gz/.test(e.name));
+    return {
+      clipSource: rb.clipSource,
+      castClipSource: R.charactersInfo.cast.clipSource,
+      clipPackError: rb.clipPackError,
+      clips: Object.keys(C.clips).sort(),
+      durations,
+      tracks, quatTracks, badTracks,
+      walkRoot: rootRange(C.clips.WalkM, 'Bip01.position'),
+      sitRoot: rootRange(C.clips.SitIdleM, 'Bip01.position'),
+      sitRootHeights: rb.sitRoot,
+      walkSpeed: rb.walkSpeed, runSpeed: rb.runSpeed,
+      cache,
+      packBytes: pack ? (pack.transferSize || pack.encodedBodySize) : 0,
+      fbxRequests: res.filter((e) => /rocketbox\/anim\/.*\.fbx/.test(e.name)).length,
+      errors: R.errors
+    };
+  });
+  expect(r.errors).toEqual([]);
+  expect(r.clipSource).toBe('pack');
+  expect(r.castClipSource).toBe('pack');
+  expect(r.clipPackError).toBe(null);
+  expect(r.clips).toEqual(EXPECTED_KEYS);
+  expect(r.fbxRequests, 'no FBX animation file is fetched when the pack loads').toBe(0);
+  expect(r.packBytes).toBeGreaterThan(1000000);
+  expect(r.packBytes, 'first-boot clip transfer stays under 10 MB').toBeLessThan(10 * 1024 * 1024);
+  expect(r.durations.IdleM).toBeCloseTo(11.667, 2);
+  expect(r.durations.TalkF).toBeCloseTo(27.333, 2);
+  expect(r.durations.SitIdleM).toBeCloseTo(36.1, 1);
+  expect(r.durations.WalkM).toBeCloseTo(1.2, 2);
+  expect(r.durations.RunF).toBeCloseTo(0.767, 2);
+  expect(r.durations.TurnLeftF).toBeCloseTo(2.333, 2);
+  expect(r.tracks).toBeGreaterThan(5000);
+  expect(r.quatTracks).toBeGreaterThan(2500);
+  expect(r.badTracks).toBe(0);
+  expect(r.walkRoot.xz).toBeLessThan(0.001);
+  expect(r.walkRoot.min).toBeGreaterThan(0.2);
+  expect(r.walkRoot.max).toBeLessThan(1.4);
+  expect(r.sitRoot.xz).toBeLessThan(0.001);
+  expect(r.sitRoot.min).toBeGreaterThan(0.2);
+  expect(r.sitRoot.max).toBeLessThan(1.2);
+  expect(Math.abs(r.sitRootHeights.M - 0.59)).toBeLessThan(0.05);
+  expect(Math.abs(r.sitRootHeights.F - 0.61)).toBeLessThan(0.05);
+  expect(r.walkSpeed).toBeGreaterThan(0);
+  expect(r.runSpeed).toBeGreaterThan(r.walkSpeed);
+  const v2 = r.cache.find((c) => /^clips-v2:glb:/.test(c.key));
+  expect(v2, 'the pack boot writes the v2 cache record: ' + JSON.stringify(r.cache)).toBeTruthy();
+  expect(v2.version).toBe(2);
+  expect(v2.clips).toBe(34);
+});
+
+test('clip pack: a missing pack falls back to the FBX loader with the same clips', async ({ page }) => {
+  test.setTimeout(900000);
+  await page.route('**/assets/anim-pack/*', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'missing' }));
+  const errors = await boot(page, 'low');
+  expect(errors).toEqual([]);
+  const r = await page.evaluate(() => {
+    const R = window.ONE_ROOM;
+    const C = R.characters;
+    return {
+      clipSource: C.rb.clipSource,
+      clipPackError: C.rb.clipPackError,
+      clips: Object.keys(C.clips).sort(),
+      walkSpeed: C.rb.walkSpeed,
+      errors: R.errors
+    };
+  });
+  expect(r.errors).toEqual([]);
+  expect(r.clipSource).toBe('fbx');
+  expect(r.clipPackError).toMatch(/404/);
+  expect(r.clips).toEqual(EXPECTED_KEYS);
+  expect(r.walkSpeed).toBeGreaterThan(0);
+});

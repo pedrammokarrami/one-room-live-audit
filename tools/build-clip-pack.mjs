@@ -7,9 +7,10 @@
      1. Starts the project's own static server (tools/serve.mjs).
      2. Boots the real app in headless Chromium (Playwright, SwiftShader)
         with quality=low so its existing character clip loader adapts the
-        Rocketbox FBX clips exactly as production does.
-     3. Reads the adapted clip record the loader has just written into
-        IndexedDB (`oneRoomAssets` / `clips`, key `clips-v1:glb:<tier>`)
+        Rocketbox clips exactly as production does.
+     3. Reads the adapted clip record in IndexedDB (`oneRoomAssets` / `clips`,
+        key `clips-v1:glb:<tier>` from the FBX path, or `clips-v2:glb:<tier>`
+        from a boot that already loaded the committed pack)
         and rewrites it as one compact binary pack:
           uint32 LE jsonLength | JSON manifest (4-byte padded) | Float32 blob
         Compaction (representative tracks, lossless for moving data):
