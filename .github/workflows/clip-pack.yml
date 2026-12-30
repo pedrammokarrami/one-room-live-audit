@@ -1,0 +1,41 @@
+name: Animation clip pack
+
+# Ticket 9d4a96d4 — builds the compact clip pack artifact from the Rocketbox FBX
+# clips using the app's own loader in headless Chromium. Build only: no runtime
+# loading changes and no commit push; download the artifact from the run page.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/build-clip-pack.mjs'
+      - '.github/workflows/clip-pack.yml'
+      - 'assets/rocketbox/anim/**'
+      - 'src/character/rocketbox.js'
+
+permissions:
+  contents: read
+
+jobs:
+  clip-pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Playwright
+        run: npm install --no-audit --no-fund
+      - name: Install Chromium (software WebGL)
+        run: npx playwright install --with-deps chromium
+      - name: Build compact clip pack
+        run: node tools/build-clip-pack.mjs --out-dir assets/anim-pack --name rocketbox-clips.v1
+      - name: Upload clip pack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocketbox-clip-pack
+          path: |
+            assets/anim-pack/rocketbox-clips.v1.pack.gz
+            assets/anim-pack/rocketbox-clips.v1.manifest.json
+          if-no-files-found: error
