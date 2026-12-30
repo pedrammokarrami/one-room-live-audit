@@ -1,8 +1,9 @@
 name: Scanned furniture model
 
-# Ticket da04aa75 — builds the scanned CC0 Product desk GLB from the official
-# Poly Haven files API and packs it with gltfpack (meshopt). Path-filtered on
-# the script, this workflow and package.json so its own commit does not loop.
+# Tickets da04aa75 / f0e35a42 — builds the scanned CC0 Product furniture GLBs
+# (desk, chair) from the official Poly Haven files API and packs them with
+# gltfpack (meshopt). Path-filtered on the script, this workflow and
+# package.json so its own commit does not loop.
 
 on:
   workflow_dispatch:
@@ -26,25 +27,27 @@ jobs:
           node-version: 20
       - name: Install gltfpack
         run: npm install --no-audit --no-fund
-      - name: Build the scanned Product desk GLB
+      - name: Build the scanned Product furniture GLBs
         run: node tools/build-furniture-model.mjs
-      - name: Upload furniture model artifact
+      - name: Upload furniture model artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: furniture-product-desk
+          name: furniture-product-pilot
           path: |
             assets/models/furniture/product-desk.glb
             assets/models/furniture/product-desk.manifest.json
+            assets/models/furniture/product-chair.glb
+            assets/models/furniture/product-chair.manifest.json
           if-no-files-found: error
-      - name: Commit the model when it changed
+      - name: Commit the models when they changed
         run: |
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add assets/models/furniture
           if git diff --cached --quiet; then
-            echo "furniture model unchanged"
+            echo "furniture models unchanged"
             exit 0
           fi
-          git commit -m "Build the scanned Product desk GLB"
+          git commit -m "Build the scanned Product furniture GLBs"
           git push origin "HEAD:${GITHUB_REF_NAME}"
