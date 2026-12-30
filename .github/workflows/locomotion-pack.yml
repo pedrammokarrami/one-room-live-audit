@@ -1,0 +1,51 @@
+name: Locomotion clip pack
+
+# Ticket ebfcba90 — builds the CC0 locomotion mocap clip pack (Quaternius
+# Universal Animation Library standard free pack, glTF mirror pinned to a
+# commit) retargeted to the Rocketbox Bip01 rig, gzipped into
+# assets/anim-pack/locomotion-clips.v1.pack (the publish host rejects .gz), and
+# commits the pack + manifest back to the branch when they changed so the
+# runtime loader can serve them. Path-filtered on the script, this workflow
+# and the target rig GLBs so its own commit does not loop.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/build-locomotion-pack.mjs'
+      - '.github/workflows/locomotion-pack.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  locomotion-pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build the locomotion mocap clip pack
+        run: node tools/build-locomotion-pack.mjs
+      - name: Upload clip pack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomotion-clip-pack
+          path: |
+            assets/anim-pack/locomotion-clips.v1.pack
+            assets/anim-pack/locomotion-clips.v1.manifest.json
+          if-no-files-found: error
+      - name: Commit clip pack when it changed
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/anim-pack/locomotion-clips.v1.pack assets/anim-pack/locomotion-clips.v1.manifest.json
+          if git diff --cached --quiet; then
+            echo "locomotion clip pack unchanged"
+            exit 0
+          fi
+          git commit -m "Build the locomotion mocap clip pack"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
