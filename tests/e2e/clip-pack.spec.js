@@ -16,7 +16,12 @@ const EXPECTED_KEYS = LOGICAL.flatMap((l) => [l + 'M', l + 'F']).sort();
 // 34 Rocketbox clips; the base IndexedDB cache record still stores 34 only.
 const LOCO_LOGICAL = ['WalkBack', 'StrafeLeft', 'StrafeRight', 'Jog', 'Sprint', 'Accel', 'Decel', 'Stumble', 'CrouchIdle', 'CrouchWalk', 'JumpStart', 'JumpAir', 'JumpLand'];
 const LOCO_KEYS = LOCO_LOGICAL.flatMap((l) => [l + 'M', l + 'F']).sort();
-const ALL_KEYS = EXPECTED_KEYS.concat(LOCO_KEYS).sort();
+// Derived interaction clips (ticket 740f7efd): built at load from cast clips,
+// never written into the base IndexedDB cache.
+const INTERACTION_KEYS = ['OpenDoor', 'CloseDoor', 'Wave', 'Point', 'Handshake', 'Hug', 'Phone', 'PickUp', 'PutDown', 'LeanWall']
+  .flatMap((l) => [l + 'M', l + 'F']).sort();
+const ALL_KEYS = EXPECTED_KEYS.concat(LOCO_KEYS, INTERACTION_KEYS).sort();
+const FBX_KEYS = EXPECTED_KEYS.concat(INTERACTION_KEYS).sort();
 
 test('clip pack: first boot loads all 60 clips from the compact packs and caches the 34 Rocketbox clips under v2', async ({ page }) => {
   test.setTimeout(900000);
@@ -155,6 +160,6 @@ test('clip pack: a missing pack falls back to the FBX loader with the same clips
   expect(r.clipPackError).toMatch(/404/);
   expect(r.locoSource).toBe('none');
   expect(r.locoPackError).toBeNull();
-  expect(r.clips).toEqual(EXPECTED_KEYS);
+  expect(r.clips).toEqual(FBX_KEYS);
   expect(r.walkSpeed).toBeGreaterThan(0);
 });

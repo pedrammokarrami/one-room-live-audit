@@ -2,11 +2,14 @@ import { test, expect } from '@playwright/test';
 
 /* Character Lab (ticket a0e06a5d): the opt-in rig/animation audit page.
    It loads the real Rocketbox PBR cast through RocketboxCast (KTX2 mobile
-   GLBs + compact clip packs), validates the 81-bone Bip01 rig, 175
-   blendshapes and skin weights, lists all 60 clips (34 Rocketbox + 26
-   locomotion, tickets ebfcba90) and plays any clip on any model. */
+   GLBs + compact clip packs + derived interaction clips), validates the
+   81-bone Bip01 rig, 175 blendshapes and skin weights, lists all 80 clips
+   (34 Rocketbox + 26 locomotion + 20 interaction, tickets ebfcba90 / 740f7efd)
+   and plays any clip on any model. */
 const LOCO_KEYS = ['Accel', 'CrouchIdle', 'CrouchWalk', 'Decel', 'Jog', 'JumpAir', 'JumpLand', 'JumpStart', 'Sprint', 'StrafeLeft', 'StrafeRight', 'Stumble', 'WalkBack']
   .flatMap((l) => [l + 'M', l + 'F']);
+const INTERACTION_KINDS = ['OpenDoor', 'CloseDoor', 'Wave', 'Point', 'Handshake', 'Hug', 'Phone', 'PickUp', 'PutDown', 'LeanWall'];
+const INTERACTION_KEYS = INTERACTION_KINDS.flatMap((l) => [l + 'M', l + 'F']);
 test('Character Lab: rig audit validates the Rocketbox cast and plays clips on any model', async ({ page }) => {
   test.setTimeout(600000);
   const pageErrors = [];
@@ -17,7 +20,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
 
   const r = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
-    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), snap: L.snapshot() };
+    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), snap: L.snapshot() };
   });
   expect(pageErrors.filter(Boolean)).toEqual([]);
   expect(r.info.format).toBe('metahuman-glb');
@@ -30,7 +33,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(r.audit.checks).toBeGreaterThanOrEqual(15);
   const byId = {};
   for (const row of r.audit.rows) byId[row.id] = row;
-  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15']) {
+  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17']) {
     expect(byId[id], id + ' row').toBeTruthy();
     expect(byId[id].status, id + ': ' + byId[id].detail).toBe('PASS');
   }
@@ -55,13 +58,19 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     expect(m.tris, m.name + ' triangles').toBeGreaterThan(2000);
     expect(m.skins, m.name + ' skinned meshes').toBeGreaterThanOrEqual(2);
   }
-  expect(r.clips.length).toBe(60);
+  expect(r.clips.length).toBe(80);
   for (const k of LOCO_KEYS) expect(r.clips.find((c) => c.key === k), k + ' clip row').toBeTruthy();
+  for (const k of INTERACTION_KEYS) expect(r.clips.find((c) => c.key === k), k + ' clip row').toBeTruthy();
   for (const c of r.clips) {
     expect(c.duration, c.key + ' duration').toBeGreaterThan(0.1);
     if (LOCO_KEYS.includes(c.key)) expect(c.tracks, c.key + ' tracks').toBeGreaterThanOrEqual(40);
     else expect(c.tracks, c.key + ' tracks').toBeGreaterThan(100);
   }
+  // Interactive derived clips are marked combined with their source slice.
+  const waveM = r.clips.find((c) => c.key === 'WaveM');
+  expect(waveM.derived).toBe(true);
+  expect(waveM.source).toMatch(/^combined · /);
+  expect(r.info.interactionClips).toBe(20);
   // Provenance is explicit: captured Quaternius clips vs derived (combined) ones.
   const jogM = r.clips.find((c) => c.key === 'JogM');
   expect(jogM.derived).toBe(false);
@@ -80,7 +89,17 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(await page.locator('#clAudit .cl-audit-row[data-cl-check="RIG-14"][data-cl-status="FAIL"]').count()).toBe(1);
   expect(await page.locator('#clAudit .cl-audit-row[data-cl-check="RIG-06"][data-cl-status="PASS"]').count()).toBe(1);
   expect(await page.locator('#clModels .cl-model-row').count()).toBe(10);
-  expect(await page.locator('#clClips .cl-clip-row').count()).toBe(60);
+  expect(await page.locator('#clClips .cl-clip-row').count()).toBe(80);
+  expect(await page.locator('#clInteract .cl-interact-row').count()).toBe(10);
+  expect(r.interactions.length).toBe(10);
+  for (const row of r.interactions) {
+    expect(row.available, row.kind + ' interaction clip').toBe(true);
+    expect(row.duration).toBeGreaterThan(0.3);
+  }
+  expect(Object.keys(r.specs).length).toBeGreaterThanOrEqual(12);
+  expect(r.specs.openDoor.anchorKind).toBe('doorHandle');
+  expect(r.specs.phone.anchorKind).toBe('selfHead');
+  expect(r.specs.handshake.contactTolerance).toBeLessThanOrEqual(0.05);
 
   // Playback: model swap, clip switch, mixer advance, speed, pause, skeleton overlay.
   const p = await page.evaluate(() => {
@@ -89,6 +108,10 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     const okClip = L.playClip('WalkF');
     const t0 = L.advance(0.3);
     const s1 = L.snapshot();
+    const okInter = L.playClip('WaveF');
+    const ti = L.advance(0.25);
+    const si = L.snapshot();
+    L.playClip('WalkF');
     L.setSpeed(2);
     const t2 = L.advance(0.25);
     L.setSkeleton(true);
@@ -98,7 +121,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     const pausedT = L.advance(0.4);
     const playing = L.setPlaying(true);
     const sEnd = L.snapshot();
-    return { okModel, okClip, t0, s1, t2, sk, stopped, pausedT, playing, sEnd, errors: L.errors.slice(0, 5) };
+    return { okModel, okClip, t0, s1, okInter, ti, si, t2, sk, stopped, pausedT, playing, sEnd, errors: L.errors.slice(0, 5) };
   });
   expect(p.errors).toEqual([]);
   expect(p.okModel).toBe(true);
@@ -107,6 +130,9 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(p.s1.clip).toBe('WalkF');
   expect(p.s1.playing).toBe(true);
   expect(p.t0).toBeGreaterThan(0.25);
+  expect(p.okInter).toBe(true);
+  expect(p.si.clip).toBe('WaveF');
+  expect(Number.isFinite(p.ti)).toBe(true);
   expect(p.t2).toBeGreaterThan(p.t0 + 0.4);   // speed 2 doubles the mixer advance
   expect(p.sk.skeleton).toBe(true);
   expect(p.sk.skeletonVisible).toBe(true);

@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RocketboxCast } from '../character/rocketbox.js';
+import { INTERACTION_SPECS, INTERACTION_CLIPS } from '../character/interactions/smart-objects.js';
 
 const errors = [];
 function reportError(e) {
@@ -31,7 +32,7 @@ const ORBIT_DEFAULT = Object.assign({}, orbit);
 
 let renderer = null, scene = null, camera = null, canvas = null;
 let cast = null, char = null, skeletonHelper = null, castInfo = null;
-let auditData = null, modelRows = [], clipRows = [];
+let auditData = null, modelRows = [], clipRows = [], interactionRows = [];
 let lastT = 0, frameAcc = 0, frameCount = 0;
 
 const $ = (id) => document.getElementById(id);
@@ -288,6 +289,10 @@ function buildAudit() {
     trackTotal + ' tracks across ' + Object.keys(cast.clips).length + ' clips, ' + badNodes + ' unresolved node names' + (badNames.size ? ' (' + Array.from(badNames).join(', ') + ')' : ''));
   add('RIG-16', 'Rig ready for animation export', true,
     'Bip01 skeleton + 175 blendshapes + 10 GLBs; export to FBX/glTF and retargeting to MetaHuman/Mixamo needs a bake step (gap for the sourcing ticket)');
+  const interClips = INTERACTION_CLIPS.map((d) => d.clip);
+  const interPresent = interClips.filter((c) => cast.clips[c + 'M'] && cast.clips[c + 'F']);
+  add('RIG-17', 'Interaction clips and IK targets', interPresent.length === interClips.length && interClips.length >= 10,
+    interPresent.length + '/' + interClips.length + ' derived one-shot interaction clips × M/F (' + interClips.join(', ') + '); each spec registers its anchor kind, hand IK chain and contact tolerance');
 
   const pass = rows.filter((r) => r.status === 'PASS').length;
   const fail = rows.filter((r) => r.status !== 'PASS').length;
@@ -328,6 +333,23 @@ function buildClipInventory() {
   return out;
 }
 
+function buildInteractionRows() {
+  return INTERACTION_CLIPS.map((def) => {
+    const spec = INTERACTION_SPECS[def.kind] || {};
+    const clipKey = def.clip;
+    const present = !!(cast.clips[clipKey + 'M'] && cast.clips[clipKey + 'F']);
+    const clip = cast.clips[clipKey + 'M'] || null;
+    return {
+      kind: def.kind, label: spec.label || def.kind, clip: clipKey,
+      source: spec.source || def.source, available: present,
+      duration: clip ? +(clip.duration || 0).toFixed(3) : def.duration,
+      hand: spec.hand || '—', anchorKind: spec.anchorKind || '—',
+      contactTolerance: spec.contactTolerance ?? null, bodyTolerance: spec.bodyTolerance ?? null,
+      tracks: clip && clip.tracks ? clip.tracks.length : 0
+    };
+  });
+}
+
 function buildModelRows() {
   return cast.protos.map((p) => {
     const bones = collectBones(p.model);
@@ -355,6 +377,33 @@ function renderAudit() {
   host.innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
   const meta = byId('clAuditMeta');
   if (meta) meta.textContent = auditData.rows.length + ' checks · ' + auditData.pass + ' PASS · ' + auditData.fail + ' FAIL · ' + auditData.bones + ' bones · ' + auditData.morphs + ' blendshapes';
+}
+
+function renderInteractions() {
+  const host = byId('clInteract');
+  if (!host) return;
+  const head = '<tr><th>Interaction</th><th>Clip</th><th>Duration s</th><th>Hand</th><th>Anchor</th><th>Tolerance m</th><th>Body m</th><th>Play</th></tr>';
+  const rows = interactionRows.map((r) =>
+    '<tr class="cl-interact-row" data-cl-kind="' + esc(r.kind) + '">' +
+    '<td><b>' + esc(r.label) + '</b></td>' +
+    '<td>' + esc(r.clip) + (r.available ? '' : ' <span class="badge FAIL">missing</span>') + '</td>' +
+    '<td class="num">' + r.duration.toFixed(2) + '</td>' +
+    '<td>' + esc(r.hand) + '</td><td>' + esc(r.anchorKind) + '</td>' +
+    '<td class="num">' + (r.contactTolerance != null ? r.contactTolerance.toFixed(3) : '—') + '</td>' +
+    '<td class="num">' + (r.bodyTolerance != null ? r.bodyTolerance.toFixed(2) : '—') + '</td>' +
+    '<td class="cl-play-cell"><button class="lab-btn" type="button" data-cl-int-play="' + esc(r.kind) + '">Play</button></td></tr>').join('');
+  host.innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
+  const meta = byId('clInteractMeta');
+  if (meta) meta.textContent = interactionRows.length + ' interactions · ' + interactionRows.filter((r) => r.available).length + ' with derived clips · hand IK to registered anchors';
+  host.querySelectorAll('[data-cl-int-play]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.getAttribute('data-cl-int-play');
+      const row = interactionRows.find((r) => r.kind === kind);
+      if (!row) return;
+      const gender = (char && char.clipSet) || 'M';
+      playClip(row.clip + gender);
+    });
+  });
 }
 
 function renderModels() {
@@ -564,7 +613,8 @@ async function boot() {
   auditData = buildAudit();
   modelRows = buildModelRows();
   clipRows = buildClipInventory();
-  renderAudit(); renderModels(); renderClips(); renderControls();
+  interactionRows = buildInteractionRows();
+  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderControls();
   selectModel(cast.protos[0].name);
   setSpeed(1);
   syncPlayButton();
@@ -594,6 +644,8 @@ window.CHARACTER_LAB = {
   } : null,
   models: () => modelRows.slice(),
   clips: () => clipRows.slice(),
+  interactions: () => interactionRows.slice(),
+  interactionSpecs: () => Object.fromEntries(Object.entries(INTERACTION_SPECS).map(([k, s]) => [k, Object.assign({}, s)])),
   snapshot: () => ({
     ready: window.CHARACTER_LAB.ready,
     model: state.model, clip: state.clip, playing: state.playing, speed: state.speed,

@@ -88,7 +88,7 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 | 1. Project audit | **Done** — this document + `character-lab.html` | — |
 | 2. Rigging | **Mostly done** — 81-bone Bip01 rig, 15 finger bones/hand, toe bones, 24 face bones, 175 blendshapes, clean weights, 10 models share the skeleton; no authored IK helper bones (procedural IK) | IK/export bake step in `ebfcba90`/`7f4a5d66`; body-proportion presets already work via persona scale/build. |
 | 3. Locomotion | **Partial** — Idle/Walk/Jog/Run/Sprint blend space with stride warping, backward/strafe/crouch gaits, weighted StartWalk/Accel/StopWalk/Decel/Turn transitions, jump take-off/air/land and impact Stumble; 26 locomotion clips loaded from the CC0 mocap pack; foot plant covers every ground gait (jog/sprint/crouch/strafe/back) | No motion-matching pose database, slope/stairs gait or vertical jump physics → `740f7efd`/`8f63c4a9` follow-ups. |
-| 4. Environmental interaction | **Partial** — sitting/standing on seven seat kinds, desk keyboard/mouse contact, turning, dialogue gesture; anchors exist for seats and workstations | Doors, wall leans, pick-up/put-down, phone, wave, point, handshake, hug, carry, vehicle, smart-object layer → `740f7efd`. |
+| 4. Environmental interaction | **Partial** — smart-object layer with registered anchors (door handles, seat approach/exit, wall leans, desk props), derived one-shot clips + two-bone hand IK and measured contact/body/feet errors: doors open/close, wall lean, pickup/carry/put down, phone, wave, point, handshake, hug; existing seat system and desk keyboard/mouse contact preserved (`docs/INTERACTIONS.md`) | Authored bend-down/pickup clips and full interaction library for every prop type (doors, hug, phone, wave, point, handshake) → further content pass; door physics/nav blocking not enabled. |
 | 5. Facial animation | **Partial** — 175 blendshapes driven for blinking, gaze drift, personality and activity expression, timed viseme lip-sync in dialogue | Full 13-emotion preset set, micro-expressions, saccadic eye tracking targets, blink cadence checks → `a0ea733b`. |
 | 6. Speech & conversation | **Partial** — NPC↔NPC and player↔NPC dialogue, turn-taking, listening/speaking states, HRTF audio, voice variation, speech-timeline visemes | Gesture synchronisation to speech beats, emotion-based voice delivery beyond tone tags, interruption edge cases → covered inside `a0ea733b` and `2ec66f69`. |
 | 7. Intelligent NPC behaviour | **Partial** — NpcBrain needs, role/work states, deterministic work simulation, daily schedule | Utility-scored routine planner, danger/shelter/group reactions, interrupt & plan change → `2ec66f69`. |
@@ -134,12 +134,12 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 
 - Loads the real cast through `RocketboxCast` (`format: glb`, `tier: mobile`, the same clip pack and fallback path as the room). No mock data.
 - Renders the **rig validation table** (16 checks, PASS/FAIL badges, evidence text) live from the loaded skeleton, morph dictionaries and skin-weight attributes; the current run reports **15 PASS / 1 FAIL (no authored IK helper bones)**.
-- Lists the **ten models** (GLB, gender, height, triangles, blendshapes, bones) and the **60 clips** (34 Rocketbox + 26 locomotion; duration, track count, root-motion Y range, source/derived label).
+- Lists the **ten models** (GLB, gender, height, triangles, blendshapes, bones), the **80 clips** (34 Rocketbox + 26 locomotion + 20 derived interaction slices; duration, track count, root-motion Y range, source/derived label) and the **10 contextual interaction specs** (clip, hand, anchor kind, contact/body tolerances, play button).
 - Plays any clip on any model with an orbit camera (drag to orbit, wheel to zoom), playback speed slider (0.1–2×), pause/play, skeleton overlay toggle and camera reset.
 - Exposes `window.CHARACTER_LAB` (`ready`, `info()`, `audit()`, `models()`, `clips()`, `snapshot()`, `selectModel(name)`, `playClip(key)`, `setPlaying`, `setSpeed`, `setSkeleton`, `setOrbit`, `advance(seconds)`, `errors`) for tests and automation.
 - Linked from the room's help sheet (**Character lab**) and `ONE_ROOM.openCharacterLab()`; never imported by `src/main.js`.
 - Covered by `tests/e2e/character-lab.spec.js` (rig audit rows, ten models, 60 clips, captured vs combined labels, model swap + clip playback + mixer advance + speed + pause + skeleton overlay, help-sheet link).
-- Live preview check (`character-lab.html?ci=1`): page READY with `info.format: metahuman-glb`, 10 chars, 81 bones, 60 clips (`locoSource: pack`), 6,912 tracks bound with 0 unresolved; audit **16 checks / 15 PASS / 1 FAIL** (`RIG-14` IK helper bones); `Business_Male_01` playing at ~60 FPS in the lab renderer, zero runtime errors.
+- Live preview check (`character-lab.html?ci=1`): page READY with `info.format: metahuman-glb`, 10 chars, 81 bones, 80 clips (`locoSource: pack`, 20 interaction clips), all tracks bound, audit **17 checks / 16 PASS / 1 FAIL** (`RIG-14` IK helper bones); zero runtime errors.
 
 ## 9. Why these systems were not replaced
 
@@ -151,7 +151,7 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 
 1. `ebfcba90` — done: licence-checked CC0 locomotion mocap clip pack + retarget build workflow.
 2. `7f4a5d66` — done: unified locomotion state set (`docs/LOCOMOTION.md`).
-3. `740f7efd` — contextual interactions with IK hand/body alignment.
+3. `740f7efd` — done: contextual smart-object interactions (`docs/INTERACTIONS.md`).
 4. `a0ea733b` — full facial expression & micro-animation system.
 5. `8f63c4a9` — hit reactions, stumble recovery and secondary-motion physics.
 6. `ee59505c` — crowd LOD, simulation budgeting and character variation.

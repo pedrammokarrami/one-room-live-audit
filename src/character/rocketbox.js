@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildInteractionClips } from './interactions/smart-objects.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
@@ -467,6 +468,7 @@ export class RocketboxCast {
     this.locoSource = 'pending';
     this.locoPackError = null;
     this.locoClipCount = 0;
+    this.interactionClipCount = 0;
     this.detailProtos = new Map();
     this.heroDetail = { name: 'Business_Female_02', levels: { high: 'business-female-02.glb', mid: 'business-female-02_lod1.glb', low: 'business-female-02_lod2.glb' } };
     this.walkSpeed = 1.2;
@@ -533,6 +535,7 @@ export class RocketboxCast {
     const loader = new FBXLoader();
     const load = (url) => loadFbxAsset(loader, url);
     await this._loadClips(load, boneNames, tick, true);
+    this._loadInteractionClips();
     this._finalizeLoadedClips(true);
     // The adapted Bip01.position values are already in metres.
     for (const g of ['M', 'F']) {
@@ -551,7 +554,8 @@ export class RocketboxCast {
       height: +this.baseHeight.toFixed(3), clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length,
       format: 'metahuman-glb', tier: this.tier, triangles: this.stats.triangles, morphTargets: morphMax, animationMode: this.animationMode,
       clipSource: this.clipSource, clipPackError: this.clipPackError,
-      locoSource: this.locoSource, locoPackError: this.locoPackError, locoClips: this.locoClipCount
+      locoSource: this.locoSource, locoPackError: this.locoPackError, locoClips: this.locoClipCount,
+      interactionClips: this.interactionClipCount
     };
   }
 
@@ -619,6 +623,7 @@ export class RocketboxCast {
     const boneNames = new Set();
     this.protos[0].model.traverse(o => { if (o.isBone) boneNames.add(o.name); });
     await this._loadClips(load, boneNames, tick, false);
+    this._loadInteractionClips();
     this._finalizeLoadedClips(false);
     // The seated pelvis height (m) the chair/table idle clips are authored at:
     // the runtime lifts the body onto a seat from this height.
@@ -632,7 +637,7 @@ export class RocketboxCast {
     }
     this.stats = { format: 'fbx', tier: 'fbx', chars: this.protos.length, triangles: 0, morphs: 0 };
     this.ready = true;
-    return { height: this.baseHeight, clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length, format: 'rocketbox-fbx', clipSource: this.clipSource };
+    return { height: this.baseHeight, clips: Object.keys(this.clips), bones: boneNames.size, chars: this.protos.length, format: 'rocketbox-fbx', clipSource: this.clipSource, interactionClips: this.interactionClipCount };
   }
 
   /* Shared Rocketbox animation import for both character formats. */
@@ -782,8 +787,21 @@ export class RocketboxCast {
     }
   }
 
-  async _writeClipCache(cacheKey, version) {
+  /* Derived one-shot interaction clips (ticket 740f7efd): built from slices
+     of the loaded cast clips and kept out of the IndexedDB base cache so the
+     compact pack rebuild still sees the 34 Rocketbox clips. */
+  _loadInteractionClips() {
     try {
+      const built = buildInteractionClips(this.clips);
+      let n = 0;
+      for (const [k, clip] of Object.entries(built)) { this.clips[k] = clip; n++; }
+      this.interactionClipCount = n;
+    } catch (e) {
+      this.interactionClipCount = 0;
+    }
+  }
+
+  async _writeClipCache(cacheKey, version) {    try {
       const pack = { version, clips: {}, clipMetrics: this.clipMetrics, walkSpeeds: this.walkSpeeds, runSpeeds: this.runSpeeds };
       for (const [k, clip] of Object.entries(this.clips)) pack.clips[k] = serializeClip(clip);
       await clipCacheTx('readwrite', (store) => store.put(pack, cacheKey));

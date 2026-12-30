@@ -226,13 +226,13 @@ export class LocomotionController {
 
   /* ---------------- playback ---------------- */
 
-  play(name, fade = 0.25) {
+  play(name, fade = 0.25, opts = null) {
     const state = this.resolveState(name);
-    if (this.current === state) return;
+    if (this.current === state && !(opts && opts.restart)) return;
     const next = this.clip(state);
     if (!next) return;
     const prev = this.current ? this.clip(this.current) : null;
-    const oneShot = ONE_SHOT_CLIPS.includes(state);
+    const oneShot = !!(opts && opts.oneShot) || ONE_SHOT_CLIPS.includes(state);
     const gaitState = LOCOMOTION_STATES[state];
     this._clearBlend();
     next.reset();
@@ -278,7 +278,8 @@ export class LocomotionController {
     if (oneShot) {
       const clip = next.getClip ? next.getClip() : null;
       this.oneShotTime = 0;
-      this.oneShotDuration = clip ? Math.min(clip.duration, ONE_SHOT_MAX[state] || clip.duration) : 1.0;
+      const maxDur = (opts && opts.duration) || ONE_SHOT_MAX[state] || (clip ? clip.duration : 1.0);
+      this.oneShotDuration = clip ? Math.min(clip.duration, maxDur) : maxDur;
     }
     if (LOCOMOTION_STATES[state] && LOCOMOTION_STATES[state].cadence) this.setSpeed(this.speed);
   }

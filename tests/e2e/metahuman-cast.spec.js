@@ -35,7 +35,7 @@ test('MetaHuman PBR cast: ten unique GLB models with full skeletons and face ble
   expect(r.cast.chars).toBe(10);
   expect(r.cast.bones).toBe(81);
   expect(r.cast.morphTargets).toBe(175);
-  expect(r.clips).toBe(60); // 34 Rocketbox (17 logical x 2 genders) + 26 locomotion clips (13 logical x 2 genders)
+  expect(r.clips).toBe(80); // 34 Rocketbox + 26 locomotion + 20 derived interaction clips
   expect(r.protos.length).toBe(10);
   expect(new Set(r.protos.map(p => p.name)).size).toBe(10);
   expect(new Set(r.protos.map(p => p.file)).size).toBe(10);

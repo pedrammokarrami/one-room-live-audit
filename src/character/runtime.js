@@ -14,6 +14,8 @@ import { setCarriedVisible } from './appearance.js';
 import { WorkSystem } from './work/intelligence.js';
 import { permissionsFor } from './work/tools.js';
 import { MotionDiagnostics } from './motion-diagnostics.js';
+import { INTERACTION_SPECS, percentile95, facingVectors, yawDelta } from './interactions/smart-objects.js';
+import { STARTUP_ROOMS } from '../startup/building.js';
 
 /* =========================================================
    AIGAMERIA CHARACTER ENGINE — runtime
@@ -73,6 +75,8 @@ const _camSeg = { x: 0, y: 0, z: 0 };
 const _footAxis = new THREE.Vector3();
 const _carryV = new THREE.Vector3(), _carryQ = new THREE.Quaternion();
 const _tipA = new THREE.Vector3(), _tipB = new THREE.Vector3(), _tipC = new THREE.Vector3(), _tipAxis = new THREE.Vector3();
+// Smart-object interaction scratch vectors (ticket 740f7efd).
+const _ixV = new THREE.Vector3(), _ixV2 = new THREE.Vector3(), _ixV3 = new THREE.Vector3(), _ixV4 = new THREE.Vector3();
 
 /* Rotate a bone by an angle around a world-space axis. Converting the axis
    through the parent's world orientation keeps the motion correct whatever
@@ -537,6 +541,15 @@ export class CharacterRuntime {
     this.motionReplay = null;
     this.viewContext = null;
     this.footSlipSamples = [];
+    // Smart-object interactions (ticket 740f7efd): registered anchors, doors,
+    // pickup props, the interaction log and the idle-NPC planner.
+    this.interactionAnchors = [];
+    this.interactionDoors = new Map();
+    this.interactionProps = new Map();
+    this.interactionRoot = null;
+    this.interactionLog = [];
+    this.interactionSeq = 0;
+    this.interactionPlanner = { enabled: true, accum: 0, nextAt: 4, ticks: 0, started: 0, skipped: 0, cursor: 0 };
     this.interpolationEpoch = 0;
     this.recoveries = [];
     this.violations = [];
@@ -702,6 +715,7 @@ export class CharacterRuntime {
       // first placement on the navmesh, synced to the crowd
       this._placeAgent(ch);
     }
+    this._buildInteractionLayer(cfg);
     this.layoutReady = true;
     return {
       ok: true, statics, nav: this.navResult, characters: this.list.length, npcs: this.list.length - 1,
@@ -1028,6 +1042,7 @@ export class CharacterRuntime {
     }
     this.list = []; this.byId.clear(); this.player = null;
     this.seats = []; this.seatById.clear(); this.workstations = [];
+    this._clearInteractionLayer();
     if (this.events) this.events = new InteractionBus();
     this.brainAccum = 0;
     for (const o of this.obstacles) {
@@ -1085,6 +1100,12 @@ export class CharacterRuntime {
   /* ---------------- behaviour helpers ---------------- */
   setAnim(ch, name, fade = 0.22) {
     if (!ch || !ch.anim) return;
+    // A smart-object interaction owns the one-shot clip while it plays; a
+    // behaviour asking for a walk cancels it, any idle/work request waits.
+    if (ch.smartInteraction) {
+      if ((name === 'Walk' || name === 'Run') && (ch.speed || 0) > 0.25) this.cancelInteraction(ch, 'move');
+      else return;
+    }
     // Locomotion base states for NPCs are resolved once, after the physics
     // step, by the central gait controller (see _updateLocomotionClip). The
     // behaviour states intent here instead of racing the controller with a
@@ -1140,6 +1161,7 @@ export class CharacterRuntime {
     // worker to SitIdle would turn them ~90° away from the visitor.
     const prev = ch.anim ? ch.anim.current : null;
     ch.dialoguePrevAnim = prev;
+    if (ch.smartInteraction) this.cancelInteraction(ch, 'dialogue', { keepAnim: true });
     if (ch.seat) {
       if (!prev || !/^Sit/.test(prev)) this.setAnim(ch, 'SitType', 0.25);
     } else if (!prev || !['Idle', 'Talk', 'Listen', 'Present', 'Interact'].includes(prev)) {
@@ -1489,6 +1511,7 @@ export class CharacterRuntime {
       this._applyGaze(ch, dt);
       this._applyDeskTyping(ch, dt);
     }
+    this._updateSmartInteraction(ch, dt);
     if (ch.face) ch.face.update(dt, ch);
     this._applyIdlePosture(ch, dt);
     if (ch.group) ch.group.updateMatrixWorld(true);
@@ -2141,7 +2164,7 @@ export class CharacterRuntime {
     }
   }
 
-  _applyArmTarget(ch, side, target) {
+  _applyArmTarget(ch, side, target, weight = 1) {
     const B = ch.bones || {};
     const root = B['Bip01_' + side + '_UpperArm'];
     const forearm = B['Bip01_' + side + '_Forearm'] || B['Bip01_' + side + '_ForeArm'];
@@ -2151,8 +2174,792 @@ export class CharacterRuntime {
     root.getWorldPosition(_armRootP); forearm.getWorldPosition(_armMidP); hand.getWorldPosition(_armEndP);
     const reach = _armRootP.distanceTo(_armMidP) + _armMidP.distanceTo(_armEndP);
     const distance = _armRootP.distanceTo(_armTarget.set(target.x, target.y, target.z));
-    const error = solveTwoBoneTarget(root, forearm, hand, target, 1);
-    return { error, reached: Number.isFinite(error) && error <= 0.025 && distance <= reach + 0.12 };
+    const error = solveTwoBoneTarget(root, forearm, hand, target, weight);
+    return { error, reached: Number.isFinite(error) && error <= 0.025 && distance <= reach + 0.12, reach, distance };
+  }
+
+  /* =========================================================
+     SMART-OBJECT INTERACTION LAYER (ticket 740f7efd)
+     Anchors (door handles, seat approach/exit, wall leans, pickup props),
+     derived one-shot clips, two-bone hand IK to the real anchors, body
+     alignment, measured contact error and the idle-NPC planner.
+     ========================================================= */
+
+  _clearInteractionLayer() {
+    for (const pr of this.interactionProps ? this.interactionProps.values() : []) {
+      if (pr.mesh) {
+        if (pr.mesh.parent) pr.mesh.parent.remove(pr.mesh);
+        try { if (pr.mesh.geometry) pr.mesh.geometry.dispose(); } catch (e) { /* noop */ }
+      }
+    }
+    if (this.interactionRoot) {
+      if (this.interactionRoot.parent) this.interactionRoot.parent.remove(this.interactionRoot);
+      this.interactionRoot.traverse((o) => { try { if (o.geometry) o.geometry.dispose(); } catch (e) { /* noop */ } });
+    }
+    for (const m of this._interactionMats || []) { try { if (m && m.dispose) m.dispose(); } catch (e) { /* noop */ } }
+    this._interactionMats = null;
+    this.interactionRoot = null;
+    this.interactionDoors = new Map();
+    this.interactionProps = new Map();
+    this.interactionAnchors = [];
+    this.interactionLog = [];
+    if (this.interactionPlanner) {
+      this.interactionPlanner.accum = 0;
+      this.interactionPlanner.nextAt = this.time + 4;
+      this.interactionPlanner.cursor = 0;
+    }
+  }
+
+  _anchorCounts() {
+    const counts = {};
+    for (const a of this.interactionAnchors || []) counts[a.kind] = (counts[a.kind] || 0) + 1;
+    return counts;
+  }
+
+  _refreshDoorHandle(door) {
+    const a = door.handleAnchor;
+    if (!a) return;
+    const c = Math.cos(door.angle), s = Math.sin(door.angle);
+    a.x = door.hingeX + door.handleLocalX * c + door.handleLocalZ * s;
+    a.z = door.hingeZ - door.handleLocalX * s + door.handleLocalZ * c;
+    a.y = door.handleLocalY;
+  }
+
+  _buildInteractionLayer(cfg) {
+    this._clearInteractionLayer();
+    if (!this.parent) return;
+    const root = new THREE.Group();
+    root.name = 'InteractionObjects';
+    this.parent.add(root);
+    this.interactionRoot = root;
+    const wood = new THREE.MeshStandardMaterial({ color: 0x5b4530, roughness: 0.55, metalness: 0.08 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x9db4c6, roughness: 0.18, metalness: 0.55, transparent: true, opacity: 0.5 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xb08d57, roughness: 0.35, metalness: 0.8 });
+    const leather = new THREE.MeshStandardMaterial({ color: 0x3a4a5a, roughness: 0.5, metalness: 0.1 });
+    this._interactionMats = [wood, glassMat, brass, leather];
+
+    // ---- doors: Startup World overview room doorways, or the vestibule
+    // entrance doors (focus layouts build a single pod around the origin, so
+    // the building doorways only exist in the startupworld 'all' layout)
+    const doorSpecs = [];
+    if (this.identityId === 'startupworld' && this.deptId === 'all') {
+      const rooms = STARTUP_ROOMS.filter((r) => this.deptId === 'all' || r.id === this.deptId);
+      for (const r of rooms) {
+        const corridorSide = r.side === 'north' ? 1 : -1;
+        const width = r.door.width;
+        const hingeX = r.door.x - width / 2, hingeZ = r.door.z;
+        const handleLocalX = width - 0.12;
+        const standX = r.door.x + width / 2 - 0.12;
+        const standZ = r.door.z + corridorSide * 0.44;
+        doorSpecs.push({
+          id: 'room:' + r.id, label: r.id, kind: 'room', hingeX, hingeZ, dir: 1, width, height: 2.25,
+          openAngle: r.side === 'north' ? 1.35 : -1.35, handleLocalX, handleLocalZ: 0.05 * corridorSide,
+          standX, standZ, standYaw: Math.atan2(0, 0.05 * corridorSide - corridorSide * 0.44)
+        });
+      }
+    } else {
+      doorSpecs.push({
+        id: 'entrance:L', label: 'entrance left', kind: 'entrance', hingeX: -1.31, hingeZ: 8.38, dir: 1, width: 1.28, height: 2.95,
+        openAngle: 1.35, handleLocalX: 1.16, handleLocalZ: -0.05,
+        standX: -0.35, standZ: 7.94, standYaw: 0
+      });
+      doorSpecs.push({
+        id: 'entrance:R', label: 'entrance right', kind: 'entrance', hingeX: 1.31, hingeZ: 8.38, dir: -1, width: 1.28, height: 2.95,
+        openAngle: -1.35, handleLocalX: -1.16, handleLocalZ: -0.05,
+        standX: 0.35, standZ: 7.94, standYaw: 0
+      });
+    }
+    for (const sp of doorSpecs) {
+      const pivot = new THREE.Group();
+      pivot.position.set(sp.hingeX, 0, sp.hingeZ);
+      pivot.rotation.y = sp.openAngle;
+      root.add(pivot);
+      const leaf = new THREE.Mesh(new THREE.BoxGeometry(sp.width, sp.height, 0.045), sp.kind === 'entrance' ? glassMat : wood);
+      leaf.position.set(sp.dir * sp.width / 2, sp.height / 2, 0);
+      leaf.castShadow = true; leaf.receiveShadow = true;
+      pivot.add(leaf);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.19, 0.06), brass);
+      handle.position.set(sp.handleLocalX, 1.03, sp.handleLocalZ);
+      handle.castShadow = true;
+      pivot.add(handle);
+      const handleAnchor = {
+        id: 'door:' + sp.id + ':handle', kind: 'doorHandle', doorId: sp.id,
+        x: 0, y: 1.03, z: 0, standX: sp.standX, standZ: sp.standZ, standYaw: sp.standYaw
+      };
+      // Put the stance on the real navmesh where possible and face the closed
+      // handle, so the hand IK target is reachable from a walkable spot.
+      const navStand = this.nav.nearestPoint(sp.standX, sp.standZ);
+      if (navStand.success && Math.hypot(navStand.point.x - sp.standX, navStand.point.z - sp.standZ) < 0.6) {
+        handleAnchor.standX = navStand.point.x;
+        handleAnchor.standZ = navStand.point.z;
+      }
+      handleAnchor.standYaw = Math.atan2(sp.hingeX + sp.handleLocalX - handleAnchor.standX, sp.hingeZ + sp.handleLocalZ - handleAnchor.standZ);
+      const door = {
+        id: sp.id, kind: sp.kind, label: sp.label, hingeX: sp.hingeX, hingeZ: sp.hingeZ, dir: sp.dir,
+        width: sp.width, height: sp.height, openAngle: sp.openAngle, angle: sp.openAngle, targetAngle: sp.openAngle,
+        open: true, handleLocalX: sp.handleLocalX, handleLocalZ: sp.handleLocalZ, handleLocalY: 1.03,
+        pivot, leaf, handle, handleAnchor
+      };
+      this._refreshDoorHandle(door);
+      this.interactionDoors.set(door.id, door);
+      this.interactionAnchors.push(handleAnchor);
+    }
+
+    // ---- seat approach / exit anchors (registered next to the real seat data)
+    for (const s of this.seats) {
+      for (const which of ['approach', 'exit']) {
+        const pt = s[which];
+        if (!pt) continue;
+        this.interactionAnchors.push({
+          id: 'seat:' + s.id + ':' + which, kind: which === 'approach' ? 'seatApproach' : 'seatExit',
+          seatId: s.id, x: pt.x, y: (s.y || 0) + 0.45, z: pt.z,
+          standX: pt.x, standZ: pt.z,
+          standYaw: Math.atan2(s.x - pt.x, s.z - pt.z)
+        });
+      }
+    }
+
+    // ---- wall lean anchors derived from the real navmesh near the room walls
+    const wallCands = [];
+    if (this.identityId === 'startupworld' && this.deptId !== 'all') {
+      const r = STARTUP_ROOMS.find((x) => x.id === this.deptId);
+      if (r) {
+        const mx = (r.xMin + r.xMax) / 2, mz = (r.zMin + r.zMax) / 2;
+        wallCands.push(
+          { wx: r.xMin + 0.4, wz: mz, nx: 1, nz: 0 }, { wx: r.xMax - 0.4, wz: mz, nx: -1, nz: 0 },
+          { wx: mx, wz: r.zMin + 0.4, nx: 0, nz: 1 }, { wx: mx, wz: r.zMax - 0.4, nx: 0, nz: -1 }
+        );
+      }
+    }
+    wallCands.push(
+      { wx: -13.55, wz: -4.4, nx: 1, nz: 0 }, { wx: -13.55, wz: 4.4, nx: 1, nz: 0 },
+      { wx: 13.55, wz: -4.4, nx: -1, nz: 0 }, { wx: 13.55, wz: 4.4, nx: -1, nz: 0 },
+      { wx: -6.2, wz: -8.55, nx: 0, nz: 1 }, { wx: 6.2, wz: -8.55, nx: 0, nz: 1 },
+      { wx: -6.2, wz: 8.35, nx: 0, nz: -1 }, { wx: 6.2, wz: 8.35, nx: 0, nz: -1 }
+    );
+    let wallCount = 0;
+    for (const c of wallCands) {
+      if (wallCount >= 4) break;
+      const sx = c.wx + c.nx * 0.36, sz = c.wz + c.nz * 0.36;
+      const n = this.nav.nearestPoint(sx, sz);
+      if (!n.success) continue;
+      if (Math.hypot(n.point.x - sx, n.point.z - sz) > 0.5) continue;
+      const wx = n.point.x - c.nx * 0.36, wz = n.point.z - c.nz * 0.36;
+      wallCount++;
+      this.interactionAnchors.push({
+        id: 'wall:' + wallCount, kind: 'wallLean', x: wx, y: 1.16, z: wz,
+        normalX: c.nx, normalZ: c.nz,
+        standX: n.point.x, standZ: n.point.z, standYaw: Math.atan2(-c.nx, -c.nz)
+      });
+    }
+
+    // ---- pickup props on real workstations (surface anchor + nav-valid stance)
+    let propIdx = 0;
+    for (const ws of this.workstations || []) {
+      if (propIdx >= 2) break;
+      if (!ws || !Number.isFinite(ws.deskTopY) || !ws.keyboard) continue;
+      const ry = ws.ry || 0, cc = Math.cos(ry), ss = Math.sin(ry);
+      const local = (lx, lz) => ({ x: ws.x + lx * cc + lz * ss, z: ws.z - lx * ss + lz * cc });
+      // The prop sits on the desk near the front edge; the stance stands just
+      // in front of the desk so the crouched hand IK can reach it.
+      const p = local(-0.34, 0.22);
+      const st = local(-0.34, 0.66);
+      const n = this.nav.nearestPoint(st.x, st.z);
+      if (!n.success || Math.hypot(n.point.x - st.x, n.point.z - st.z) > 0.85) continue;
+      const reachD = Math.hypot(n.point.x - p.x, n.point.z - p.z);
+      if (reachD > 0.95) continue;
+      const mug = propIdx === 1;
+      const geo = mug ? new THREE.CylinderGeometry(0.04, 0.036, 0.095, 14) : new THREE.BoxGeometry(0.23, 0.035, 0.31);
+      const homeY = ws.deskTopY + (mug ? 0.0475 : 0.0175) + 0.008;
+      const mesh = new THREE.Mesh(geo, leather);
+      if (mug) mesh.material = wood;
+      mesh.position.set(p.x, homeY, p.z);
+      mesh.rotation.y = ry + 0.25;
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      root.add(mesh);
+      const id = 'prop:' + (propIdx + 1);
+      const anchor = {
+        id, kind: 'prop', propId: id, x: p.x, y: homeY, z: p.z, surfaceY: ws.deskTopY,
+        standX: n.point.x, standZ: n.point.z, standYaw: Math.atan2(p.x - n.point.x, p.z - n.point.z)
+      };
+      const prop = { id, kind: mug ? 'mug' : 'folder', mesh, anchor, home: { x: p.x, y: homeY, z: p.z, ry: mesh.rotation.y }, carriedBy: null };
+      this.interactionProps.set(id, prop);
+      this.interactionAnchors.push(anchor);
+      propIdx++;
+    }
+  }
+
+  _updateDoors(h) {
+    for (const d of this.interactionDoors.values()) {
+      const diff = d.targetAngle - d.angle;
+      if (Math.abs(diff) < 1e-4) {
+        if (d.angle !== d.targetAngle) { d.angle = d.targetAngle; d.pivot.rotation.y = d.angle; this._refreshDoorHandle(d); }
+        continue;
+      }
+      const step = Math.sign(diff) * Math.min(Math.abs(diff), 6.0 * h);
+      d.angle += step;
+      d.pivot.rotation.y = d.angle;
+      this._refreshDoorHandle(d);
+    }
+  }
+
+  updateDoor(doorId, open) {
+    let d = this.interactionDoors.get(doorId);
+    if (!d && typeof doorId === 'string') {
+      const alt = doorId.replace(/^door:/, '').replace(/:handle$/, '');
+      d = this.interactionDoors.get(alt);
+    }
+    if (!d) return false;
+    d.open = !!open;
+    d.targetAngle = d.open ? d.openAngle : 0;
+    return true;
+  }
+
+  doorSnapshot() {
+    const list = [...this.interactionDoors.values()].map((d) => ({
+      id: d.id, kind: d.kind, open: !!d.open, angle: +d.angle.toFixed(3), targetAngle: +d.targetAngle.toFixed(3),
+      handle: { x: +d.handleAnchor.x.toFixed(3), y: +d.handleAnchor.y.toFixed(3), z: +d.handleAnchor.z.toFixed(3) },
+      stand: { x: +d.handleAnchor.standX.toFixed(3), z: +d.handleAnchor.standZ.toFixed(3), yaw: +d.handleAnchor.standYaw.toFixed(3) }
+    }));
+    return { total: list.length, open: list.filter((d) => d.open).length, doors: list };
+  }
+
+  /* Standing spot for the door's CURRENT leaf angle: 0.42 m in front of the
+     live handle on the navmesh, so closing an open door (or opening a closed
+     one) is reached from the side the handle is actually on. */
+  doorStand(doorId) {
+    const d = this.interactionDoors.get(doorId);
+    if (!d) return null;
+    const h = d.handleAnchor;
+    const side = Math.sign(d.handleLocalZ) || 1;
+    const c = Math.cos(d.angle), s = Math.sin(d.angle);
+    const nx = s * side, nz = c * side;
+    let best = null, bestD = 9;
+    for (const off of [0.42, -0.42]) {
+      const cx = h.x + nx * off, cz = h.z + nz * off;
+      const n = this.nav.nearestPoint(cx, cz);
+      if (!n.success) continue;
+      const dnav = Math.hypot(n.point.x - cx, n.point.z - cz);
+      if (dnav < bestD) { bestD = dnav; best = { x: n.point.x, z: n.point.z }; }
+    }
+    if (!best || bestD > 0.6) return { x: h.standX, z: h.standZ, yaw: h.standYaw };
+    return { x: best.x, z: best.z, yaw: Math.atan2(h.x - best.x, h.z - best.z) };
+  }
+
+  _carriedPropIdOf(ch) {
+    if (!ch || !ch.id) return null;
+    for (const pr of this.interactionProps.values()) if (pr.carriedBy === ch.id) return pr.id;
+    return null;
+  }
+
+  interactionSnapshot(si) {
+    if (!si) return null;
+    return {
+      kind: si.kind, clip: si.spec.clip, t: +si.t.toFixed(3), duration: si.duration,
+      anchorId: si.anchorId, propId: si.propId, partnerId: si.partnerId, planned: !!si.planned,
+      last: si.last ? Object.assign({}, si.last) : null
+    };
+  }
+
+  _syncInteractionProps() {
+    if (!this.interactionProps || !this.interactionProps.size) return;
+    for (const pr of this.interactionProps.values()) {
+      if (!pr.carriedBy) continue;
+      const ch = this.byId.get(pr.carriedBy);
+      if (!ch || !ch.bones || !ch.group || !pr.mesh) continue;
+      ch.group.updateMatrixWorld(true);
+      const hand = ch.bones.Bip01_R_Hand;
+      if (!hand) continue;
+      hand.getWorldPosition(_ixV);
+      const finger = ch.bones.Bip01_R_Finger2;
+      if (finger) { finger.getWorldPosition(_ixV2); _ixV.lerp(_ixV2, 0.6); }
+      pr.mesh.position.set(_ixV.x, _ixV.y + 0.008, _ixV.z);
+    }
+  }
+
+  _resolveInteractionChar(chOrId) {
+    if (!chOrId) return null;
+    if (typeof chOrId === 'object') return chOrId;
+    if (chOrId === 'player') return this.player;
+    const byId = this.byId.get(+chOrId);
+    if (byId) return byId;
+    return this.list.find((c) => String(c.id) === String(chOrId) || (c.profile && c.profile.id === chOrId)) || null;
+  }
+
+  _nearestAnchor(kind, ch, maxDist) {
+    let best = null, bestD = maxDist;
+    for (const a of this.interactionAnchors) {
+      if (a.kind !== kind || a.standX === undefined) continue;
+      const d = Math.hypot(ch.x - a.standX, ch.z - a.standZ);
+      if (d < bestD) { bestD = d; best = a; }
+    }
+    return best;
+  }
+
+  _nearestLookTarget(ch) {
+    let best = null, bestD = 6;
+    for (const ws of this.workstations || []) {
+      if (!ws.screen) continue;
+      const d = Math.hypot(ws.screen.x - ch.x, ws.screen.z - ch.z);
+      if (d < bestD) { bestD = d; best = ws.screen; }
+    }
+    if (best) return { x: best.x, y: best.y, z: best.z };
+    const fv = facingVectors(ch.yaw);
+    return { x: ch.x + fv.fx * 2.4, y: 1.35, z: ch.z + fv.fz * 2.4 };
+  }
+
+  _nearestOtherChar(ch, maxDist = 4.5) {
+    let best = null, bestD = maxDist;
+    for (const o of this.list) {
+      if (o === ch || !o.group) continue;
+      const d = Math.hypot(o.x - ch.x, o.z - ch.z);
+      if (d < bestD) { bestD = d; best = o; }
+    }
+    return best ? { x: best.x, y: 1.4, z: best.z, id: best.id } : null;
+  }
+
+  /* Start a smart-object interaction on a character (player or NPC).
+     opts: { doorId | anchorId | propId | partnerId | target | faceTarget,
+             planned, force }. Returns true when the one-shot began. */
+  startInteraction(chOrId, kind, opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    const spec = INTERACTION_SPECS[kind];
+    if (!ch || !spec || !ch.anim) return false;
+    if (ch.smartInteraction) return false;
+    if (ch.dialogueActive || ch.talking) return false;
+    if (kind === 'carry') {
+      const pr = opts.propId ? this.interactionProps.get(opts.propId) : null;
+      if (!pr || pr.carriedBy) return false;
+      if (Math.hypot(ch.x - pr.anchor.standX, ch.z - pr.anchor.standZ) > spec.bodyTolerance + 0.6) return false;
+      pr.carriedBy = ch.id;
+      this.interactionLog.push({ id: ++this.interactionSeq, kind, clip: null, charId: ch.id, charName: (ch.profile && ch.profile.name) || (ch.isPlayer ? 'player' : null), anchorId: pr.anchor.id, propId: pr.id, startedAt: +this.time.toFixed(2), duration: 0, reason: 'carry', completed: true, pass: true, planned: !!opts.planned, contact: { p95: null, max: null }, body: { max: 0, tolerance: spec.bodyTolerance }, facing: { max: 0 }, feet: { min: null, max: null } });
+      ch.lastInteractionAt = this.time;
+      return true;
+    }
+    if (!spec.clip || !ch.anim.available(spec.clip)) return false;
+    let anchor = null, prop = null, partner = null, target = null, stand = null;
+    if (spec.anchorKind === 'doorHandle') {
+      const d = this.interactionDoors.get(opts.doorId) || this.interactionDoors.get(String(opts.anchorId || '').replace(/^door:/, '').replace(/:handle$/, ''));
+      if (!d) return false;
+      anchor = d.handleAnchor;
+      stand = this.doorStand(d.id);
+      if (stand) anchor = Object.assign({}, anchor, { standX: stand.x, standZ: stand.z, standYaw: stand.yaw });
+    } else if (spec.anchorKind === 'prop') {
+      let pr = opts.propId ? this.interactionProps.get(opts.propId) : null;
+      if (!pr && opts.anchorId) pr = this.interactionProps.get(opts.anchorId);
+      if (!pr) { for (const p of this.interactionProps.values()) if (p.carriedBy === ch.id) { pr = p; break; } }
+      if (!pr) return false;
+      if (spec.pickup && pr.carriedBy) return false;
+      if (spec.place && pr.carriedBy !== ch.id) return false;
+      prop = pr; anchor = pr.anchor;
+    } else if (spec.anchorKind === 'wallLean') {
+      anchor = opts.anchorId ? this.interactionAnchors.find((a) => a.id === opts.anchorId && a.kind === 'wallLean') : null;
+      if (!anchor) anchor = this._nearestAnchor('wallLean', ch, 1.2);
+      if (!anchor) return false;
+    } else if (spec.anchorKind === 'social') {
+      partner = this._resolveInteractionChar(opts.partnerId);
+      if (!partner || partner === ch || !partner.anim) return false;
+      if (partner.smartInteraction || partner.dialogueActive || partner.talking) return false;
+    } else if (spec.anchorKind === 'lookTarget') {
+      target = opts.target || this._nearestLookTarget(ch);
+      if (!target) return false;
+    } else if (spec.anchorKind === 'seatApproach') {
+      anchor = opts.anchorId ? this.interactionAnchors.find((a) => a.id === opts.anchorId) : null;
+      if (!anchor) anchor = this._nearestAnchor('seatApproach', ch, 2.5);
+      if (!anchor) return false;
+    }
+    let desiredYaw = null;
+    if (anchor && anchor.standX !== undefined) {
+      const d = Math.hypot(ch.x - anchor.standX, ch.z - anchor.standZ);
+      if (d > spec.bodyTolerance + 0.001 && !opts.force) return false;
+      desiredYaw = anchor.standYaw;
+    }
+    if (partner) {
+      const d = Math.hypot(ch.x - partner.x, ch.z - partner.z);
+      if (spec.pairIdeal && Math.abs(d - spec.pairIdeal) > (spec.pairTolerance || 0.3) && !opts.force) return false;
+      desiredYaw = Math.atan2(partner.x - ch.x, partner.z - ch.z);
+    }
+    if (kind === 'wave' || kind === 'point') {
+      const tgt = kind === 'point' ? target : (opts.faceTarget || this._nearestOtherChar(ch));
+      desiredYaw = tgt ? Math.atan2(tgt.x - ch.x, tgt.z - ch.z) : ch.yaw;
+    }
+    if (desiredYaw !== null) {
+      ch.yaw = desiredYaw; ch.wantYaw = desiredYaw;
+      if (ch.group) { ch.group.rotation.y = desiredYaw; }
+    }
+    const rec = this._armInteraction(ch, kind, spec, { anchor, prop, partner, target, desiredYaw, opts });
+    if (!rec) return false;
+    if (stand) rec.stand = { x: stand.x, z: stand.z, yaw: stand.yaw };
+    if (anchor && anchor.kind === 'doorHandle' && !anchor.doorId) rec.anchor = anchor;
+    if (partner) {
+      const pYaw = Math.atan2(ch.x - partner.x, ch.z - partner.z);
+      partner.yaw = pYaw; partner.wantYaw = pYaw;
+      if (partner.group) partner.group.rotation.y = pYaw;
+      const recB = this._armInteraction(partner, kind, spec, { anchor: null, prop: null, partner: ch, target: null, desiredYaw: pYaw, opts: Object.assign({}, opts, { mirrored: true }) });
+      if (!recB) { this.cancelInteraction(ch, 'partner-failed'); return false; }
+    }
+    return true;
+  }
+
+  _armInteraction(ch, kind, spec, ctx) {
+    const dur = Math.max(0.3, spec.duration);
+    const pickupLike = !!(spec.pickup || spec.place);
+    const releaseKind = pickupLike || spec.anchorKind === 'doorHandle';
+    const triggerAt = pickupLike ? dur * 0.58 : (spec.anchorKind === 'doorHandle' ? dur * 0.44 : Infinity);
+    const contactFrom = 0.26;
+    const contactTo = releaseKind ? triggerAt + 0.02 : dur - 0.12;
+    const prevAnim = ch.anim.current || 'Idle';
+    ch.smartInteraction = {
+      kind, spec, t: 0, duration: dur,
+      anchor: ctx.anchor || null, anchorId: ctx.anchor ? ctx.anchor.id : null,
+      prop: ctx.prop || null, propId: ctx.prop ? ctx.prop.id : null,
+      partner: ctx.partner || null, partnerId: ctx.partner ? ctx.partner.id : null,
+      target: ctx.target || null, prevAnim,
+      triggered: false, triggerAt, contactFrom, contactTo,
+      yaw: ctx.desiredYaw !== null && ctx.desiredYaw !== undefined ? ctx.desiredYaw : ch.yaw,
+      samples: { contact: [], left: [], right: [], body: [], facing: [], footMin: [], footMax: [], aim: [], pair: [] },
+      startedAt: this.time, planned: !!(ctx.opts && ctx.opts.planned), last: null, lastRight: null, lastLeft: null
+    };
+    ch.anim.play(spec.clip, 0.16, { oneShot: true, duration: dur, restart: true });
+    ch.lastInteractionAt = this.time;
+    return ch.smartInteraction;
+  }
+
+  /* Live IK targets for the active interaction, derived from the real anchor
+     / bone positions every presentation step. */
+  _interactionTargets(ch, si) {
+    const spec = si.spec;
+    const B = ch.bones || {};
+    const sc = ch.scale || 1;
+    const fv = facingVectors(ch.yaw);
+    const out = {};
+    if (spec.anchorKind === 'doorHandle') {
+      if (!si.anchor) return null;
+      const dx = ch.x - si.anchor.x, dz = ch.z - si.anchor.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      out.right = { point: { x: si.anchor.x + (dx / dl) * 0.02, y: si.anchor.y, z: si.anchor.z + (dz / dl) * 0.02 }, anchorId: si.anchor.id };
+      return out;
+    }
+    if (spec.anchorKind === 'prop') {
+      if (!si.prop) return null;
+      const a = si.prop.anchor;
+      out.right = { point: { x: a.x, y: a.y, z: a.z }, anchorId: a.id };
+      return out;
+    }
+    if (spec.anchorKind === 'wallLean') {
+      if (!si.anchor) return null;
+      out.right = { point: { x: si.anchor.x + fv.rx * 0.17, y: si.anchor.y, z: si.anchor.z + fv.rz * 0.17 }, anchorId: si.anchor.id };
+      return out;
+    }
+    if (spec.anchorKind === 'selfHead') {
+      const head = B.Bip01_Head;
+      if (!head) return null;
+      head.getWorldPosition(_ixV);
+      out.right = { point: { x: _ixV.x + fv.rx * 0.086 * sc + fv.fx * 0.012 * sc, y: _ixV.y + 0.045 * sc, z: _ixV.z + fv.rz * 0.086 * sc + fv.fz * 0.012 * sc } };
+      return out;
+    }
+    if (spec.anchorKind === 'self') {
+      const sh = B.Bip01_R_UpperArm;
+      if (!sh) return null;
+      sh.getWorldPosition(_ixV);
+      const wob = Math.sin(si.t * 7.4) * 0.075 * sc;
+      out.right = { point: { x: _ixV.x + fv.rx * (0.27 * sc + wob) + fv.fx * 0.14 * sc, y: _ixV.y + 0.34 * sc, z: _ixV.z + fv.rz * (0.27 * sc + wob) + fv.fz * 0.14 * sc } };
+      return out;
+    }
+    if (spec.anchorKind === 'lookTarget') {
+      const sh = B.Bip01_R_UpperArm;
+      if (!sh || !si.target) return null;
+      sh.getWorldPosition(_ixV);
+      const dx = si.target.x - _ixV.x, dy = si.target.y - _ixV.y, dz = si.target.z - _ixV.z;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      const fore = B.Bip01_R_Forearm, handB = B.Bip01_R_Hand;
+      let reach = 0.5 * sc;
+      if (fore && handB) {
+        fore.getWorldPosition(_ixV2); handB.getWorldPosition(_ixV3);
+        reach = _ixV.distanceTo(_ixV2) + _ixV2.distanceTo(_ixV3);
+      }
+      const r = Math.max(0.15, reach * 0.9);
+      out.right = { point: { x: _ixV.x + (dx / dl) * r, y: _ixV.y + (dy / dl) * r, z: _ixV.z + (dz / dl) * r } };
+      out.aim = { x: si.target.x, y: si.target.y, z: si.target.z };
+      return out;
+    }
+    if (spec.anchorKind === 'social') {
+      const p = si.partner;
+      if (!p) return null;
+      if (si.kind === 'handshake') {
+        const mx = (ch.x + p.x) / 2, mz = (ch.z + p.z) / 2;
+        out.right = { point: { x: mx + fv.rx * 0.02, y: 1.04, z: mz + fv.rz * 0.02 } };
+        return out;
+      }
+      const pv = facingVectors(p.yaw);
+      const y = 1.24;
+      out.right = { point: { x: p.x - pv.rx * 0.17 + pv.fx * 0.04, y, z: p.z - pv.rz * 0.17 + pv.fz * 0.04 } };
+      out.left = { point: { x: p.x + pv.rx * 0.17 + pv.fx * 0.04, y, z: p.z + pv.rz * 0.17 + pv.fz * 0.04 } };
+      return out;
+    }
+    return null;
+  }
+
+  _updateSmartInteraction(ch, dt) {
+    const si = ch.smartInteraction;
+    if (!si) return;
+    const spec = si.spec;
+    if (!ch.anim || ch.anim.current !== spec.clip) { this.cancelInteraction(ch, 'anim-changed'); return; }
+    si.t += dt;
+    const t = si.t;
+    if (!si.triggered && t >= si.triggerAt) {
+      si.triggered = true;
+      if (spec.anchorKind === 'doorHandle' && si.anchor && si.anchor.doorId) this.updateDoor(si.anchor.doorId, !!spec.doorOpen);
+      if (spec.pickup && si.prop) si.prop.carriedBy = ch.id;
+      if (spec.place && si.prop) {
+        const home = si.prop.home;
+        si.prop.carriedBy = null;
+        if (si.prop.mesh) { si.prop.mesh.position.set(home.x, home.y, home.z); si.prop.mesh.rotation.set(0, home.ry || 0, 0); }
+        si.prop.placedAt = this.time;
+      }
+    }
+    const B = ch.bones || {};
+    const sc = ch.scale || 1;
+    const targets = spec.hand ? this._interactionTargets(ch, si) : null;
+    const w01 = Math.max(0, Math.min(1, (t - 0.03) / 0.2));
+    const baseW = w01 * w01 * (3 - 2 * w01);
+    const releaseEnd = (spec.pickup || spec.place || spec.anchorKind === 'doorHandle') ? si.triggerAt + 0.16 : Infinity;
+    const releaseW = t >= releaseEnd ? 0 : (t > releaseEnd - 0.16 ? (releaseEnd - t) / 0.16 : 1);
+    const ikWeight = baseW * Math.max(0, Math.min(1, releaseW));
+    if (!ch.handTargets) ch.handTargets = { left: null, right: null };
+    let resR = null, resL = null;
+    const aimTarget = targets && targets.aim ? targets.aim : null;
+    if (ikWeight <= 0.001) {
+      if (spec.hand === 'right' || spec.hand === 'both') ch.handTargets.right = null;
+      if (spec.hand === 'left' || spec.hand === 'both') ch.handTargets.left = null;
+    }
+    if (spec.hand && targets && ikWeight > 0.001) {
+      const leanChain = [B.Bip01_Spine, B.Bip01_Spine1, B.Bip01_Spine2].filter(Boolean);
+      if (spec.lean && si.anchor && leanChain.length) {
+        const axis = _ixV.set(-si.anchor.normalZ, 0, si.anchor.normalX);
+        for (const b of leanChain) rotateBoneWorld(b, axis, (0.16 * ikWeight) / leanChain.length);
+        ch.group.updateMatrixWorld(true);
+      }
+      const tr = targets.right || null, tl = targets.left || null;
+      if (tr) resR = this._applyArmTarget(ch, 'R', tr.point, ikWeight);
+      if (tl) resL = this._applyArmTarget(ch, 'L', tl.point, ikWeight);
+      for (let pass = 0; pass < 4; pass++) {
+        const defR = tr && resR && !resR.reached ? (resR.error || 0) : 0;
+        const defL = tl && resL && !resL.reached ? (resL.error || 0) : 0;
+        const def = Math.max(defR, defL);
+        if (!(def > 0.01) || !leanChain.length) break;
+        const tgt = defR >= defL ? tr.point : tl.point;
+        const top = leanChain[leanChain.length - 1];
+        top.getWorldPosition(_ixV2);
+        const dx = tgt.x - _ixV2.x, dz = tgt.z - _ixV2.z;
+        const dl = Math.hypot(dx, dz) || 1;
+        const axis = _ixV.set(dz / dl, 0, -dx / dl);
+        const inc = Math.max(0.03, Math.min(0.16, (def + 0.01) / 0.35));
+        for (const b of leanChain) rotateBoneWorld(b, axis, inc / leanChain.length);
+        ch.group.updateMatrixWorld(true);
+        if (tr) resR = this._applyArmTarget(ch, 'R', tr.point, ikWeight);
+        if (tl) resL = this._applyArmTarget(ch, 'L', tl.point, ikWeight);
+      }
+      if (tr) ch.handTargets.right = { x: +tr.point.x.toFixed(4), y: +tr.point.y.toFixed(4), z: +tr.point.z.toFixed(4) };
+      if (tl) ch.handTargets.left = { x: +tl.point.x.toFixed(4), y: +tl.point.y.toFixed(4), z: +tl.point.z.toFixed(4) };
+      ch.group.updateMatrixWorld(true);
+      const handPos = (side) => {
+        const b = B['Bip01_' + side + '_Hand'];
+        if (!b) return null;
+        b.getWorldPosition(_ixV3);
+        return { x: _ixV3.x, y: _ixV3.y, z: _ixV3.z };
+      };
+      const inWindow = t >= si.contactFrom && t <= si.contactTo && baseW >= 0.97 && releaseW > 0.9;
+      if (tr) {
+        const p = handPos('R');
+        if (p) {
+          const e = Math.hypot(p.x - tr.point.x, p.y - tr.point.y, p.z - tr.point.z);
+          si.lastRight = +e.toFixed(4);
+          if (inWindow) { si.samples.right.push(e); si.samples.contact.push(e); }
+        }
+      }
+      if (tl) {
+        const p = handPos('L');
+        if (p) {
+          const e = Math.hypot(p.x - tl.point.x, p.y - tl.point.y, p.z - tl.point.z);
+          si.lastLeft = +e.toFixed(4);
+          if (inWindow) { si.samples.left.push(e); si.samples.contact.push(e); }
+        }
+      }
+      if (aimTarget && inWindow) {
+        const p = handPos('R'), sh = B.Bip01_R_UpperArm;
+        if (p && sh) {
+          sh.getWorldPosition(_ixV4);
+          const ax = p.x - _ixV4.x, ay = p.y - _ixV4.y, az = p.z - _ixV4.z;
+          const al = Math.hypot(ax, ay, az) || 1;
+          const bx = aimTarget.x - _ixV4.x, by = aimTarget.y - _ixV4.y, bz = aimTarget.z - _ixV4.z;
+          const bl = Math.hypot(bx, by, bz) || 1;
+          const cos = Math.max(-1, Math.min(1, (ax * bx + ay * by + az * bz) / (al * bl)));
+          si.samples.aim.push(Math.acos(cos));
+        }
+      }
+      if (si.kind === 'handshake' && si.partner && si.partner.smartInteraction && inWindow) {
+        const my = handPos('R');
+        const otherB = si.partner.bones && si.partner.bones.Bip01_R_Hand;
+        if (my && otherB) {
+          otherB.getWorldPosition(_ixV4);
+          const d = Math.hypot(my.x - _ixV4.x, my.y - _ixV4.y, my.z - _ixV4.z);
+          si.samples.pair.push(d);
+          si.lastPair = +d.toFixed(4);
+        }
+      }
+    }
+    // body / facing / foot alignment are sampled for every interaction
+    let bodyErr = 0;
+    if (si.stand) bodyErr = Math.hypot(ch.x - si.stand.x, ch.z - si.stand.z);
+    else if (si.anchor && si.anchor.standX !== undefined) bodyErr = Math.hypot(ch.x - si.anchor.standX, ch.z - si.anchor.standZ);
+    else if (si.partner && spec.pairIdeal) bodyErr = Math.abs(Math.hypot(ch.x - si.partner.x, ch.z - si.partner.z) - spec.pairIdeal);
+    const facingErr = Math.abs(yawDelta(ch.yaw, si.yaw));
+    const feetY = [];
+    for (const s of ['L', 'R']) {
+      const fb = B['Bip01_' + s + '_Foot'];
+      if (!fb) continue;
+      fb.getWorldPosition(_ixV3);
+      feetY.push(_ixV3.y / sc);
+    }
+    if (t >= si.contactFrom) {
+      si.samples.body.push(bodyErr);
+      si.samples.facing.push(facingErr);
+      if (feetY.length) {
+        si.samples.footMin.push(Math.min(...feetY));
+        si.samples.footMax.push(Math.max(...feetY));
+      }
+      si.last = {
+        t: +t.toFixed(2), right: si.lastRight, left: si.lastLeft,
+        pair: si.lastPair !== undefined ? si.lastPair : null,
+        aim: si.samples.aim.length ? +si.samples.aim[si.samples.aim.length - 1].toFixed(3) : null,
+        body: +bodyErr.toFixed(3), facing: +facingErr.toFixed(3),
+        footMin: feetY.length ? +Math.min(...feetY).toFixed(3) : null,
+        footMax: feetY.length ? +Math.max(...feetY).toFixed(3) : null
+      };
+    }
+    if (t >= si.duration || (ch.anim.finishedOneShot && ch.anim.finishedOneShot())) this._finishInteraction(ch, 'completed');
+  }
+
+  _finishInteraction(ch, reason, opts = {}) {
+    const si = ch.smartInteraction;
+    if (!si) return null;
+    const spec = si.spec;
+    const contactP95 = percentile95(si.samples.contact);
+    const contactMax = si.samples.contact.length ? +Math.max(...si.samples.contact).toFixed(4) : null;
+    const p95R = percentile95(si.samples.right), p95L = percentile95(si.samples.left);
+    const bodyMax = si.samples.body.length ? +Math.max(...si.samples.body).toFixed(4) : 0;
+    const facingMax = si.samples.facing.length ? +Math.max(...si.samples.facing).toFixed(4) : 0;
+    const footMin = si.samples.footMin.length ? +Math.min(...si.samples.footMin).toFixed(4) : null;
+    const footMax = si.samples.footMax.length ? +Math.max(...si.samples.footMax).toFixed(4) : null;
+    const aimMax = si.samples.aim.length ? +Math.max(...si.samples.aim).toFixed(4) : null;
+    const pairMax = si.samples.pair.length ? +Math.max(...si.samples.pair).toFixed(4) : null;
+    const contactOk = spec.contactTolerance == null ? true : (contactP95 !== null && contactP95 <= spec.contactTolerance);
+    const bodyOk = bodyMax <= spec.bodyTolerance;
+    const faceOk = facingMax <= 0.45;
+    const feetOk = footMin === null ? true : (footMin >= 0.018 && footMax <= 0.26);
+    const aimOk = spec.aimTolerance == null ? true : (aimMax !== null && aimMax <= spec.aimTolerance);
+    const pairOk = spec.pairHandTolerance == null || pairMax === null ? true : (pairMax <= spec.pairHandTolerance);
+    const completed = reason === 'completed';
+    const entry = {
+      id: ++this.interactionSeq, kind: si.kind, clip: spec.clip,
+      charId: ch.id, charName: (ch.profile && ch.profile.name) || (ch.isPlayer ? 'player' : null),
+      anchorId: si.anchorId, doorId: si.anchor && si.anchor.doorId ? si.anchor.doorId : null,
+      propId: si.propId, partnerId: si.partnerId,
+      startedAt: +si.startedAt.toFixed(2), duration: +Math.min(si.t, si.duration).toFixed(2), reason, planned: !!si.planned,
+      samples: si.samples.contact.length,
+      contact: { p95: contactP95, max: contactMax, right: p95R, left: p95L, tolerance: spec.contactTolerance },
+      body: { max: bodyMax, tolerance: spec.bodyTolerance }, facing: { max: facingMax },
+      feet: { min: footMin, max: footMax }, aim: { max: aimMax, tolerance: spec.aimTolerance ?? null },
+      pair: { max: pairMax, tolerance: spec.pairHandTolerance ?? null },
+      pass: completed && contactOk && bodyOk && faceOk && feetOk && aimOk && pairOk, completed
+    };
+    this.interactionLog.push(entry);
+    if (this.interactionLog.length > 80) this.interactionLog.shift();
+    if (ch.handTargets) {
+      if (spec.hand === 'right' || spec.hand === 'both') ch.handTargets.right = null;
+      if (spec.hand === 'left' || spec.hand === 'both') ch.handTargets.left = null;
+    }
+    ch.smartInteraction = null;
+    if (!opts.keepAnim && ch.anim) {
+      let back = 'Idle';
+      if (!ch.isPlayer && si.prevAnim && si.prevAnim !== spec.clip && ch.anim.available(si.prevAnim)) back = si.prevAnim;
+      ch.anim.play(back, 0.18);
+      if (ch.gait !== undefined) ch.gait = back;
+    }
+    return entry;
+  }
+
+  cancelInteraction(chOrId, reason = 'cancelled', opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    if (!ch || !ch.smartInteraction) return false;
+    this._finishInteraction(ch, reason, opts);
+    return true;
+  }
+
+  _tickInteractionPlanner(h) {
+    const pl = this.interactionPlanner;
+    if (!pl || !pl.enabled || this.motionCaptureReplay) return;
+    if (this.time < pl.nextAt) return;
+    pl.nextAt = this.time + 3.4 + ((this.stepIndex % 6) * 0.35);
+    pl.ticks++;
+    if (!this.list || !this.list.length) return;
+    const cands = this.list.filter((c) => !c.isPlayer && c.anim && c.anim.current === 'Idle' && !c.smartInteraction && !c.seat && c.role !== 'walker' && !c.dialogueActive && !c.talking && !c.responding && (c.speed || 0) < 0.08 && !c.jumpState && (this.time - (c.lastInteractionAt || -999)) > 11);
+    if (!cands.length) { pl.skipped++; return; }
+    cands.sort((a, b) => a.id - b.id);
+    let ch = null, kind = null, opts = {};
+    for (const d of this.interactionDoors.values()) {
+      if (d.open) continue;
+      const a = d.handleAnchor;
+      const cand = cands.find((c) => Math.hypot(c.x - a.standX, c.z - a.standZ) < 0.7);
+      if (cand) { ch = cand; kind = 'openDoor'; opts = { doorId: d.id }; break; }
+    }
+    if (!ch) {
+      for (const pr of this.interactionProps.values()) {
+        const a = pr.anchor;
+        const cand = cands.find((c) => Math.hypot(c.x - a.standX, c.z - a.standZ) < 0.7);
+        if (!cand) continue;
+        if (pr.carriedBy === cand.id) { ch = cand; kind = 'putDown'; opts = { propId: pr.id }; break; }
+        if (!pr.carriedBy) { ch = cand; kind = 'pickUp'; opts = { propId: pr.id }; break; }
+      }
+    }
+    if (!ch) {
+      for (const a of this.interactionAnchors) {
+        if (a.kind !== 'wallLean') continue;
+        const cand = cands.find((c) => Math.hypot(c.x - a.standX, c.z - a.standZ) < 0.42);
+        if (cand) { ch = cand; kind = 'leanWall'; opts = { anchorId: a.id }; break; }
+      }
+    }
+    if (!ch) {
+      ch = cands[pl.cursor++ % cands.length];
+      const slots = ['phone', 'point', 'wave'];
+      kind = slots[pl.cursor % slots.length];
+      if (kind === 'point') opts = { target: this._nearestLookTarget(ch) };
+      else if (kind === 'wave') opts = { faceTarget: this._nearestOtherChar(ch) };
+    }
+    if (!ch || !kind) { pl.skipped++; return; }
+    const ok = this.startInteraction(ch, kind, Object.assign({ planned: true }, opts));
+    if (ok) pl.started++; else pl.skipped++;
+  }
+
+  interactionReport() {
+    const doors = this.doorSnapshot();
+    const props = [...this.interactionProps.values()].map((p) => ({
+      id: p.id, kind: p.kind, carriedBy: p.carriedBy,
+      x: +p.anchor.x.toFixed(3), y: +p.anchor.y.toFixed(3), z: +p.anchor.z.toFixed(3),
+      placedAt: p.placedAt ?? null
+    }));
+    const log = this.interactionLog.slice(-24).map((e) => Object.assign({}, e));
+    const passed = this.interactionLog.filter((e) => e.completed && e.pass).length;
+    const failed = this.interactionLog.filter((e) => e.completed && !e.pass).length;
+    const cancelled = this.interactionLog.filter((e) => !e.completed).length;
+    const contacts = this.interactionLog.filter((e) => e.contact && e.contact.p95 !== null).map((e) => e.contact.p95);
+    return {
+      specs: Object.keys(INTERACTION_SPECS),
+      anchors: { total: this.interactionAnchors.length, kinds: this._anchorCounts() },
+      doors, props, planner: Object.assign({}, this.interactionPlanner), log,
+      summary: { entries: this.interactionLog.length, passed, failed, cancelled, worstContactP95: contacts.length ? Math.max(...contacts) : null }
+    };
   }
 
   /* Attention selection: a valid visible target from dialogue partner, the
@@ -2710,6 +3517,8 @@ export class CharacterRuntime {
     this._tickBrains(h);
     this._updatePerception();
     this._updateInteractions();
+    this._updateDoors(h);
+    this._tickInteractionPlanner(h);
     this.motionDiagnostics.recordStep(this.time, this.list);
   }
 
@@ -2740,6 +3549,17 @@ export class CharacterRuntime {
     if (p.warpStep) { p.warpStep = false; return; }
     const inp = this.input;
     const fIn = inp.f || 0, sIn = inp.s || 0;
+    // A smart-object interaction owns the body while it plays: no walking or
+    // jumping; movement input cancels it gracefully.
+    if (p.smartInteraction) {
+      if (Math.hypot(fIn, sIn) > 0.15 || inp.jump) {
+        this.cancelInteraction(p, 'move');
+      } else {
+        p.vx = 0; p.vz = 0; p.speed = 0; p.pvx = 0; p.pvz = 0; p.prevSpeed = 0;
+        if (p.anim) p.anim.setSpeed(0);
+        return;
+      }
+    }
     const crouching = !!inp.crouch && !p.jumpState;
     p.crouched = crouching && p.grounded;
     let tvx = 0, tvz = 0;
@@ -2989,6 +3809,7 @@ export class CharacterRuntime {
      when the facing error is real, while the capsule owns the yaw itself. */
   _updateHeldTurnClip(ch, h, diff) {
     if (!ch.anim) return;
+    if (ch.smartInteraction) return;
     const cur = ch.anim.current;
     if (cur === 'Turn') {
       if (ch.anim.finishedOneShot()) { ch.anim.play('Idle', 0.16); ch.gait = 'Idle'; }
@@ -3221,6 +4042,10 @@ export class CharacterRuntime {
       }
     }
     if (ch.anim) {
+      if (ch.smartInteraction) {
+        if ((ch.speed || 0) > 0.25) this.cancelInteraction(ch, 'move');
+        else { ch.anim.setSpeed(0); return; }
+      }
       // A walking state keeps its gait through a short stop-start (the crowd
       // agent braking at a waypoint or accelerating out of a pause) for a
       // short grace; only a body that stays stopped is Idle. Selection uses
@@ -3590,6 +4415,7 @@ export class CharacterRuntime {
         ch.seat.phase = occ ? 'seated' : (res ? (state === 'sitDown' ? 'sitting' : state === 'standUp' ? 'standing' : 'reserved') : 'free');
       }
     }
+    this._syncInteractionProps();
   }
 
   /* Carried prop lifecycle tied to the hand and the real desk surface. */
@@ -3885,6 +4711,8 @@ export class CharacterRuntime {
         gait: ch.gait || null, gaitIntent: ch.gaitIntent || null,
         locoBlend: ch.anim && ch.anim.blendInfo ? ch.anim.blendInfo() : null,
         crouched: !!ch.crouched, jumpY: +(ch.jumpY || 0).toFixed(3),
+        smartInteraction: ch.smartInteraction ? this.interactionSnapshot(ch.smartInteraction) : null,
+        interactionProp: this._carriedPropIdOf(ch),
         x: +ch.x.toFixed(2), z: +ch.z.toFixed(2),
         renderX: Number.isFinite(ch.renderX) ? +ch.renderX.toFixed(3) : null,
         renderZ: Number.isFinite(ch.renderZ) ? +ch.renderZ.toFixed(3) : null,
@@ -4029,6 +4857,12 @@ export class CharacterRuntime {
         hasNavObstacle: !!o.nav
       })),
       colliders: (this.physics.statics || []).map(s => ({ x: +s.x.toFixed(2), z: +s.z.toFixed(2), hw: +s.hw.toFixed(2), hd: +s.hd.toFixed(2), ry: s.ry, tag: s.tag })),
+      smartObjects: {
+        anchors: this.interactionAnchors.length, kinds: this._anchorCounts(),
+        doors: this.doorSnapshot().total, openDoors: this.doorSnapshot().open,
+        props: this.interactionProps.size, log: this.interactionLog.length,
+        planner: Object.assign({}, this.interactionPlanner)
+      },
       workforce: this.workforceReport(),
       chars
     };
