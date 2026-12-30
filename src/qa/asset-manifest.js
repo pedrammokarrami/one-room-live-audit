@@ -73,6 +73,11 @@ export const ASSET_MANIFEST = [
     bytes: null, sha256: null, review: 'confirm terms before commercial redistribution'
   },
   {
+    path: 'assets/models/furniture/product-desk.glb', kind: 'scanned-furniture', author: 'Ulan Cabanilla (Poly Haven)',
+    sourceUrl: 'https://polyhaven.com/a/metal_office_desk', license: P.license, licenseUrl: P.licenseUrl,
+    rawRedistribution: true, attribution: 'Ulan Cabanilla / Poly Haven (CC0).', destination: 'published', bytes: null, sha256: null
+  },
+  {
     path: 'assets/models/rig_source.glb', kind: 'reference-rig', author: 'Mixamo / Adobe (via three.js examples)',
     sourceUrl: T.source, license: 'Adobe Mixamo terms', licenseUrl: 'https://www.mixamo.com/#/?page=1&query=soldier',
     rawRedistribution: false, attribution: 'Mixamo content subject to Adobe Mixamo terms; optional reference, not loaded at runtime.',

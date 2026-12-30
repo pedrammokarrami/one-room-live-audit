@@ -25,6 +25,7 @@ import { STARTUP_STAFF_MAP } from './startup/roster.js';
 import { STARTUP_WORLD_ROOMS } from './startup/data.js';
 import { NpcDialoguePanel } from './dialogue.js';
 import { applyPolyHavenPbr, pbrReport } from './pbr.js';
+import { preloadFurnitureModels, furnitureModelReport } from './app/furniture-models.js';
 import { ASSET_MANIFEST, validateAssetManifest, hashLocalAssets, manifestSummary } from './qa/asset-manifest.js';
 import { attachSpeechTimeline, clearSpeechTimeline } from './character/face-rig.js';
 import { roomAudio } from './audio.js';
@@ -300,6 +301,15 @@ async function init() {
   mark('engine');
   ui.setLoading(0.9, 'Building the navigation mesh');
   await nextFrame();
+
+  // Ticket da04aa75: the scanned CC0 Product desk loads before the first
+  // layout so the kit can build it synchronously; a missing or broken model
+  // leaves the procedural desk in place (see ONE_ROOM.furnitureModels).
+  try {
+    await preloadFurnitureModels({ timeoutMs: 6000 });
+  } catch (err) {
+    console.warn('[ONE ROOM] Scanned furniture unavailable, keeping procedural desks.', err);
+  }
 
   const identity = getIdentity('startup');
   applyIdentityVisuals(identity);
@@ -2909,6 +2919,8 @@ window.ONE_ROOM = {
   },
   get interactions() { return focusedInteractions().map(i => ({ title: i.spec.title, x: +i.position.x.toFixed(2), z: +i.position.z.toFixed(2) })); },
   get charactersInfo() { return runtime ? { available: characters ? characters.available : false, clips: characters ? Object.keys(characters.clips) : [], animationMode: characters ? characters.animationMode : null, cast: characters ? characters.castInfo : null, engineReady: runtime.ready, nav: runtime.navResult, characters: runtime.snapshot().chars } : null; },
+  /* Ticket da04aa75: scanned CC0 furniture models (state, triangles, instance count). */
+  get furnitureModels() { return furnitureModelReport(); },
   get workforce() { return runtime ? runtime.workforceReport() : null; },
   get roster() { return EMPLOYEES.map(e => ({ id: e.id, name: e.name, profession: e.profession, title: e.title, dept: e.dept, persona: e.persona, personality: e.personality, expertise: e.expertise, goals: e.goals })); },
   /* People panel: the live cast of the room with their details and skills. */

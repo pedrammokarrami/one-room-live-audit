@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import * as T from './textures.js';
 import { installProps } from './props.js';
+import { makeFurnitureInstance } from './app/furniture-models.js';
 
 const UNIT = new THREE.BoxGeometry(1, 1, 1);
 UNIT.userData.shared = true;
@@ -285,44 +286,53 @@ export function createFurnitureKit(mats, screenManager) {
         screen: worldPoint(0, h + 0.45, -d * 0.18)
       });
     }
-    const topMat = K.matOf(o.top || 'walnut');
-    const legMat = K.matOf(o.base || 'blackMetal');
-    const bodyMat = K.matOf(o.body || o.top || 'walnut');
-    const drawers = o.drawers !== false;
-    const top = K.add(g, K.rbox(w, 0.06, d, 0.028, topMat, true, true, 3), 0, h - 0.03, 0);
-    // leather inlay writing pad
-    if (o.pad !== false) {
-      K.add(g, K.rbox(Math.min(0.72, w * 0.42), 0.012, d * 0.5, 0.012, mats.leatherCharcoal, false, true), 0, h + 0.004, d * 0.12);
-    }
-    // slim apron
-    K.add(g, K.box(w - 0.22, 0.05, d - 0.26, mats.graphite), 0, h - 0.072, 0);
-    if (o.legs === 'wood') {
-      for (const sx of [-1, 1]) for (const sz of [-1, 1]) K.add(g, K.taperedLeg(h - 0.07, 0.026, 0.018, legMat), sx * (w / 2 - 0.12), (h - 0.07) / 2, sz * (d / 2 - 0.1));
-      K.add(g, K.box(w - 0.26, 0.035, 0.035, legMat), 0, 0.16, -d / 2 + 0.1);
-    } else {
-      for (const sx of [-1, 1]) {
-        K.add(g, K.box(0.045, h - 0.09, 0.045, legMat), sx * (w / 2 - 0.11), (h - 0.09) / 2 + 0.02, -(d / 2 - 0.1));
-        K.add(g, K.box(0.045, h - 0.09, 0.045, legMat), sx * (w / 2 - 0.11), (h - 0.09) / 2 + 0.02, (d / 2 - 0.1));
-        K.add(g, K.box(0.055, 0.035, d - 0.06, legMat), sx * (w / 2 - 0.11), 0.018, 0);
-        K.add(g, K.box(0.055, 0.035, d - 0.06, legMat), sx * (w / 2 - 0.11), h - 0.105, 0);
+    // Scanned CC0 furniture (ticket da04aa75): when the named model is loaded
+    // the desk body is the scanned mesh fitted to this desk's own box (w × h × d),
+    // and the primitive top/legs/drawers/modesty below are skipped. The
+    // collider, workstation targets and every accessory keep their positions.
+    const scan = o.scanned ? makeFurnitureInstance(o.scanned, { w, h, d }) : null;
+    if (o.scanned) g.userData.furnitureModel = { name: o.scanned, loaded: !!scan };
+    if (scan) g.add(scan);
+    if (!scan) {
+      const topMat = K.matOf(o.top || 'walnut');
+      const legMat = K.matOf(o.base || 'blackMetal');
+      const bodyMat = K.matOf(o.body || o.top || 'walnut');
+      const drawers = o.drawers !== false;
+      const top = K.add(g, K.rbox(w, 0.06, d, 0.028, topMat, true, true, 3), 0, h - 0.03, 0);
+      // leather inlay writing pad
+      if (o.pad !== false) {
+        K.add(g, K.rbox(Math.min(0.72, w * 0.42), 0.012, d * 0.5, 0.012, mats.leatherCharcoal, false, true), 0, h + 0.004, d * 0.12);
       }
-      K.add(g, K.box(w - 0.3, 0.035, 0.035, legMat), 0, h - 0.11, -(d / 2 - 0.1));
-    }
-    if (drawers) {
-      const side = o.drawerSide === undefined ? 1 : o.drawerSide;
-      const pw = 0.44, ph = 0.5, pd = 0.54;
-      const px = side * (w / 2 - 0.34), py = h - 0.065 - ph / 2, pz = 0.0;
-      K.add(g, K.rbox(pw, ph, pd, 0.02, bodyMat), px, py, pz);
-      for (let i = 0; i < 3; i++) {
-        const fy = py - ph / 2 + 0.09 + i * (ph - 0.12) / 2;
-        K.add(g, K.rbox(pw - 0.035, (ph - 0.15) / 3, 0.022, 0.008, bodyMat, true, true), px, fy, pz + pd / 2 + 0.006);
-        K.add(g, K.rbox(0.16, 0.016, 0.026, 0.006, mats.brass, true, true), px, fy + 0.026, pz + pd / 2 + 0.026);
+      // slim apron
+      K.add(g, K.box(w - 0.22, 0.05, d - 0.26, mats.graphite), 0, h - 0.072, 0);
+      if (o.legs === 'wood') {
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) K.add(g, K.taperedLeg(h - 0.07, 0.026, 0.018, legMat), sx * (w / 2 - 0.12), (h - 0.07) / 2, sz * (d / 2 - 0.1));
+        K.add(g, K.box(w - 0.26, 0.035, 0.035, legMat), 0, 0.16, -d / 2 + 0.1);
+      } else {
+        for (const sx of [-1, 1]) {
+          K.add(g, K.box(0.045, h - 0.09, 0.045, legMat), sx * (w / 2 - 0.11), (h - 0.09) / 2 + 0.02, -(d / 2 - 0.1));
+          K.add(g, K.box(0.045, h - 0.09, 0.045, legMat), sx * (w / 2 - 0.11), (h - 0.09) / 2 + 0.02, (d / 2 - 0.1));
+          K.add(g, K.box(0.055, 0.035, d - 0.06, legMat), sx * (w / 2 - 0.11), 0.018, 0);
+          K.add(g, K.box(0.055, 0.035, d - 0.06, legMat), sx * (w / 2 - 0.11), h - 0.105, 0);
+        }
+        K.add(g, K.box(w - 0.3, 0.035, 0.035, legMat), 0, h - 0.11, -(d / 2 - 0.1));
       }
-    }
-    // modesty panel
-    if (o.modesty !== false) {
-      if (o.modesty === 'wood') K.add(g, K.rbox(w - 0.3, 0.42, 0.035, 0.015, bodyMat, true, true), 0, 0.42, -d / 2 + 0.13);
-      else K.add(g, K.box(w - 0.28, 0.3, 0.02, mats.graphite), 0, 0.44, -d / 2 + 0.14);
+      if (drawers) {
+        const side = o.drawerSide === undefined ? 1 : o.drawerSide;
+        const pw = 0.44, ph = 0.5, pd = 0.54;
+        const px = side * (w / 2 - 0.34), py = h - 0.065 - ph / 2, pz = 0.0;
+        K.add(g, K.rbox(pw, ph, pd, 0.02, bodyMat), px, py, pz);
+        for (let i = 0; i < 3; i++) {
+          const fy = py - ph / 2 + 0.09 + i * (ph - 0.12) / 2;
+          K.add(g, K.rbox(pw - 0.035, (ph - 0.15) / 3, 0.022, 0.008, bodyMat, true, true), px, fy, pz + pd / 2 + 0.006);
+          K.add(g, K.rbox(0.16, 0.016, 0.026, 0.006, mats.brass, true, true), px, fy + 0.026, pz + pd / 2 + 0.026);
+        }
+      }
+      // modesty panel
+      if (o.modesty !== false) {
+        if (o.modesty === 'wood') K.add(g, K.rbox(w - 0.3, 0.42, 0.035, 0.015, bodyMat, true, true), 0, 0.42, -d / 2 + 0.13);
+        else K.add(g, K.box(w - 0.28, 0.3, 0.02, mats.graphite), 0, 0.44, -d / 2 + 0.14);
+      }
     }
     // monitor setup
     const screensList = o.screens;
