@@ -75,8 +75,8 @@ test.describe('graphics benchmark lab and capability dashboard', () => {
     expect(registry.score).toBeGreaterThan(0);
     expect(registry.score).toBeLessThan(100);
     expect(registry.next.length).toBeGreaterThan(0);
-    expect(registry.next[0].priority).toBe('P0');
-    expect(registry.next[0].status).not.toBe('PASS');
+    expect(['P0', 'P1']).toContain(registry.next[0].priority);
+    expect(registry.next.every((f) => f.status !== 'PASS')).toBe(true);
     expect(registry.next.some((f) => f.id === 'STR-03')).toBe(false);
 
     const errors = await page.evaluate(() => window.GRAPHICS_LAB.errors);

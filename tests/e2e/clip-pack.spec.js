@@ -133,7 +133,9 @@ test('clip pack: first boot loads all 60 clips from the compact packs and caches
 test('clip pack: a missing pack falls back to the FBX loader with the same clips', async ({ page }) => {
   test.setTimeout(900000);
   await page.route('**/assets/anim-pack/*', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'missing' }));
-  const errors = await boot(page, 'low');
+  // The fallback parses 32 compressed FBX files in software WebGL; give it a
+  // longer boot window than the pack path under shard contention.
+  const errors = await boot(page, 'low', 480000);
   expect(errors).toEqual([]);
   const r = await page.evaluate(() => {
     const R = window.ONE_ROOM;

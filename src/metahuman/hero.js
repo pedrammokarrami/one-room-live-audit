@@ -29,6 +29,23 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 export const HERO_DIR = 'assets/metahuman/';
 export const ANIM_DIR = 'assets/rocketbox/anim/';
 
+/* The Rocketbox clips are stored gzip-compressed inside their *.max.fbx files
+   (tools/compress-anim-fbx.mjs, to keep the published site under its size
+   limit). Inflate when the gzip magic is present, then parse the FBX. */
+async function loadFbxAsset(loader, url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('FBX ' + url + ': HTTP ' + res.status);
+  let buffer = await res.arrayBuffer();
+  const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+  if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('gzip DecompressionStream unavailable');
+    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+    buffer = await new Response(stream).arrayBuffer();
+  }
+  const base = url.slice(0, url.lastIndexOf('/') + 1);
+  return new Promise((resolve, reject) => loader.parse(buffer, base, resolve, (err) => reject(new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err)))));
+}
+
 export const LOD_DEFS = [
   { id: 0, key: 'hero', file: 'business-female-02.glb', label: 'LOD0 Hero', share: '100%' },
   { id: 1, key: 'lod1', file: 'business-female-02_lod1.glb', label: 'LOD1 Mid', share: '50%' },
@@ -134,7 +151,7 @@ export class HeroCharacter {
     const boneNames = this.instances[0].bones;
     const missing = new Set();
     const loadedClips = await Promise.all(Object.entries(CLIP_SPECS).map(async ([logical, [file, opts]]) => {
-      const fbx = await fbxLoader.loadAsync(ANIM_DIR + file + '.max.fbx');
+      const fbx = await loadFbxAsset(fbxLoader, ANIM_DIR + file + '.max.fbx');
       tick('Loaded clip ' + logical);
       return { logical, file, opts, src: fbx.animations && fbx.animations[0] };
     }));

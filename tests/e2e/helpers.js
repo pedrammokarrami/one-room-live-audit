@@ -5,11 +5,11 @@ export const BOOT_TIMEOUT = 240000;
 /* Opens the room, waits for the engine (Rapier + Recast + the first layout)
    to be ready and selects the LOW profile: the CI browser rasterises in
    software (SwiftShader), and the character engine must hold its budget there. */
-export async function boot(page, quality = 'low') {
+export async function boot(page, quality = 'low', timeout = BOOT_TIMEOUT) {
   const consoleErrors = [];
   page.on('pageerror', (e) => consoleErrors.push(String(e && e.message ? e.message : e)));
   await page.goto('/index.html?ci=1');
-  await page.waitForFunction(() => window.ONE_ROOM && window.ONE_ROOM.state.ready && window.ONE_ROOM.runtime && window.ONE_ROOM.runtime.ready, null, { timeout: BOOT_TIMEOUT });
+  await page.waitForFunction(() => window.ONE_ROOM && window.ONE_ROOM.state.ready && window.ONE_ROOM.runtime && window.ONE_ROOM.runtime.ready, null, { timeout });
   await page.evaluate((q) => window.ONE_ROOM.setQuality(q), quality);
   page.__consoleErrors = consoleErrors;
   return consoleErrors;

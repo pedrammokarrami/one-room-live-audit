@@ -21,7 +21,7 @@ test('identity review desk: three judges complete 10 blind cases and the summary
   expect(await page.locator('#reviewDesk [data-rd-close]').count()).toBeGreaterThanOrEqual(1);
   expect(await page.locator('#helpReviewBtn').count()).toBe(1);
   const snap0 = await page.evaluate(() => window.ONE_ROOM.reviewDesk);
-  expect(snap0.cases).toBe(10);
+  expect(snap0.cases.length).toBe(10);
   expect(snap0.threshold).toBe(8);
   expect(snap0.activeJudge).toBe(1);
   expect(snap0.summary).toBe(false);

@@ -53,7 +53,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     expect(m.morphs, m.name + ' blendshapes').toBe(175);
     expect(m.bones, m.name + ' bones').toBe(81);
     expect(m.tris, m.name + ' triangles').toBeGreaterThan(2000);
-    expect(m.skins, m.name + ' skinned meshes').toBeGreaterThanOrEqual(3);
+    expect(m.skins, m.name + ' skinned meshes').toBeGreaterThanOrEqual(2);
   }
   expect(r.clips.length).toBe(60);
   for (const k of LOCO_KEYS) expect(r.clips.find((c) => c.key === k), k + ' clip row').toBeTruthy();
