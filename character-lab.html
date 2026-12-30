@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ONE ROOM — Character Lab</title>
+  <meta name="description" content="Character Lab: rig validation, animation inventory and clip playback for the ONE ROOM Rocketbox PBR cast on the real clip pack stack.">
+  <link rel="stylesheet" href="graphics.css">
+  <link rel="stylesheet" href="character-lab.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.min.js",
+        "three/addons/": "./vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="cl" class="cl">
+    <div class="cl-stage">
+      <canvas id="clCanvas" aria-label="Character preview render"></canvas>
+
+      <header class="lab-top cl-top">
+        <div class="lab-brand"><b>ONE ROOM</b><span>CHARACTER LAB · RIG &amp; ANIMATION AUDIT</span></div>
+        <div class="lab-status">
+          <i id="clDot" class="lab-dot"></i>
+          <span id="clStatus">BOOT</span>
+          <a class="lab-btn" href="index.html">Back to room</a>
+        </div>
+      </header>
+
+      <div class="cl-stats" aria-label="Live readouts">
+        <div class="lab-stat"><span>FPS</span><b id="clFps">0.0</b></div>
+        <div class="lab-stat"><span>Model</span><b id="clStatModel">—</b></div>
+        <div class="lab-stat"><span>Clip</span><b id="clStatClip">—</b></div>
+        <div class="lab-stat"><span>Time</span><b id="clStatTime">0.00 s</b></div>
+      </div>
+
+      <section class="lab-panel cl-controls" aria-label="Playback controls">
+        <div class="lab-row"><span class="lab-k">MODEL</span><select id="clModelSel" class="cl-select" aria-label="Character model"></select></div>
+        <div class="lab-row"><span class="lab-k">CLIP</span><select id="clClipSel" class="cl-select" aria-label="Animation clip"></select></div>
+        <div class="lab-row">
+          <span class="lab-k">PLAY</span>
+          <button id="clPlay" class="lab-btn is-primary" type="button" aria-pressed="false">Pause</button>
+          <button id="clSkel" class="lab-btn" type="button" aria-pressed="false" title="Show skeleton overlay">Skeleton</button>
+          <button id="clReset" class="lab-btn" type="button" title="Reset orbit camera">Reset view</button>
+        </div>
+        <div class="lab-row">
+          <span class="lab-k">SPEED</span>
+          <input id="clSpeed" type="range" min="0.1" max="2" step="0.05" value="1" aria-label="Playback speed">
+          <b id="clSpeedVal" class="cl-num">1.00×</b>
+        </div>
+        <div id="clMeta" class="lab-meta">Booting the cast…</div>
+      </section>
+    </div>
+
+    <main class="cl-docs">
+      <section class="dash-section">
+        <div class="dash-section-head"><h2>Rig validation</h2><small id="clAuditMeta">waiting for the cast</small></div>
+        <div class="dash-body"><div id="clAudit" class="dash-table-wrap"></div></div>
+      </section>
+      <section class="dash-section">
+        <div class="dash-section-head"><h2>Cast models</h2><small id="clModelsMeta"></small></div>
+        <div class="dash-body"><div id="clModels" class="dash-table-wrap"></div></div>
+      </section>
+      <section class="dash-section">
+        <div class="dash-section-head"><h2>Animation clips</h2><small id="clClipsMeta"></small></div>
+        <div class="dash-body"><div id="clClips" class="dash-table-wrap"></div></div>
+      </section>
+    </main>
+
+    <div id="clErrors" class="lab-errors is-hidden" role="alert"></div>
+  </div>
+  <script type="module" src="src/qa/character-lab.js"></script>
+</body>
+</html>

@@ -1,0 +1,115 @@
+import { test, expect } from '@playwright/test';
+
+/* Character Lab (ticket a0e06a5d): the opt-in rig/animation audit page.
+   It loads the real Rocketbox PBR cast through RocketboxCast (KTX2 mobile
+   GLBs + compact clip pack), validates the 81-bone Bip01 rig, 175 blendshapes
+   and skin weights, lists all 34 clips and plays any clip on any model. */
+test('Character Lab: rig audit validates the Rocketbox cast and plays clips on any model', async ({ page }) => {
+  test.setTimeout(600000);
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e && e.message ? e.message : e)));
+
+  await page.goto('/character-lab.html?ci=1');
+  await page.waitForFunction(() => window.CHARACTER_LAB && window.CHARACTER_LAB.ready === true, null, { timeout: 480000 });
+
+  const r = await page.evaluate(() => {
+    const L = window.CHARACTER_LAB;
+    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), snap: L.snapshot() };
+  });
+  expect(pageErrors.filter(Boolean)).toEqual([]);
+  expect(r.info.format).toBe('metahuman-glb');
+  expect(r.info.clipSource).toBe('pack');
+  expect(r.info.chars).toBe(10);
+  expect(r.audit).toBeTruthy();
+  expect(r.audit.checks).toBeGreaterThanOrEqual(15);
+  const byId = {};
+  for (const row of r.audit.rows) byId[row.id] = row;
+  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15']) {
+    expect(byId[id], id + ' row').toBeTruthy();
+    expect(byId[id].status, id + ': ' + byId[id].detail).toBe('PASS');
+  }
+  // The mission asks for authored IK helper bones; the skeleton has none and
+  // the runtime solves foot/hand/seat IK procedurally — recorded as a FAIL row.
+  expect(byId['RIG-14'].status).toBe('FAIL');
+  expect(byId['RIG-14'].detail).toMatch(/IK/i);
+  expect(r.audit.bones).toBe(81);
+  expect(r.audit.skeletonBones).toBe(80);
+  expect(r.audit.morphs).toBe(175);
+  expect(r.audit.faceBones).toBeGreaterThanOrEqual(12);
+  expect(r.audit.skin.meshes).toBeGreaterThanOrEqual(3);
+  expect(r.audit.skin.zero).toBe(0);
+  expect(r.audit.skin.badSum).toBe(0);
+  expect(r.audit.pass).toBe(r.audit.checks - r.audit.fail);
+  expect(r.audit.fail).toBe(1);
+
+  expect(r.models.length).toBe(10);
+  for (const m of r.models) {
+    expect(m.morphs, m.name + ' blendshapes').toBe(175);
+    expect(m.bones, m.name + ' bones').toBe(81);
+    expect(m.tris, m.name + ' triangles').toBeGreaterThan(2000);
+    expect(m.skins, m.name + ' skinned meshes').toBeGreaterThanOrEqual(3);
+  }
+  expect(r.clips.length).toBe(34);
+  for (const c of r.clips) {
+    expect(c.duration, c.key + ' duration').toBeGreaterThan(0.1);
+    expect(c.tracks, c.key + ' tracks').toBeGreaterThan(100);
+  }
+  const walkM = r.clips.find((c) => c.key === 'WalkM');
+  expect(walkM.rootY).toBeTruthy();
+  expect(walkM.rootY[1]).toBeGreaterThan(0.2);
+  expect(walkM.rootY[1]).toBeLessThan(1.4);
+
+  // DOM: validation rows, model table and clip table are rendered.
+  expect(await page.locator('#clAudit .cl-audit-row').count()).toBe(r.audit.checks);
+  expect(await page.locator('#clAudit .cl-audit-row[data-cl-check="RIG-14"][data-cl-status="FAIL"]').count()).toBe(1);
+  expect(await page.locator('#clAudit .cl-audit-row[data-cl-check="RIG-06"][data-cl-status="PASS"]').count()).toBe(1);
+  expect(await page.locator('#clModels .cl-model-row').count()).toBe(10);
+  expect(await page.locator('#clClips .cl-clip-row').count()).toBe(34);
+
+  // Playback: model swap, clip switch, mixer advance, speed, pause, skeleton overlay.
+  const p = await page.evaluate(() => {
+    const L = window.CHARACTER_LAB;
+    const okModel = L.selectModel('Business_Female_02');
+    const okClip = L.playClip('WalkF');
+    const t0 = L.advance(0.3);
+    const s1 = L.snapshot();
+    L.setSpeed(2);
+    const t2 = L.advance(0.25);
+    L.setSkeleton(true);
+    const sk = L.snapshot();
+    L.setSkeleton(false);
+    const stopped = L.setPlaying(false);
+    const pausedT = L.advance(0.4);
+    const playing = L.setPlaying(true);
+    const sEnd = L.snapshot();
+    return { okModel, okClip, t0, s1, t2, sk, stopped, pausedT, playing, sEnd, errors: L.errors.slice(0, 5) };
+  });
+  expect(p.errors).toEqual([]);
+  expect(p.okModel).toBe(true);
+  expect(p.okClip).toBe(true);
+  expect(p.s1.model).toBe('Business_Female_02');
+  expect(p.s1.clip).toBe('WalkF');
+  expect(p.s1.playing).toBe(true);
+  expect(p.t0).toBeGreaterThan(0.25);
+  expect(p.t2).toBeGreaterThan(p.t0 + 0.4);   // speed 2 doubles the mixer advance
+  expect(p.sk.skeleton).toBe(true);
+  expect(p.sk.skeletonVisible).toBe(true);
+  expect(p.stopped).toBe(false);
+  expect(p.pausedT).toBeCloseTo(p.t2, 2);     // paused mixer holds its time
+  expect(p.playing).toBe(true);
+  expect(p.sEnd.playing).toBe(true);
+
+  const errors = await page.evaluate(() => (window.CHARACTER_LAB.errors || []).slice(0, 5));
+  expect(errors).toEqual([]);
+});
+
+test('Character Lab: the help sheet links to the lab page', async ({ page }) => {
+  const res = await page.request.get('/index.html');
+  expect(res.ok()).toBe(true);
+  const html = await res.text();
+  expect(html).toContain('id="helpCharacterLabBtn"');
+  expect(html).toContain('Character lab');
+  const lab = await page.request.get('/character-lab.html');
+  expect(lab.ok()).toBe(true);
+  expect(await lab.text()).toContain('src="src/qa/character-lab.js"');
+});

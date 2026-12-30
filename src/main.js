@@ -162,7 +162,8 @@ const ui = new UI({
   onTourPrev: () => tourGo(-1),
   onTourNext: () => tourGo(1),
   onTourExit: () => exitTour(true),
-  onReviewDesk: () => { if (reviewDesk) reviewDesk.open(); }
+  onReviewDesk: () => { if (reviewDesk) reviewDesk.open(); },
+  onCharacterLab: () => { openCharacterLab(); }
 });
 ui.setupIdentityNav(IDENTITIES);
 ui.setIdentity(getIdentity('startup'), 'all');
@@ -623,6 +624,16 @@ function mergeLayoutGeometry(root) {
     for (const g of geos) g.dispose();
   }
   return { mergedCount, removedCount };
+}
+
+function openCharacterLab() {
+  // Ticket a0e06a5d: the Character Lab is a separate QA page (not imported by
+  // the product); open it beside the room when the host allows, else navigate.
+  try {
+    const w = window.open('character-lab.html', '_blank', 'noopener');
+    if (!w) window.location.href = 'character-lab.html';
+  } catch (e) { try { window.location.href = 'character-lab.html'; } catch (e2) { /* noop */ } }
+  return true;
 }
 
 function removeActiveLayout() {
@@ -2968,6 +2979,7 @@ window.ONE_ROOM = {
   closePeople: () => { if (peopleUI) peopleUI.close(); return false; },
   openReviewDesk: () => { if (reviewDesk) reviewDesk.open(); return !!(reviewDesk && reviewDesk.isOpen()); },
   closeReviewDesk: () => { if (reviewDesk) reviewDesk.close(); return false; },
+  openCharacterLab: () => openCharacterLab(),
   get reviewDesk() { return reviewDesk ? reviewDesk.snapshot() : null; },
   addNpcSkill: (profileId, skill) => addNpcSkill(profileId, skill),
   removeNpcSkill: (profileId, skill) => removeNpcSkill(profileId, skill),

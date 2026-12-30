@@ -1,0 +1,50 @@
+/* =========================================================
+   CHARACTER LAB (character-lab.html only)
+   Loaded after graphics.css; adds the staged canvas + scrollable
+   audit panels used by the character R&D harness. Not loaded by
+   the product index.html.
+   ========================================================= */
+
+html, body { height: auto; min-height: 100%; background: #05070a; }
+
+.cl { min-height: 100vh; display: flex; flex-direction: column; }
+
+.cl-stage {
+  position: relative; height: 56vh; min-height: 340px; max-height: 620px;
+  background: #070b11; border-bottom: 1px solid var(--lab-line); overflow: hidden;
+}
+#clCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#clCanvas:active { cursor: grabbing; }
+
+.cl-top { position: absolute; top: 10px; left: 12px; right: 12px; z-index: 3; pointer-events: none; }
+.cl-top > * { pointer-events: auto; }
+.cl-top .lab-btn { text-decoration: none; display: inline-flex; align-items: center; }
+
+.cl-stats {
+  position: absolute; top: 46px; right: 12px; z-index: 2;
+  display: grid; grid-template-columns: repeat(2, minmax(92px, 1fr)); gap: 4px;
+  pointer-events: none;
+}
+.cl-stats .lab-stat b { font-size: 11px; }
+
+.cl-controls {
+  position: absolute; left: 12px; right: 12px; bottom: 10px; z-index: 3;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.cl-select {
+  flex: 1 1 auto; min-width: 0; max-width: 100%;
+  background: rgba(12, 18, 28, 0.9); color: var(--lab-ink); border: 1px solid var(--lab-line);
+  border-radius: 8px; padding: 6px 8px; font: 11px 'Manrope', system-ui, sans-serif;
+}
+.cl-select:focus { outline: 1px solid rgba(116, 182, 255, 0.7); }
+.cl-num { font-size: 10px; color: var(--lab-mut); font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+.cl-controls input[type="range"] { flex: 1 1 auto; accent-color: #74b6ff; }
+
+.cl-docs { padding: 10px 12px 44px; display: grid; gap: 10px; max-width: 1100px; width: 100%; margin: 0 auto; }
+.cl-docs table.dash-table td:last-child { color: var(--lab-mut); }
+.cl-docs .cl-play-cell { white-space: nowrap; }
+
+@media (max-width: 620px) {
+  .cl-stats { grid-template-columns: repeat(2, minmax(80px, 1fr)); top: 42px; right: 10px; }
+  .cl-stage { height: 60vh; min-height: 360px; }
+}

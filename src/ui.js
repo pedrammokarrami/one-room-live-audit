@@ -17,7 +17,7 @@ export class UI {
 
   _cache() {
     const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'debugBtn', 'debugOverlay', 'debugStats', 'qualityBtn', 'qualityLabel', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError',
-      'sceneBtn', 'sceneClock', 'studioPanel', 'studioClose', 'timeRange', 'timeClock', 'timeQuick', 'volumeRange', 'audioState', 'muteBtn', 'presetName', 'presetSave', 'shareLink', 'presetList', 'helpTourBtn', 'helpReviewBtn',
+      'sceneBtn', 'sceneClock', 'studioPanel', 'studioClose', 'timeRange', 'timeClock', 'timeQuick', 'volumeRange', 'audioState', 'muteBtn', 'presetName', 'presetSave', 'shareLink', 'presetList', 'helpTourBtn', 'helpReviewBtn', 'helpCharacterLabBtn',
       'tourHud', 'tourKicker', 'tourTitle', 'tourSub', 'tourPrev', 'tourNext', 'tourExit', 'tourDots'];
     for (const id of ids) this.el[id] = document.getElementById(id);
   }
@@ -34,6 +34,7 @@ export class UI {
     e.helpPanel.addEventListener('click', (ev) => { if (ev.target === e.helpPanel) this.closeHelp(); });
     if (e.helpTourBtn) e.helpTourBtn.addEventListener('click', () => { this.closeHelp(); if (this.cb.onTour) this.cb.onTour(); });
     if (e.helpReviewBtn) e.helpReviewBtn.addEventListener('click', () => { this.closeHelp(); if (this.cb.onReviewDesk) this.cb.onReviewDesk(); });
+    if (e.helpCharacterLabBtn) e.helpCharacterLabBtn.addEventListener('click', () => { this.closeHelp(); if (this.cb.onCharacterLab) this.cb.onCharacterLab(); });
     if (e.sceneBtn) e.sceneBtn.addEventListener('click', () => this.toggleStudio());
     if (e.studioClose) e.studioClose.addEventListener('click', () => this.closeStudio());
     if (e.timeRange) e.timeRange.addEventListener('input', () => { if (this.cb.onTimeChange) this.cb.onTimeChange(parseFloat(e.timeRange.value)); });
