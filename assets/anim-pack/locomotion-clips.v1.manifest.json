@@ -1,0 +1,133 @@
+{
+  "format": "one-room-locomotion-pack-summary",
+  "generatedBy": "tools/build-locomotion-pack.mjs",
+  "source": {
+    "name": "Quaternius Universal Animation Library (standard free pack)",
+    "author": "Quaternius",
+    "licence": "CC0-1.0",
+    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sourceUrl": "https://quaternius.com/packs/universalanimationlibrary.html",
+    "mirrorRepo": "https://github.com/J-Ponzo/gltf-universal-animation-library",
+    "commit": "e24c23cf2a1323488a3faa226ea7ea21f644b73e",
+    "gltfFile": "glTF/AnimationLibrary_Godot_Standard.gltf",
+    "binFile": "glTF/AnimationLibrary_Godot_Standard.bin"
+  },
+  "targetRigs": {
+    "M": {
+      "glb": "assets/metahuman/mobile/business-male-01.glb",
+      "bipRestY": 0.8952,
+      "bones": 81
+    },
+    "F": {
+      "glb": "assets/metahuman/mobile/business-female-01.glb",
+      "bipRestY": 0.9233,
+      "bones": 81
+    }
+  },
+  "provenance": {
+    "name": "Quaternius Universal Animation Library (standard free pack)",
+    "author": "Quaternius",
+    "licence": "CC0-1.0",
+    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sourceUrl": "https://quaternius.com/packs/universalanimationlibrary.html",
+    "mirrorRepo": "https://github.com/J-Ponzo/gltf-universal-animation-library",
+    "commit": "e24c23cf2a1323488a3faa226ea7ea21f644b73e",
+    "note": "Captured clips are Quaternius UAL loops retargeted to the Rocketbox Bip01 rig; derived clips (WalkBack, StrafeLeft, StrafeRight, Accel, Decel, Stumble) are marked combined in each clip entry and in the Character Lab."
+  },
+  "captureMap": [
+    {
+      "logical": "WalkBack",
+      "kind": "derived",
+      "source": "Quaternius Walk_Loop (time-reversed backward walk)",
+      "duration": 1.3333
+    },
+    {
+      "logical": "StrafeLeft",
+      "kind": "derived",
+      "source": "Quaternius Walk_Loop (leg chain yawed +90°, torso facing forward)",
+      "duration": 1.3333
+    },
+    {
+      "logical": "StrafeRight",
+      "kind": "derived",
+      "source": "Quaternius Walk_Loop (leg chain yawed -90°, torso facing forward)",
+      "duration": 1.3333
+    },
+    {
+      "logical": "Jog",
+      "kind": "captured",
+      "source": "Jog_Fwd_Loop (in-place jog cycle)",
+      "duration": 0.9167
+    },
+    {
+      "logical": "Sprint",
+      "kind": "captured",
+      "source": "Sprint_Loop (in-place sprint cycle)",
+      "duration": 0.6667
+    },
+    {
+      "logical": "Accel",
+      "kind": "derived",
+      "source": "Quaternius Idle_Loop → Jog_Fwd_Loop blend (acceleration)",
+      "duration": 0.55
+    },
+    {
+      "logical": "Decel",
+      "kind": "derived",
+      "source": "Quaternius Jog_Fwd_Loop → Idle_Loop blend (deceleration)",
+      "duration": 0.65
+    },
+    {
+      "logical": "Stumble",
+      "kind": "derived",
+      "source": "Quaternius Walk_Loop + procedural forward stumble lean (derived)",
+      "duration": 1.3333
+    },
+    {
+      "logical": "CrouchIdle",
+      "kind": "captured",
+      "source": "Crouch_Idle_Loop (crouched idle)",
+      "duration": 2.9167
+    },
+    {
+      "logical": "CrouchWalk",
+      "kind": "captured",
+      "source": "Crouch_Fwd_Loop (crouched walk cycle)",
+      "duration": 2
+    },
+    {
+      "logical": "JumpStart",
+      "kind": "captured",
+      "source": "Jump_Start (take-off)",
+      "duration": 1.3333
+    },
+    {
+      "logical": "JumpAir",
+      "kind": "captured",
+      "source": "Jump_Loop (airborne loop)",
+      "duration": 2.5
+    },
+    {
+      "logical": "JumpLand",
+      "kind": "captured",
+      "source": "Jump_Land (landing)",
+      "duration": 1.25
+    }
+  ],
+  "file": "locomotion-clips.v1.pack",
+  "bytes": 518872,
+  "gzipBytes": 198634,
+  "sha256": "6cacae2588a00d044950d3937043522e6eca515e83017f4ee4fdffd98f1a2987",
+  "headerBytes": 236932,
+  "binaryBytes": 281936,
+  "clips": 26,
+  "stats": {
+    "tracks": 1404,
+    "staticTracks": 696,
+    "movingTracks": 682
+  },
+  "validation": {
+    "ok": true,
+    "failures": []
+  }
+}
