@@ -322,6 +322,31 @@ function deserializeClip(obj) {
   return new THREE.AnimationClip(obj.name, obj.duration, tracks);
 }
 
+/* Fetch an FBX asset and parse it. The Rocketbox animation clips are stored
+   gzipped in the repository (*.fbx.gz, 15 MB instead of 80 MB) to keep the
+   published site under its size limit; a plain *.fbx is still accepted when
+   the gzip is absent. The response is inflated only when it carries the gzip
+   magic, so a host that sets Content-Encoding: gzip also works. */
+async function loadFbxAsset(loader, url) {
+  const fetchBuffer = async (u) => {
+    const res = await fetch(u);
+    if (!res.ok) throw new Error('FBX ' + u + ': HTTP ' + res.status);
+    const buffer = await res.arrayBuffer();
+    const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+    if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('gzip DecompressionStream unavailable');
+      const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return await new Response(stream).arrayBuffer();
+    }
+    return buffer;
+  };
+  let buffer;
+  try { buffer = await fetchBuffer(url + '.gz'); }
+  catch (e) { buffer = await fetchBuffer(url); }
+  const base = url.slice(0, url.lastIndexOf('/') + 1);
+  return new Promise((res, rej) => loader.parse(buffer, base, res, (err) => rej(new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err)))));
+}
+
 /* ---------- compact clip pack (assets/anim-pack) ---------- */
 async function fetchClipPack(url) {
   const res = await fetch(url);
@@ -482,7 +507,7 @@ export class RocketboxCast {
     const boneNames = new Set();
     this.protos[0].model.traverse(o => { if (o.isBone || o.name === 'Bip01') boneNames.add(o.name); });
     const loader = new FBXLoader();
-    const load = (url) => new Promise((res, rej) => loader.load(url, res, undefined, (e) => rej(new Error('FBX ' + url + ': ' + (e && e.message ? e.message : e)))));
+    const load = (url) => loadFbxAsset(loader, url);
     await this._loadClips(load, boneNames, tick, true);
     this._finalizeLoadedClips(true);
     // The adapted Bip01.position values are already in metres.
@@ -531,7 +556,7 @@ export class RocketboxCast {
   /* ---------------- original untextured FBX cast (fallback) ---------------- */
   async _loadFBX(onProgress) {
     const loader = new FBXLoader();
-    const load = (url) => new Promise((res, rej) => loader.load(url, res, undefined, (e) => rej(new Error('FBX ' + url + ': ' + (e && e.message ? e.message : e)))));
+    const load = (url) => loadFbxAsset(loader, url);
     const { urls: animUrls } = clipFiles();
     const total = CHARS.length + animUrls.length;
     let done = 0;

@@ -52,7 +52,7 @@ export const ASSET_MANIFEST = [
     'm_idle_neutral_01', 'm_run_neutral_01', 'm_sit_chair_idle_look_around', 'm_sit_chair_idle_neutral_01',
     'm_sit_down_chair_01', 'm_sit_stand_up_chair_01', 'm_sit_table_breathe_01', 'm_sit_table_idle_look_around',
     'm_turn_left_90', 'm_turn_right_90', 'm_walk_neutral_01', 'm_work_table'].map((n) => ({
-    path: 'assets/rocketbox/anim/' + n + '.max.fbx', kind: 'animation-fbx', author: 'Microsoft Rocketbox',
+    path: 'assets/rocketbox/anim/' + n + '.max.fbx.gz', kind: 'animation-fbx', author: 'Microsoft Rocketbox',
     sourceUrl: R.source, license: R.license, licenseUrl: R.licenseUrl,
     rawRedistribution: true, attribution: R.attribution, destination: 'published', bytes: null, sha256: null
   })),

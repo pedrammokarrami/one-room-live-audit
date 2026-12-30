@@ -1,0 +1,41 @@
+name: Compress animation FBX
+
+# Ticket ec823052 — the GLB cast boots from the compact clip pack; the 32
+# Rocketbox FBX clip sources stay in the repository as the fallback path but
+# are stored gzipped (83.3 MB -> ~15 MB) so the published site fits its 100 MB
+# limit. Path-filtered on the script itself so the commit it pushes does not
+# retrigger it; a second run with only *.fbx.gz left is a no-op.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/compress-anim-fbx.mjs'
+      - '.github/workflows/compress-anim.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  compress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Gzip the Rocketbox animation FBX sources
+        run: node tools/compress-anim-fbx.mjs
+      - name: Commit the gzipped sources when they changed
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A assets/rocketbox/anim
+          if git diff --cached --quiet; then
+            echo "animation FBX already compressed"
+            exit 0
+          fi
+          git commit -m "Store the Rocketbox animation FBX sources gzipped"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
