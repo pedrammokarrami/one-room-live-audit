@@ -62,6 +62,19 @@ const ASSETS = [
     minTriangles: 6000,
     maxBytes: 3 * 1024 * 1024,
     maxGzipBytes: 2.5 * 1024 * 1024
+  },
+  {
+    asset: 'katana_stand_01',
+    name: 'Katana Stand 01',
+    author: 'Rico Cilliers (Poly Haven)',
+    dimensionsMm: [296, 53, 182],
+    out: 'product-monitor-stand.glb',
+    manifest: 'product-monitor-stand.manifest.json',
+    describe: 'Product monitor stand pilot (ticket 5662894e): scanned CC0 wooden display stand used as the monitor stand',
+    simplify: null,
+    minTriangles: 1000,
+    maxBytes: 2 * 1024 * 1024,
+    maxGzipBytes: 1.5 * 1024 * 1024
   }
 ];
 

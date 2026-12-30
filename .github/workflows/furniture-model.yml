@@ -38,6 +38,8 @@ jobs:
             assets/models/furniture/product-desk.manifest.json
             assets/models/furniture/product-chair.glb
             assets/models/furniture/product-chair.manifest.json
+            assets/models/furniture/product-monitor-stand.glb
+            assets/models/furniture/product-monitor-stand.manifest.json
           if-no-files-found: error
       - name: Commit the models when they changed
         run: |
