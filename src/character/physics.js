@@ -46,13 +46,24 @@ export class PhysicsWorld {
   /* ---------------- static environment ---------------- */
   addStaticBox(x, y, z, hw, hh, hd, ry = 0, tag = '') {
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry || 0);
+    return this.addOrientedBox(x, y, z, hw, hh, hd, q, tag, ry || 0);
+  }
+
+  /* A collider tilted on any axis (validation probes for ramps and stairs).
+     Not used by the room layouts; the collider lives in the same world. */
+  addSlopedBox(x, y, z, hw, hh, hd, rx = 0, ry = 0, rz = 0) {
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0));
+    return this.addOrientedBox(x, y, z, hw, hh, hd, q, 'probe', ry || 0, rx || 0, rz || 0);
+  }
+
+  addOrientedBox(x, y, z, hw, hh, hd, q, tag = '', ry = 0, rx = 0, rz = 0) {
     const desc = RAPIER.ColliderDesc.cuboid(hw, hh, hd)
       .setTranslation(x, y, z)
       .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
       .setFriction(0.65)
       .setRestitution(0);
     const collider = this.world.createCollider(desc);
-    const entry = { collider, x, y, z, hw, hh, hd, ry: ry || 0, tag };
+    const entry = { collider, x, y, z, hw, hh, hd, ry, rx, rz, tag };
     this.statics.push(entry);
     return entry;
   }

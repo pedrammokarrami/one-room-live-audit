@@ -42,6 +42,13 @@ import { STARTUP_ROOMS } from '../startup/building.js';
 const NPC_RADIUS = 0.29;
 const ARRIVE_TOL = 0.26;
 const SEAT_SPACING = 0.78;
+const perfNow = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+function perfStat(arr) {
+  if (!arr || !arr.length) return null;
+  const s = arr.slice().sort((a, b) => a - b);
+  const q = (u) => s[Math.min(s.length - 1, Math.floor((s.length - 1) * u))];
+  return { n: s.length, p50: +q(0.5).toFixed(3), p95: +q(0.95).toFixed(3), max: +s[s.length - 1].toFixed(3), mean: +(s.reduce((a, b) => a + b, 0) / s.length).toFixed(3) };
+}
 // Unified locomotion state set (ticket 7f4a5d66): states driven by the
 // LocomotionController, the one-shot transitions between them and the
 // states whose feet are solved by the contact plant.
@@ -586,6 +593,9 @@ export class CharacterRuntime {
     this.situationLog = [];
     this.situationSeq = 0;
     this.roomClock = { startHour: 9, secondsPerSecond: 20, offsetHours: 0 };
+    // Character subsystem performance samples (ticket 8575b17e).
+    this.perfSamples = { step: [], anim: [], physics: [], crowd: [], ai: [], facial: [] };
+    this.perfCap = 240;
     this.settleRuns = 0;
     this._navDirty = false;
     // Workforce: every NPC has a brain and an employee/support profile, and the
@@ -1563,6 +1573,7 @@ export class CharacterRuntime {
   }
 
   _flushPresentation(force = false) {
+    const perfAnim0 = perfNow();
     const h = PHYS.fixedDt;
     const budget = this.crowdBudget || crowdBudget(this.profile ? this.profile.id : 'low');
     const cap = Math.max(1, budget.maxAnimationUpdates || 16);
@@ -1592,6 +1603,7 @@ export class CharacterRuntime {
       this.crowdStats.animationUpdates++;
     }
     if (due.length > used) this.crowdStats.animationSkipped += due.length - used;
+    this._perfPush('anim', perfNow() - perfAnim0);
   }
 
   _updateCharacterPresentation(ch, dt) {
@@ -1624,9 +1636,16 @@ export class CharacterRuntime {
         // Far tier facial at ~15 Hz: blinks, gaze morphs and emotions stay alive
         // without paying the per-frame morph write.
         ch._faceAccum = (ch._faceAccum || 0) + dt;
-        if (ch._faceAccum >= 0.066) { ch.face.update(ch._faceAccum, ch); ch._faceAccum = 0; this.crowdStats.facialUpdates++; }
+        if (ch._faceAccum >= 0.066) {
+          const tf = perfNow();
+          ch.face.update(ch._faceAccum, ch);
+          this._perfPush('facial', perfNow() - tf);
+          ch._faceAccum = 0; this.crowdStats.facialUpdates++;
+        }
       } else {
+        const tf = perfNow();
         ch.face.update(dt, ch);
+        this._perfPush('facial', perfNow() - tf);
         this.crowdStats.facialUpdates++;
       }
     }
@@ -3609,6 +3628,7 @@ export class CharacterRuntime {
   }
 
   _fixedStep(h) {
+    const perfStep0 = perfNow();
     for (const ch of this.list) {
       if (!ch.previousPosition) ch.previousPosition = { x: ch.x, z: ch.z };
       ch.previousPosition.x = ch.x; ch.previousPosition.z = ch.z;
@@ -3630,6 +3650,7 @@ export class CharacterRuntime {
         this._enterDialogueNow(ch, d.faceX, d.faceZ);
       }
     }
+    const perfAi0 = perfNow();
     const aiBudget = Math.max(1, (this.crowdBudget || crowdBudget(this.profile ? this.profile.id : 'low')).maxAiUpdates || 16);
     const due = [];
     for (const ch of this.list) {
@@ -3653,19 +3674,91 @@ export class CharacterRuntime {
       if (ch.motionStats) ch.motionStats.aiUpdates++;
       this.crowdStats.aiUpdates++;
     }
+    this._perfPush('ai', perfNow() - perfAi0);
+    const perfCrowd0 = perfNow();
     if (p) this._movePlayer(h);
     if (this.crowd) this.crowd.update(h);
     for (const ch of this.list) if (!ch.isPlayer && ch.spawned !== false) this._applyCrowdMovement(ch, h);
+    const perfPhys0 = perfNow();
     this.physics.step();
+    this._perfPush('physics', perfNow() - perfPhys0);
     this.fixedSteps++;
     this._updateDynamicObstacles(h);
     for (const ch of this.list) if (!ch.isPlayer && ch.spawned !== false) this._postStep(ch, h);
+    const perfAi1 = perfNow();
     this._tickBrains(h);
+    this._perfPush('ai', perfNow() - perfAi1);
     this._updatePerception();
     this._updateInteractions();
     this._updateDoors(h);
     this._tickInteractionPlanner(h);
+    this._perfPush('crowd', perfNow() - perfCrowd0);
     this.motionDiagnostics.recordStep(this.time, this.list);
+    this._perfPush('step', perfNow() - perfStep0);
+  }
+
+  _perfPush(key, ms) {
+    const arr = this.perfSamples && this.perfSamples[key];
+    if (!arr || !Number.isFinite(ms)) return;
+    arr.push(ms);
+    if (arr.length > (this.perfCap || 240)) arr.shift();
+  }
+
+  perfSummary() {
+    const out = {};
+    for (const k of Object.keys(this.perfSamples || {})) out[k] = perfStat(this.perfSamples[k]);
+    return out;
+  }
+
+  /* Measured character-subsystem performance counters. `info` may carry the
+     renderer counters (draw calls, triangles, GPU memory, FPS, heap) from the
+     page; without them the renderer rows stay unmeasured instead of guessed. */
+  perfReport(info = {}) {
+    const times = this.perfSummary();
+    const r = info || {};
+    let skinnedMeshes = 0, meshes = 0, skinnedTriangles = 0, bones = 0;
+    for (const ch of this.list) {
+      const root = ch.model || ch.group;
+      if (!root) continue;
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        if (o.isSkinnedMesh) {
+          skinnedMeshes++;
+          const g = o.geometry;
+          const n = g ? (g.index ? g.index.count : (g.attributes && g.attributes.position ? g.attributes.position.count : 0)) : 0;
+          skinnedTriangles += (n || 0) / 3;
+        } else meshes++;
+      });
+      bones += Object.keys(ch.bones || {}).length;
+    }
+    const heap = r.heapMB !== undefined ? r.heapMB
+      : (typeof performance !== 'undefined' && performance.memory && performance.memory.usedJSHeapSize
+        ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null);
+    const measured = {
+      simMsP95: times.step ? times.step.p95 : null,
+      animMsP95: times.anim ? times.anim.p95 : null,
+      physicsMsP95: times.physics ? times.physics.p95 : null,
+      crowdMsP95: times.crowd ? times.crowd.p95 : null,
+      aiMsP95: times.ai ? times.ai.p95 : null,
+      facialMsP95: times.facial ? times.facial.p95 : null,
+      drawCalls: Number.isFinite(r.drawCalls) ? r.drawCalls : null,
+      triangles: Number.isFinite(r.triangles) ? r.triangles : null,
+      textures: Number.isFinite(r.textures) ? r.textures : null,
+      geometries: Number.isFinite(r.geometries) ? r.geometries : null,
+      skinnedMeshes, bones,
+      heapMB: heap,
+      characters: this.list.length
+    };
+    const crowd = this.crowdReport();
+    return {
+      profile: this.profile ? this.profile.id : 'low',
+      measured, times,
+      samples: Object.fromEntries(Object.entries(this.perfSamples || {}).map(([k, v]) => [k, v.length])),
+      meshes, skinnedTriangles: Math.round(skinnedTriangles),
+      crowd: { counts: crowd.counts, spawned: crowd.spawned, proxies: crowd.proxies, withinBudget: crowd.withinBudget, budget: crowd.budget },
+      renderer: r,
+      fps: Number.isFinite(r.fps) ? r.fps : null
+    };
   }
 
   /* Brains drift their needs and, when a planner is configured, may revise high

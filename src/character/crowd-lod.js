@@ -175,7 +175,7 @@ export function summarizeCrowd(rows, opts = {}) {
     profile: budgets.profile, density: Number.isFinite(opts.density) ? opts.density : 1,
     counts, spawned, despawned, proxies, proxyGeometryTris,
     budget: budgets,
-    withinBudget: counts.near <= budgets.nearLimit + Math.max(0, forcedNear - budgets.nearLimit) &&
+    withinBudget: counts.near <= budgets.nearLimit + forcedNear &&
       counts.medium <= budgets.mediumLimit && spawned <= budgets.maxNpc
   };
 }

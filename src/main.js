@@ -31,6 +31,8 @@ import { attachSpeechTimeline, clearSpeechTimeline } from './character/face-rig.
 import { roomAudio } from './audio.js';
 import { validateBuildingSpec, STARTUP_ROOMS } from './startup/building.js';
 import { runDayMatrix, simulateWorkday } from './startup/day.js';
+import { runCharacterValidation, CHARACTER_CHECKS } from './character/validation.js';
+import { evaluatePerfBudget, scalabilityProfiles, PERF_BUDGETS } from './character/perf-budget.js';
 import { roomOutputs } from './startup/outputs.js';
 import { SyncClient } from './sync.js';
 import { PeoplePanel } from './people.js';
@@ -59,6 +61,8 @@ function baseFov() {
 }
 
 const dbg = { fps: 0, frameCount: 0, acc: 0, lastTs: 0, errors: [], warnings: [], ready: false, clips: [], characters: null, drawCalls: 0, timing: {}, debugOverlay: false, engine: null, bench: null, benchResult: null };
+let lastValidation = null;
+let lastPerfSweep = [];
 window.addEventListener('error', (ev) => { dbg.errors.push(String(ev.message || ev.error || 'error')); });
 window.addEventListener('unhandledrejection', (ev) => { dbg.errors.push(String(ev.reason || 'rejection')); });
 /* Named load marks so boot cost is measurable instead of guessed. */
@@ -163,7 +167,8 @@ const ui = new UI({
   onTourNext: () => tourGo(1),
   onTourExit: () => exitTour(true),
   onReviewDesk: () => { if (reviewDesk) reviewDesk.open(); },
-  onCharacterLab: () => { openCharacterLab(); }
+  onCharacterLab: () => { openCharacterLab(); },
+  onValidation: () => { runValidationFromUi(); }
 });
 ui.setupIdentityNav(IDENTITIES);
 ui.setIdentity(getIdentity('startup'), 'all');
@@ -2810,6 +2815,101 @@ function stageMotionScenario(name, opts = {}) {
   return { ok: true, scenario: name, focus: focus.id, role: focus.role, view, camera: { yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist } };
 }
 
+/* ---------------- character validation & performance budget ---------------- */
+function rendererPerfInfo() {
+  const info = renderer && renderer.info ? renderer.info : null;
+  let heapMB = null;
+  try {
+    if (typeof performance !== 'undefined' && performance.memory && performance.memory.usedJSHeapSize) {
+      heapMB = +(performance.memory.usedJSHeapSize / 1048576).toFixed(1);
+    }
+  } catch (e) { /* WebKit has no heap counter */ }
+  return {
+    drawCalls: info && info.render ? info.render.calls : null,
+    triangles: info && info.render ? info.render.triangles : null,
+    textures: info && info.memory ? info.memory.textures : null,
+    geometries: info && info.memory ? info.memory.geometries : null,
+    fps: dbg.fps || null,
+    heapMB
+  };
+}
+
+function oneRoomPerfBudgetReport() {
+  if (!runtime) return null;
+  const prof = runtime.profile ? runtime.profile.id : 'low';
+  const perf = runtime.perfReport(rendererPerfInfo());
+  const evalRes = evaluatePerfBudget(prof, perf.measured);
+  return {
+    profile: prof, measured: perf.measured, times: perf.times,
+    rows: evalRes.rows, passed: evalRes.passed, measuredRows: evalRes.measured,
+    failed: evalRes.failed, withinBudget: evalRes.withinBudget, unmeasured: evalRes.unmeasured,
+    crowd: perf.crowd, skinnedTriangles: perf.skinnedTriangles, meshes: perf.meshes,
+    scalability: scalabilityProfiles(), budgets: PERF_BUDGETS, fps: perf.fps
+  };
+}
+
+async function runCharacterValidationOnRoom(opts = {}) {
+  if (!runtime || !runtime.ready) return { ok: false, reason: 'runtime-not-ready', checks: [] };
+  const prev = { identity: state.identityId, dept: state.deptId };
+  let switched = false;
+  if (prev.identity !== 'startup' || prev.dept !== 'all') {
+    switched = switchInstant('startup', 'all');
+  }
+  const report = await runCharacterValidation(runtime, Object.assign({}, opts, { rendererInfo: rendererPerfInfo() }));
+  if (switched) { try { switchInstant(prev.identity, prev.dept); } catch (e) { /* noop */ } }
+  report.evidenceFiles = [];
+  report.savedAt = new Date().toISOString();
+  if (switched) report.restoredLayout = prev;
+  lastValidation = report;
+  try { localStorage.setItem('character.validation.v1', JSON.stringify(report)); } catch (e) { /* storage full */ }
+  return report;
+}
+
+async function runPerfProfileSweep() {
+  if (!runtime) return [];
+  const prev = runtime.profile || null;
+  const rows = [];
+  for (const id of ['low', 'medium', 'high']) {
+    runtime.applyProfile(getProfile(id));
+    runtime.simulate(1.2);
+    const perf = runtime.perfReport(rendererPerfInfo());
+    const ev = evaluatePerfBudget(id, perf.measured);
+    rows.push({
+      profile: id, at: new Date().toISOString(), measured: perf.measured, times: perf.times,
+      rows: ev.rows, passed: ev.passed, measuredRows: ev.measured,
+      failed: ev.failed, withinBudget: ev.withinBudget,
+      crowd: perf.crowd, skinnedTriangles: perf.skinnedTriangles, fps: perf.fps
+    });
+  }
+  if (prev) runtime.applyProfile(prev);
+  lastPerfSweep = rows;
+  try { localStorage.setItem('character.perf.v1', JSON.stringify({ at: new Date().toISOString(), rows, scalability: scalabilityProfiles() })); } catch (e) { /* storage full */ }
+  return rows;
+}
+
+function attachValidationEvidence(files = []) {
+  if (!lastValidation) return false;
+  lastValidation.evidenceFiles = Array.isArray(files) ? files.map(String) : [];
+  try { localStorage.setItem('character.validation.v1', JSON.stringify(lastValidation)); } catch (e) { /* storage full */ }
+  return true;
+}
+
+let validationUiBusy = false;
+async function runValidationFromUi() {
+  if (validationUiBusy) return false;
+  validationUiBusy = true;
+  try {
+    if (ui) ui.toast('Running the 20 character checks…', 2600);
+    const rep = await runCharacterValidationOnRoom();
+    if (ui) ui.toast('Character validation: ' + rep.pass + '/' + rep.count + ' passed' + (rep.fail ? ' (' + rep.fail + ' failed)' : ''), 3800);
+    try { window.location.href = 'character-dashboard.html'; } catch (e) { /* noop */ }
+    return rep;
+  } catch (e) {
+    if (ui) ui.toast('Character validation failed: ' + String(e && (e.message || e)), 4200);
+    return null;
+  } finally { validationUiBusy = false; }
+}
+
 window.ONE_ROOM = {
   get state() { return { identity: state.identityId, dept: state.deptId, entered: state.entered, transitioning: state.transitioning, inspecting: state.inspecting, camMode: cam.mode, ready: dbg.ready, activeDeptId: activeLayout ? activeLayout.deptId : null, activeMode: activeLayout ? activeLayout.mode : null }; },
   get stats() { return dbg.stats || { fps: dbg.fps, npcCount: 0, interactions: 0, colliders: 0, drawCalls: 0, clips: dbg.clips, characters: dbg.characters }; },
@@ -3007,6 +3107,21 @@ window.ONE_ROOM = {
   variationReport: () => runtime ? runtime.variationReport() : null,
   /* Utility AI routines and situational reactions (ticket 2ec66f69). */
   utilityReport: () => runtime ? runtime.utilityReport() : null,
+  /* Character validation suite (20 mission checks) and performance budgets (ticket 8575b17e). */
+  characterChecks: () => CHARACTER_CHECKS.map((c) => Object.assign({}, c)),
+  runCharacterValidation: (opts) => runCharacterValidationOnRoom(opts || {}),
+  lastValidation: () => lastValidation,
+  attachValidationEvidence: (files) => attachValidationEvidence(files),
+  perfBudgetReport: () => oneRoomPerfBudgetReport(),
+  runPerfProfileSweep: () => runPerfProfileSweep(),
+  setCharacterProfile: (id) => {
+    if (!runtime) return null;
+    const p = getProfile(id);
+    runtime.applyProfile(p);
+    return p.id;
+  },
+  lastPerfSweep: () => lastPerfSweep.slice(),
+  characterPerfReport: () => (runtime ? runtime.perfReport(rendererPerfInfo()) : null),
   setRoomClockHour: (hour) => runtime ? runtime.setRoomClockHour(hour) : null,
   roomClockHour: () => runtime ? runtime.roomClockHour() : null,
   setHazard: (hazard) => runtime ? runtime.setHazard(hazard) : null,

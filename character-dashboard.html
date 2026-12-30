@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ONE ROOM — Character validation &amp; performance</title>
+  <meta name="description" content="Character validation suite (20 mission checks) and performance budget dashboard for the ONE ROOM character engine.">
+  <link rel="stylesheet" href="graphics.css">
+  <link rel="stylesheet" href="character-lab.css">
+</head>
+<body>
+  <div id="cd" class="cl">
+    <header class="lab-top cd-top">
+      <div class="lab-brand"><b>ONE ROOM</b><span>CHARACTER VALIDATION &amp; PERFORMANCE BUDGET</span></div>
+      <div class="lab-status">
+        <i id="cdDot" class="lab-dot"></i>
+        <span id="cdStatus">LOADING</span>
+        <button id="cdRefresh" class="lab-btn" type="button">Refresh</button>
+        <a class="lab-btn" href="character-lab.html">Character lab</a>
+        <a class="lab-btn" href="index.html">Back to room</a>
+      </div>
+    </header>
+
+    <main class="cl-docs">
+      <section class="dash-section">
+        <div class="dash-section-head"><h2>Validation suite — 20 character checks</h2><small id="cdValidationMeta">no run yet</small></div>
+        <div class="dash-body">
+          <div id="cdValidationSummary" class="cd-summary"></div>
+          <div id="cdEvidence" class="cd-evidence"></div>
+          <div id="cdChecks" class="dash-table-wrap"></div>
+        </div>
+      </section>
+      <section class="dash-section">
+        <div class="dash-section-head"><h2>Performance budget — measured profile</h2><small id="cdPerfMeta">no sweep yet</small></div>
+        <div class="dash-body"><div id="cdPerf" class="dash-table-wrap"></div></div>
+      </section>
+      <section class="dash-section">
+        <div class="dash-section-head"><h2>LOW / MEDIUM / HIGH scalability profiles</h2><small id="cdScaleMeta"></small></div>
+        <div class="dash-body"><div id="cdScalability" class="dash-table-wrap"></div></div>
+      </section>
+    </main>
+
+    <div id="cdErrors" class="lab-errors is-hidden" role="alert"></div>
+  </div>
+  <script type="module" src="src/qa/character-dashboard.js"></script>
+</body>
+</html>
