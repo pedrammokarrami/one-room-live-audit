@@ -371,3 +371,39 @@ Open records in the registry (66 items: 30 PARTIAL, 36 MISSING; 3 N/A; FAIL is 0
    the spec now also checks the POST toggle and registry counts).
 4. The room runtime changed only by the WebGL 2 probe in `src/main.js init()` and the reason text in
    `src/quality.js`; layouts, materials, character tests and the OS layer are unchanged.
+
+---
+
+## 9. Scanned furniture pilot — Product desk (ticket da04aa75)
+
+Asset: Poly Haven **Metal Office Desk** by Ulan Cabanilla, CC0 (official dimensions 2000 × 947 ×
+788 mm, 6,898 triangles, 1k diffuse / normal / ARM maps). `tools/build-furniture-model.mjs` reads the
+official files API, downloads the 1k glTF sources and runs `gltfpack -cc -kn -km` (meshoptimizer)
+into `assets/models/furniture/product-desk.glb`: **1,418,572 bytes (1.35 MiB, 1.30 MiB gzip)**,
+6,898 triangles, 9 meshes, 1 material, 3 embedded images, extensions `KHR_mesh_quantization`,
+`EXT_meshopt_compression`, `KHR_texture_transform`. The `Scanned furniture model` workflow rebuilds
+it on demand, validates the meshopt extension, triangle count and size budget and commits it when it
+changes; `product-desk.manifest.json` records source, licence, SHA-256 and sizes.
+
+Runtime (`src/app/furniture-models.js` + `K.desk({ scanned: 'productDesk' })`): the GLB is loaded once
+before the first layout with three's `MeshoptDecoder` (bounded 6 s wait), then cloned per desk and
+mapped onto the desk's own box — x ∈ [-w/2, w/2], y ∈ [0, h], z ∈ [-d/2, d/2] — so the 1.6 × 0.74 ×
+0.75 m dev desks and the 1.5 × 0.62 × 0.74 m pod desk keep their exact procedural footprint. The
+solid top/legs/drawers/modesty are skipped only when the scan is present; the collider, the
+`workerAtDesk` approach point, the workstation keyboard/mouse/screen targets (keyboard centre stays at
+h + 0.055 = 0.805 m) and every accessory (monitors, keyboard, mouse, lamp, mug, notebook) stay
+untouched. Any load failure keeps the procedural desk, and `ONE_ROOM.furnitureModels` reports
+`state`, `error`, triangles, draws, bytes and the clone count.
+
+`mergeLayoutGeometry` (src/main.js) now converts gltfpack's quantized/interleaved integer vertex
+attributes to plain Float32 before `applyMatrix4` + merge (`toFloatGeometry`), which also prevents the
+same truncation for the upcoming chair and monitor-stand scans. All three Product dev desks (and the
+Product pod desk) merge into one static batch per layout.
+
+Verified live on the preview (LOW, startup/product): `furnitureModels.productDesk` = `ready`,
+6,898 triangles, 9 meshes, 0 errors; 3 scanned desks present, merged batch bounding box Y 0 → 0.750 m
+and 20,694 triangles (3 × 6,898); the three workstations report `deskTopY` 0.75 and keyboard centre
+0.805 m; after simulation two workers reach `atStation` seated with unchanged clips; zero runtime
+errors. `tests/e2e/scanned-furniture.spec.js` covers the fit, the unchanged targets, the seated
+state and the 404 fallback to the procedural desk. TER-03 and GEO-03 move to PARTIAL; the Product
+chair and monitor stand stay procedural until tickets f0e35a42 / 5662894e.
