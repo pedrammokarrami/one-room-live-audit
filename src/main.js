@@ -543,6 +543,30 @@ function createLayout(identity, deptId) {
   };
 }
 
+/* gltfpack (KHR_mesh_quantization) stores vertex data in integer arrays scaled
+   by a node transform. BufferGeometry.applyMatrix4 writes the transformed
+   floats back into the same array, so integer arrays would be truncated;
+   convert them to Float32 before merging (ticket da04aa75). */
+function toFloatGeometry(geo) {
+  for (const name of Object.keys(geo.attributes)) {
+    const attr = geo.attributes[name];
+    const src = attr && attr.array;
+    if (!src || src instanceof Float32Array) continue;
+    const out = new Float32Array(src.length);
+    let scale = 1;
+    if (attr.normalized) {
+      if (src instanceof Int8Array) scale = 1 / 127;
+      else if (src instanceof Uint8Array) scale = 1 / 255;
+      else if (src instanceof Int16Array) scale = 1 / 32767;
+      else if (src instanceof Uint16Array) scale = 1 / 65535;
+    }
+    if (scale === 1) out.set(src);
+    else for (let i = 0; i < src.length; i++) out[i] = Math.max(-1, src[i] * scale);
+    geo.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize, false));
+  }
+  return geo;
+}
+
 function mergeLayoutGeometry(root) {
   root.updateMatrixWorld(true);
   const protectedSet = new Set();
@@ -570,7 +594,7 @@ function mergeLayoutGeometry(root) {
     if (b.meshes.length < 2) continue;
     const geos = [];
     for (const m of b.meshes) {
-      const g = m.geometry.clone();
+      const g = toFloatGeometry(m.geometry.clone());
       mtx.multiplyMatrices(invRoot, m.matrixWorld);
       g.applyMatrix4(mtx);
       geos.push(g);
