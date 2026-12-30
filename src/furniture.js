@@ -412,7 +412,9 @@ export function createFurnitureKit(mats, screenManager) {
       // loaded it replaces the primitive neck and base plate, height-fitted to
       // the same stand span with its base on the desk top under the screen.
       const scanBase = baseLocal - 0.008;
-      const standScan = o.scannedStand ? makeFurnitureInstance(o.scannedStand, { w: 0.3, h: Math.max(0.1, neckTop - scanBase) }) : null;
+      // Width cap 0.44 m: wide enough that the stand reaches the screen bottom
+      // while neighbouring dual-monitor stands (0.67 m apart) stay separate.
+      const standScan = o.scannedStand ? makeFurnitureInstance(o.scannedStand, { w: 0.44, h: Math.max(0.1, neckTop - scanBase) }) : null;
       if (o.scannedStand) g.userData.scannedStand = { name: o.scannedStand, loaded: !!standScan };
       if (standScan) {
         standScan.position.set(0, scanBase, -0.02);
