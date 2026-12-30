@@ -77,8 +77,12 @@ function loadOne(name, def) {
       for (const m of mats) {
         if (!m) continue;
         // The scan's own albedo/normal/ARM maps stay as authored; only the
-        // environment reflection is toned to the room's interior level.
+        // environment reflection is toned to the room's interior level. The
+        // material carries the model name so the merged static batch it ends
+        // up in stays identifiable to QA (tests/e2e/scanned-furniture.spec.js).
         m.envMapIntensity = 0.55;
+        m.name = m.name || ('ScannedFurniture:' + name);
+        m.userData = Object.assign({}, m.userData, { scannedFurniture: name });
         m.needsUpdate = true;
       }
     });
