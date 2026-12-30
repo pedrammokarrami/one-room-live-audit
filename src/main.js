@@ -543,26 +543,41 @@ function createLayout(identity, deptId) {
   };
 }
 
-/* gltfpack (KHR_mesh_quantization) stores vertex data in integer arrays scaled
-   by a node transform. BufferGeometry.applyMatrix4 writes the transformed
-   floats back into the same array, so integer arrays would be truncated;
-   convert them to Float32 before merging (ticket da04aa75). */
+/* gltfpack (KHR_mesh_quantization) stores vertex data in integer arrays
+   (often interleaved through meshopt compression) scaled by a node transform.
+   BufferGeometry.applyMatrix4 writes the transformed floats back into the same
+   array, so integer arrays would be truncated; convert every integer or
+   interleaved attribute to a plain Float32 attribute before merging
+   (ticket da04aa75). */
 function toFloatGeometry(geo) {
   for (const name of Object.keys(geo.attributes)) {
     const attr = geo.attributes[name];
-    const src = attr && attr.array;
-    if (!src || src instanceof Float32Array) continue;
-    const out = new Float32Array(src.length);
+    if (!attr) continue;
+    const src = attr.array;
+    if (!attr.isInterleavedBufferAttribute && src instanceof Float32Array && !attr.normalized) continue;
+    const itemSize = attr.itemSize, count = attr.count;
+    const raw = attr.isInterleavedBufferAttribute ? attr.data.array : src;
     let scale = 1;
     if (attr.normalized) {
-      if (src instanceof Int8Array) scale = 1 / 127;
-      else if (src instanceof Uint8Array) scale = 1 / 255;
-      else if (src instanceof Int16Array) scale = 1 / 32767;
-      else if (src instanceof Uint16Array) scale = 1 / 65535;
+      if (raw instanceof Int8Array) scale = 1 / 127;
+      else if (raw instanceof Uint8Array) scale = 1 / 255;
+      else if (raw instanceof Int16Array) scale = 1 / 32767;
+      else if (raw instanceof Uint16Array) scale = 1 / 65535;
     }
-    if (scale === 1) out.set(src);
-    else for (let i = 0; i < src.length; i++) out[i] = Math.max(-1, src[i] * scale);
-    geo.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize, false));
+    const out = new Float32Array(count * itemSize);
+    for (let i = 0; i < count; i++) {
+      const o = i * itemSize;
+      if (attr.isInterleavedBufferAttribute) {
+        out[o] = attr.getX(i) * scale;
+        if (itemSize > 1) out[o + 1] = attr.getY(i) * scale;
+        if (itemSize > 2) out[o + 2] = attr.getZ(i) * scale;
+        if (itemSize > 3) out[o + 3] = attr.getW(i) * scale;
+      } else {
+        for (let k = 0; k < itemSize; k++) out[o + k] = src[o + k] * scale;
+      }
+    }
+    if (scale !== 1) for (let i = 0; i < out.length; i++) out[i] = Math.max(-1, out[i]);
+    geo.setAttribute(name, new THREE.BufferAttribute(out, itemSize, false));
   }
   return geo;
 }
