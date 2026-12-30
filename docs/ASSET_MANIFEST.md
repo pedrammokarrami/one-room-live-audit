@@ -16,6 +16,7 @@ and in the script).
 | `assets/anim-pack/rocketbox-clips.v1.pack` (compact clip pack, gzip stream in the .pack file) | Microsoft Rocketbox (`microsoft/Microsoft-Rocketbox`) | MIT | Yes | Microsoft Rocketbox (MIT) | published (preferred clip source) |
 | `assets/hdr/venice_sunset_1k.hdr` | Poly Haven (via three.js examples) | CC0 | Yes | Optional credit: Poly Haven | published |
 | `assets/models/furniture/product-desk.glb` (+ `product-desk.manifest.json`) | Ulan Cabanilla / Poly Haven (`metal_office_desk`, 1k glTF → gltfpack meshopt) | CC0 | Yes | Ulan Cabanilla / Poly Haven (CC0) | published — Product desk pilot (ticket da04aa75) |
+| `assets/models/furniture/product-chair.glb` (+ `product-chair.manifest.json`) | James Ray Cock / Poly Haven (`dining_chair_02`, 1k glTF → gltfpack meshopt `-si 0.55`) | CC0 | Yes | James Ray Cock / Poly Haven (CC0) | published — Product task chair pilot (ticket f0e35a42) |
 | `assets/models/avatar.glb` | Ready Player Me sample (via three.js examples) | Ready Player Me sample terms | Yes | Ready Player Me via three.js | published |
 | `assets/models/rig_source.glb` | Mixamo / Adobe (via three.js examples) | Adobe Mixamo terms | **No** (reference only, not loaded) | Mixamo / Adobe terms | published (review flagged) — removed in Phase 1 to stay under the 100 MB site limit |
 

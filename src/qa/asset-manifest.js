@@ -78,6 +78,11 @@ export const ASSET_MANIFEST = [
     rawRedistribution: true, attribution: 'Ulan Cabanilla / Poly Haven (CC0).', destination: 'published', bytes: null, sha256: null
   },
   {
+    path: 'assets/models/furniture/product-chair.glb', kind: 'scanned-furniture', author: 'James Ray Cock (Poly Haven)',
+    sourceUrl: 'https://polyhaven.com/a/dining_chair_02', license: P.license, licenseUrl: P.licenseUrl,
+    rawRedistribution: true, attribution: 'James Ray Cock / Poly Haven (CC0).', destination: 'published', bytes: null, sha256: null
+  },
+  {
     path: 'assets/models/rig_source.glb', kind: 'reference-rig', author: 'Mixamo / Adobe (via three.js examples)',
     sourceUrl: T.source, license: 'Adobe Mixamo terms', licenseUrl: 'https://www.mixamo.com/#/?page=1&query=soldier',
     rawRedistribution: false, attribution: 'Mixamo content subject to Adobe Mixamo terms; optional reference, not loaded at runtime.',

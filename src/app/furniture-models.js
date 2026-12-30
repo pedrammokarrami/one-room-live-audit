@@ -230,7 +230,7 @@ export function makeFurnitureInstance(name, fit = {}) {
     const g = new THREE.Group();
     g.name = 'ScannedModel:' + name;
     g.add(inst);
-    g.userData.furnitureModel = { name, triangles: entry.tris, draws: entry.draws, fit: { mode: 'seat', seatHeight: +(s * entry.seat.seatAboveFloor).toFixed(3) } };
+    g.userData.furnitureModel = { model: name, triangles: entry.tris, draws: entry.draws, fit: { mode: 'seat', seatHeight: +(s * entry.seat.seatAboveFloor).toFixed(3) } };
     stats.instances++;
     stats.lastFit = { name, mode: 'seat', seatHeight: +(s * entry.seat.seatAboveFloor).toFixed(3), scale: s };
     return g;
@@ -246,7 +246,7 @@ export function makeFurnitureInstance(name, fit = {}) {
   inst.scale.set(sx, sy, sz);
   inst.position.set(-b.center.x * sx, -b.min.y * sy, -b.center.z * sz);
   g.add(inst);
-  g.userData.furnitureModel = { name, triangles: entry.tris, draws: entry.draws, fit: { w, h, d } };
+  g.userData.furnitureModel = { model: name, triangles: entry.tris, draws: entry.draws, fit: { w, h, d } };
   stats.instances++;
   stats.lastFit = { name, w, h, d };
   return g;

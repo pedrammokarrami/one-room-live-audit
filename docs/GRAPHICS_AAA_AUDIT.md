@@ -406,4 +406,31 @@ and 20,694 triangles (3 × 6,898); the three workstations report `deskTopY` 0.75
 0.805 m; after simulation two workers reach `atStation` seated with unchanged clips; zero runtime
 errors. `tests/e2e/scanned-furniture.spec.js` covers the fit, the unchanged targets, the seated
 state and the 404 fallback to the procedural desk. TER-03 and GEO-03 move to PARTIAL; the Product
-chair and monitor stand stay procedural until tickets f0e35a42 / 5662894e.
+chair followed in §10 and the monitor stand stays procedural until ticket 5662894e.
+
+## 10. Scanned chair pilot — Product task chairs (ticket f0e35a42)
+
+Asset: Poly Haven **Dining Chair 02** by James Ray Cock, CC0 (modern tufted-leather chair, official
+dimensions 434 × 576 × 973 mm, 22,013 triangles, 1k maps). The same builder packs it with
+`gltfpack -cc -kn -km -si 0.55` into `assets/models/furniture/product-chair.glb`: **449,280 bytes
+(439 KiB, 423 KiB gzip)**, 12,107 triangles, 1 mesh, 1 material, 3 embedded images, meshopt +
+quantization extensions.
+
+Runtime seat fit (`fitMode: 'seat'` in `src/app/furniture-models.js`): the loader scans the model's
+vertices, finds the seat surface (highest vertex in the front half near the centre line, with the
+front told apart by the shorter half along Z because the backrest makes the other half taller) and
+the seat centre; the measured fit is `seatTop` 0.455 m above the floor, `scale` 1.091, `frontSign`
++1, `seatCentre` (0.001, 0.09) and the resulting `worldSeatHeight` **0.495 m** — exactly the
+registered `deskTask` cushion top the seated clips are authored for. `K.officeChair` skips its star
+base / gas lift / shell / back / arm primitives when the scan is present and keeps the seat
+registration (family `task-chair`, y 0.495, halfWidth 0.265, cushionTop 0.495, depth 0.51) and the
+collider untouched; the procedural chair stays as the fallback when the model is missing. All four
+Product desk workers (three dev desks in focus, the Product pod desk) opt in.
+
+Verified live on the preview (LOW, startup/product): chair model `ready`, 12,107 triangles, 449 KB,
+0 errors; 3 chair groups loaded and merged into one static batch with Y 0 → 1.062 m and 36,321
+triangles (3 × 12,107); the three `deskTask` seats report y/cushionTop 0.495 and family
+`task-chair` unchanged; a simulated worker settles at `atStation` with pelvis Y 0.580 m, feet
+0.100 / 0.105 m (the same contact numbers as the procedural chair run) and zero runtime errors.
+`tests/e2e/scanned-furniture.spec.js` also checks the chair fit, merged batch and the 404 fallback
+for both models. Remaining pilot piece: the monitor stand (ticket 5662894e).
