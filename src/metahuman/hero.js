@@ -43,7 +43,11 @@ async function loadFbxAsset(loader, url) {
     buffer = await new Response(stream).arrayBuffer();
   }
   const base = url.slice(0, url.lastIndexOf('/') + 1);
-  return new Promise((resolve, reject) => loader.parse(buffer, base, resolve, (err) => reject(new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err)))));
+  try {
+    return loader.parse(buffer, base);
+  } catch (err) {
+    throw new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err));
+  }
 }
 
 export const LOD_DEFS = [

@@ -347,7 +347,13 @@ async function loadFbxAsset(loader, url) {
     buffer = await new Response(stream).arrayBuffer();
   }
   const base = url.slice(0, url.lastIndexOf('/') + 1);
-  return new Promise((res2, rej) => loader.parse(buffer, base, res2, (err) => rej(new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err)))));
+  // FBXLoader.parse is synchronous and returns the group; wrap its errors so
+  // the caller gets a rejected promise instead of an unhandled throw.
+  try {
+    return loader.parse(buffer, base);
+  } catch (err) {
+    throw new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err));
+  }
 }
 
 /* ---------- compact clip pack (assets/anim-pack) ---------- */
