@@ -92,7 +92,7 @@ function analyseRootMotion(manifest, raw) {
 
 function clipBytes(clip) {
   let n = clip.sharedTimes ? clip.sharedTimes.count * 4 : 0;
-  for (const t of clip.tracks) n += t.values.count * 4 + (t.times ? t.times.count * 4 : 0);
+  for (const t of clip.tracks) n += t.values.count * (t.encoding === 'q16' ? 2 : 4) + (t.times ? t.times.count * 4 : 0);
   return n;
 }
 
@@ -171,7 +171,7 @@ async function main() {
           cacheKey: rec.key,
           tier: rec.key.split(':').slice(2).join(':') || 'glb',
           createdAt: new Date().toISOString(),
-          encoding: { tracks: 'static-collapse(2 keys) + shared times per clip', valueTypes: 'Float32', type: 'derived from values.length / times.length (4 quaternion, 3 vector)' },
+          encoding: { tracks: 'static-collapse(2 keys) + shared times per clip', values: 'quaternions as normalised int16 (q16), positions as Float32 (f32), times Float32', type: 'derived from values.length / times.length (4 quaternion, 3 vector)' },
           clipCount: entries.length,
           clips: [],
           clipMetrics: rec.value.clipMetrics || {},
@@ -185,8 +185,11 @@ async function main() {
           const meta = { offset: byteOffset, count: f.length };
           chunks.push(f);
           byteOffset += f.byteLength;
+          const pad = (4 - (f.byteLength % 4)) % 4;
+          if (pad) { chunks.push(new Uint8Array(pad)); byteOffset += pad; }
           return meta;
         };
+        const quant = (v) => Math.max(-32767, Math.min(32767, Math.round(v * 32767)));
         for (const [key, clip] of entries) {
           const c = { key, name: String(clip.name || key), duration: Number(clip.duration || 0), sharedTimes: null, tracks: [], staticTracks: 0, keyframes: 0, sourceTracks: (clip.tracks || []).length };
           const prepared = [];
@@ -200,12 +203,21 @@ async function main() {
               const t0 = times.length ? times[0] : 0;
               const t1 = times.length ? times[times.length - 1] : 0;
               tOut = new Float32Array([t0, t1]);
-              vOut = new Float32Array(dim * 2);
-              for (let j = 0; j < dim; j++) { const v = values.length > j ? values[j] : (dim === 4 && j === 3 ? 1 : 0); vOut[j] = v; vOut[dim + j] = v; }
+              if (dim === 4) {
+                vOut = new Int16Array(dim * 2);
+                for (let j = 0; j < dim; j++) { const v = quant(values.length > j ? values[j] : (j === 3 ? 1 : 0)); vOut[j] = v; vOut[dim + j] = v; }
+              } else {
+                vOut = new Float32Array(dim * 2);
+                for (let j = 0; j < dim; j++) { const v = values.length > j ? values[j] : 0; vOut[j] = v; vOut[dim + j] = v; }
+              }
+            } else if (dim === 4) {
+              vOut = new Int16Array(values.length);
+              for (let i = 0; i < values.length; i++) vOut[i] = quant(values[i]);
             }
             prepared.push({
               name: String(tr.name || ''),
               type: dim === 4 ? 'QuaternionKeyframeTrack' : 'VectorKeyframeTrack',
+              encoding: dim === 4 ? 'q16' : 'f32',
               staticTrack,
               times: tOut,
               values: vOut
@@ -228,7 +240,7 @@ async function main() {
             const useShared = !!shared && !p.staticTrack;
             const tMeta = useShared ? null : add(p.times);
             const vMeta = add(p.values);
-            c.tracks.push({ name: p.name, type: p.type, static: p.staticTrack, times: tMeta, values: vMeta });
+            c.tracks.push({ name: p.name, type: p.type, encoding: p.encoding, static: p.staticTrack, times: tMeta, values: vMeta });
             if (p.staticTrack) c.staticTracks++;
             c.keyframes += p.times.length;
           }
@@ -294,6 +306,8 @@ async function main() {
         const dim = t.type === 'QuaternionKeyframeTrack' ? 4 : 3;
         if (t.name.endsWith('.quaternion') && dim !== 4) failures.push(c.key + ': quaternion track has vector dimension (' + t.name + ')');
         if (t.name.endsWith('.position') && dim !== 3) failures.push(c.key + ': position track has quaternion dimension (' + t.name + ')');
+        if (dim === 4 && t.encoding !== 'q16') failures.push(c.key + ': quaternion track not q16 (' + t.name + ')');
+        if (dim === 3 && t.encoding !== 'f32') failures.push(c.key + ': position track not f32 (' + t.name + ')');
         const tc = t.times ? t.times.count : sharedCount;
         if (t.static) {
           if (!t.times || t.times.count !== 2 || t.values.count !== 2 * dim) failures.push(c.key + ': bad static track ' + t.name);
