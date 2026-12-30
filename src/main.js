@@ -2995,6 +2995,12 @@ window.ONE_ROOM = {
   /* Facial expression automation and live face rig report (ticket a0ea733b). */
   setExpression: (ch, name, weight, opts) => runtime ? runtime.setEmotion(ch, name, weight, opts) : false,
   faceReport: () => runtime ? runtime.faceReport() : null,
+  /* Character reaction physics (ticket 8f63c4a9): hit impulses, stumble,
+     collision-safe fall and get-up, secondary-motion report. */
+  hit: (ch, kind, opts) => runtime ? runtime.hit(ch, kind, opts) : false,
+  fall: (ch, opts) => runtime ? runtime.fall(ch, opts) : false,
+  getUp: (ch) => runtime ? runtime.getUp(ch) : false,
+  reactionReport: () => runtime ? runtime.reactionReport() : null,
   get reviewDesk() { return reviewDesk ? reviewDesk.snapshot() : null; },
   addNpcSkill: (profileId, skill) => addNpcSkill(profileId, skill),
   removeNpcSkill: (profileId, skill) => removeNpcSkill(profileId, skill),

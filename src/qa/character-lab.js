@@ -12,6 +12,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RocketboxCast } from '../character/rocketbox.js';
 import { INTERACTION_SPECS, INTERACTION_CLIPS } from '../character/interactions/smart-objects.js';
 import { EXPRESSION_SHAPES, EMOTION_PRESETS } from '../metahuman/face.js';
+import { ReactionPhysics, HIT_PRESETS } from '../character/reaction-physics.js';
 
 const errors = [];
 function reportError(e) {
@@ -33,8 +34,9 @@ const ORBIT_DEFAULT = Object.assign({}, orbit);
 
 let renderer = null, scene = null, camera = null, canvas = null;
 let cast = null, char = null, skeletonHelper = null, castInfo = null;
-let auditData = null, modelRows = [], clipRows = [], interactionRows = [], faceRows = [], faceTest = null;
+let auditData = null, modelRows = [], clipRows = [], interactionRows = [], faceRows = [], faceTest = null, reactionTest = null;
 let labFaceCtx = null;
+const LAB_REACTION_MASK = { torso: 1, head: 1, arms: 1, legs: 0, props: 1 };
 let lastT = 0, frameAcc = 0, frameCount = 0;
 
 const $ = (id) => document.getElementById(id);
@@ -298,6 +300,9 @@ function buildAudit() {
   add('RIG-18', 'Facial expression presets and micro-animation',
     !!(faceTest && faceTest.checks && faceTest.checks.length >= 6 && faceTest.fail === 0),
     faceTest && faceTest.checks ? faceTest.pass + '/' + faceTest.checks.length + ' face checks (' + faceTest.checks.map((c) => c.id + '=' + (c.pass ? 'PASS' : 'FAIL')).join(', ') + ') · ' + EMOTION_PRESETS.length + ' emotion presets: ' + EMOTION_PRESETS.join(', ') : 'face test unavailable');
+  add('RIG-19', 'Hit reactions, fall recovery and secondary motion',
+    !!(reactionTest && reactionTest.checks && reactionTest.checks.length >= 4 && reactionTest.fail === 0),
+    reactionTest && reactionTest.checks ? reactionTest.pass + '/' + reactionTest.checks.length + ' physics checks (' + reactionTest.checks.map((c) => c.id + '=' + (c.pass ? 'PASS' : 'FAIL')).join(', ') + ') · ' + Object.keys(HIT_PRESETS).length + ' hit presets · ragdoll-lite fall/get-up with floor clearance · spring secondary motion' : 'reaction test unavailable');
 
   const pass = rows.filter((r) => r.status === 'PASS').length;
   const fail = rows.filter((r) => r.status !== 'PASS').length;
@@ -555,6 +560,114 @@ function runExpressionTest() {
   return { checks, pass, fail: checks.length - pass, presets: rows };
 }
 
+/* Simulation helper for the reaction physics checks: advance the real mixer
+   and the real ReactionPhysics together (the lab has no runtime physics step). */
+function labReactionStep(h) {
+  if (char && char.mixer) char.mixer.update(h);
+  if (char && char.reaction) {
+    char.reaction.step(h, LAB_REACTION_MASK);
+    char.group.position.y = char.reaction.rootOffset();
+  }
+}
+function labSimUntil(predicate, maxSeconds = 4) {
+  const h = 1 / 60;
+  const n = Math.round(maxSeconds / h);
+  for (let i = 0; i < n; i++) {
+    labReactionStep(h);
+    if (predicate && predicate((i + 1) * h)) { char.group.updateMatrixWorld(true); return +((i + 1) * h).toFixed(3); }
+  }
+  if (char) char.group.updateMatrixWorld(true);
+  return null;
+}
+function resetLabReaction() {
+  if (!char) return;
+  if (char.reaction) char.reaction.reset();
+  if (char.group) char.group.position.y = 0;
+  if (char.group) char.group.updateMatrixWorld(true);
+}
+
+/* Automated reaction-physics test on the selected lab model (ticket 8f63c4a9):
+   hit impulse and bounded recovery, stumble clip + recovery, collision-safe
+   fall/get-up without ground penetration, and secondary motion that decays
+   without fighting the animation pose. */
+function runReactionTest() {
+  if (!char || !char.reaction) return { checks: [], pass: 0, fail: 0, error: 'reaction physics unavailable' };
+  const checks = [];
+  const add = (id, label, pass, detail) => checks.push({ id, label, pass: !!pass, detail: String(detail) });
+  const R = char.reaction;
+  const gender = char.clipSet || 'M';
+  const prevTimeScale = char.mixer ? char.mixer.timeScale : 1;
+  if (char.mixer) char.mixer.timeScale = 1;
+
+  // REACT-01: directional hit impulse through the spine/head/arms and recovery.
+  resetLabReaction();
+  const okHit = R.trigger('hitChest', { strength: 1 });
+  const hitRecovery = labSimUntil(() => R.state === 'idle', 3);
+  const hitInfo = R.lastHit ? Object.assign({}, R.lastHit) : null;
+  const hitDbg = R.debug();
+  const hitOk = okHit && hitRecovery !== null && hitRecovery <= 2.6 && hitInfo && hitInfo.torsoPeak > 0.12 && hitInfo.headPeak > 0.06 && hitInfo.armPeak > 0.04 && hitInfo.settled && hitDbg.finite;
+  add('REACT-01', 'Hit impulse and bounded recovery', hitOk,
+    hitInfo ? 'torso ' + hitInfo.torsoPeak + ' / head ' + hitInfo.headPeak + ' / arms ' + hitInfo.armPeak + ' rad peak · recovered in ' + hitInfo.recoveryTime + ' s (settled=' + hitInfo.settled + ')' : 'no hit recorded');
+
+  // REACT-02: stumble plays the derived Stumble clip and recovers to stance.
+  resetLabReaction();
+  const stumbleClip = 'Stumble' + gender;
+  const hasStumbleClip = !!(char.actions && char.actions[stumbleClip]) && HIT_PRESETS.stumble.clip === 'Stumble';
+  const okStumble = R.trigger('stumble', { strength: 1 });
+  const stState = R.state;
+  const stumbleRecovery = labSimUntil(() => R.state === 'idle', 3.5);
+  const stumbleInfo = R.lastHit ? Object.assign({}, R.lastHit) : null;
+  const stumbleOk = hasStumbleClip && okStumble && stState === 'stumble' && stumbleRecovery !== null && stumbleRecovery <= 3.0 && stumbleInfo && stumbleInfo.settled && R.debug().finite;
+  add('REACT-02', 'Stumble clip and recovery', stumbleOk,
+    (hasStumbleClip ? stumbleClip + ' bound · ' : 'Stumble clip missing · ') + (stumbleInfo ? 'recovered in ' + stumbleInfo.recoveryTime + ' s, settled=' + stumbleInfo.settled : 'no stumble recorded'));
+
+  // REACT-03: collision-safe ragdoll-lite fall and get-up path.
+  resetLabReaction();
+  const okFall = R.fall({ dir: 'forward', speed: 1 });
+  const fallenAt = labSimUntil(() => R.fall.fallenAt !== null, 3.5);
+  const fallAngle = R.fall.angle;
+  const clearDuringFall = Number.isFinite(R.clearMin) ? R.clearMin : null;
+  const okGetUp = R.getUp();
+  const getupRecovery = labSimUntil(() => R.state === 'idle', 4);
+  const fallDbg = R.debug();
+  const fallInfo = R.lastFall ? Object.assign({}, R.lastFall) : null;
+  const fallOk = okFall && fallenAt !== null && Math.abs(fallAngle) > 1.25 && clearDuringFall !== null && clearDuringFall >= -0.01 && okGetUp && getupRecovery !== null && getupRecovery <= 3.2 && fallDbg.state === 'idle' && Math.abs(fallDbg.fall.angle) < 0.02 && Math.abs(fallDbg.fall.rootY) < 0.02 && fallInfo && fallInfo.recoveryTime !== null && fallInfo.minClear !== null && fallInfo.minClear >= -0.01 && fallDbg.finite;
+  add('REACT-03', 'Collision-safe fall and get-up', fallOk,
+    fallInfo ? 'tipped to ' + +(fallAngle).toFixed(2) + ' rad in ' + fallInfo.fallTime + ' s · floor clearance min ' + fallInfo.minClear + ' m · get-up ' + fallInfo.recoveryTime + ' s · state ' + fallDbg.state : 'no fall recorded');
+
+  // REACT-04: secondary motion springs (spine → head → prop) and no fighting.
+  resetLabReaction();
+  const spine = char.bones && (char.bones.Bip01_Spine2 || char.bones.Bip01_Spine1 || char.bones.Bip01_Spine);
+  char.reaction.kickSecondary(0.9, 0.4);
+  let secSpine = 0, secHead = 0, secProp = 0;
+  const hstep = 1 / 60;
+  for (let i = 0; i < 60; i++) {
+    labReactionStep(hstep);
+    const d = R.debug();
+    secSpine = Math.max(secSpine, Math.hypot(d.secondary.spine.x, d.secondary.spine.z));
+    secHead = Math.max(secHead, Math.hypot(d.secondary.head.x, d.secondary.head.z));
+    secProp = Math.max(secProp, Math.hypot(d.secondary.prop.x, d.secondary.prop.z));
+  }
+  for (let i = 0; i < 150; i++) labReactionStep(hstep);
+  const settledDbg = R.debug();
+  let poseDiff = 0;
+  if (spine && char.mixer) {
+    char.mixer.update(hstep);
+    const q0 = spine.quaternion.clone();
+    R.step(hstep, LAB_REACTION_MASK);
+    poseDiff = q0.angleTo(spine.quaternion);
+  }
+  const settledSec = Math.hypot(settledDbg.secondary.spine.x, settledDbg.secondary.spine.z, settledDbg.secondary.head.x, settledDbg.secondary.head.z, settledDbg.secondary.prop.x, settledDbg.secondary.prop.z);
+  const secondaryOk = secSpine > 0.03 && secHead > 0.02 && secProp > 0.02 && settledSec < Math.max(0.01, secSpine * 0.1) && poseDiff < 0.03 && settledDbg.finite;
+  add('REACT-04', 'Secondary motion springs and no animation fighting', secondaryOk,
+    'spine ' + secSpine.toFixed(3) + ' / head ' + secHead.toFixed(3) + ' / prop ' + secProp.toFixed(3) + ' peak · settled to ' + settledSec.toFixed(4) + ' · residual pose offset ' + poseDiff.toFixed(4) + ' rad');
+
+  resetLabReaction();
+  if (char.mixer) char.mixer.timeScale = prevTimeScale;
+  const pass = checks.filter((c) => c.pass).length;
+  return { checks, pass, fail: checks.length - pass };
+}
+
 function buildFaceRows() {
   const testBy = {};
   for (const r of (faceTest && faceTest.presets) || []) testBy[r.name] = r;
@@ -582,6 +695,51 @@ function renderFace() {
   if (meta) meta.textContent = faceRows.length + ' presets · ' + (faceTest ? faceTest.pass + '/' + faceTest.checks.length + ' face checks pass' : 'face test pending') + ' · micro-expressions, saccadic gaze, blink cadence, timed visemes';
   host.querySelectorAll('[data-cl-emo-play]').forEach((btn) => {
     btn.addEventListener('click', () => showExpression(btn.getAttribute('data-cl-emo-play')));
+  });
+}
+
+const REACTION_ROWS = [
+  { kind: 'hitChest', label: 'Hit chest', channel: 'torso + head + arms', clip: 'spring impulse' },
+  { kind: 'hitHead', label: 'Hit head', channel: 'head whiplash + neck', clip: 'spring impulse' },
+  { kind: 'hitShoulder', label: 'Hit shoulder', channel: 'twist + arm flail', clip: 'spring impulse' },
+  { kind: 'push', label: 'Push', channel: 'torso + arms', clip: 'spring impulse' },
+  { kind: 'stumble', label: 'Stumble', channel: 'balance loss + sway', clip: 'Stumble clip' },
+  { kind: 'fall', label: 'Fall forward', channel: 'ragdoll-lite tip-over', clip: 'procedural fall' },
+  { kind: 'getUp', label: 'Get up', channel: 'spring back to stance', clip: 'procedural recovery' },
+  { kind: 'reset', label: 'Reset pose', channel: 'clear all springs', clip: '—' }
+];
+
+function triggerReaction(kind, opts = {}) {
+  if (!char || !char.reaction) return false;
+  const R = char.reaction;
+  if (kind === 'reset') { resetLabReaction(); return true; }
+  if (kind === 'fall') return R.fall(typeof opts === 'object' ? opts : { dir: opts || 'forward' });
+  if (kind === 'getUp') return R.getUp();
+  const ok = R.trigger(kind, opts);
+  if (ok && kind === 'stumble') {
+    const gender = char.clipSet || 'M';
+    if (char.actions && char.actions['Stumble' + gender]) playClip('Stumble' + gender);
+  }
+  if (ok && kind !== 'stumble') {
+    const gender = char.clipSet || 'M';
+    if (char.actions && char.actions['Idle' + gender] && state.clip !== 'Idle' + gender) playClip('Idle' + gender);
+  }
+  return ok;
+}
+
+function renderReaction() {
+  const host = byId('clReaction');
+  if (!host) return;
+  const head = '<tr><th>Reaction</th><th>Channel</th><th>Clip / mode</th><th>Play</th></tr>';
+  const rows = REACTION_ROWS.map((r) =>
+    '<tr class="cl-react-row" data-cl-react-row="' + esc(r.kind) + '">' +
+    '<td><b>' + esc(r.label) + '</b></td><td>' + esc(r.channel) + '</td><td>' + esc(r.clip) + '</td>' +
+    '<td class="cl-play-cell"><button class="lab-btn" type="button" data-cl-react-play="' + esc(r.kind) + '">Trigger</button></td></tr>').join('');
+  host.innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
+  const meta = byId('clReactionMeta');
+  if (meta) meta.textContent = Object.keys(HIT_PRESETS).length + ' hit presets · ' + (reactionTest ? reactionTest.pass + '/' + reactionTest.checks.length + ' physics checks pass' : 'reaction test pending') + ' · ragdoll-lite fall/get-up · spring secondary motion on torso, head, hair and carried props';
+  host.querySelectorAll('[data-cl-react-play]').forEach((btn) => {
+    btn.addEventListener('click', () => triggerReaction(btn.getAttribute('data-cl-react-play')));
   });
 }
 
@@ -687,6 +845,7 @@ function selectModel(name) {
   if (!proto) return false;
   char = cast.createCharacter({ role: 'lab', model: proto.name, seed: 1 }, { id: 'startup' }, { shadow: true, receiveShadow: true });
   char.group.position.set(0, 0, 0);
+  char.reaction = new ReactionPhysics(char);
   scene.add(char.group);
   for (const a of Object.values(char.actions || {})) { a.enabled = true; a.setEffectiveWeight(0); a.stop(); }
   state.model = proto.name;
@@ -797,19 +956,31 @@ function tick(now) {
     const ctx = ensureFaceCtx();
     if (ctx) { try { char.face.update(dt, ctx); } catch (e) { reportError(e); } }
   }
+  if (char && char.reaction) {
+    try {
+      char.reaction.step(dt, LAB_REACTION_MASK);
+      char.group.position.y = char.reaction.rootOffset();
+    } catch (e) { reportError(e); }
+  }
   if (scene && camera && renderer) renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
 
 function advance(seconds) {
   const s = Math.max(0, Number(seconds) || 0);
-  if (char && char.mixer) char.mixer.update(s);
-  if (char && char.face && char.face.hasMorphs) {
-    const ctx = ensureFaceCtx();
-    if (ctx) {
-      let left = s;
-      while (left > 1e-6) { const step = Math.min(0.1, left); char.face.update(step, ctx); left -= step; }
+  const ctx = char && char.face && char.face.hasMorphs ? ensureFaceCtx() : null;
+  let left = s;
+  while (left > 1e-6) {
+    const step = Math.min(1 / 30, left);
+    // Mixer and reaction step together so additive offsets never accumulate
+    // on a pose the animation has not refreshed.
+    if (char && char.mixer) char.mixer.update(step);
+    if (char && char.reaction) {
+      char.reaction.step(step, LAB_REACTION_MASK);
+      char.group.position.y = char.reaction.rootOffset();
     }
+    if (ctx) char.face.update(step, ctx);
+    left -= step;
   }
   if (scene && camera && renderer) { scene.updateMatrixWorld(true); renderer.render(scene, camera); }
   updateReadouts();
@@ -832,12 +1003,18 @@ async function boot() {
   selectModel(cast.protos[0].name);
   faceTest = runExpressionTest();
   resetLabFace();
+  reactionTest = runReactionTest();
+  if (char) {
+    const g = char.clipSet || 'M';
+    if (char.actions && char.actions['Idle' + g]) playClip('Idle' + g);
+    resetLabReaction();
+  }
   auditData = buildAudit();
   modelRows = buildModelRows();
   clipRows = buildClipInventory();
   interactionRows = buildInteractionRows();
   faceRows = buildFaceRows();
-  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderFace(); renderControls();
+  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderFace(); renderReaction(); renderControls();
   setSpeed(1);
   syncPlayButton();
   lastT = performance.now() / 1000;
@@ -873,6 +1050,13 @@ window.CHARACTER_LAB = {
   showExpression: (name, weight) => showExpression(name, weight),
   clearExpression: () => clearExpression(),
   face: () => (char && char.face ? char.face.summary() : null),
+  reactionTest: () => reactionTest,
+  reactionPresets: () => Object.fromEntries(Object.entries(HIT_PRESETS).map(([k, p]) => [k, Object.assign({}, p)])),
+  reaction: () => (char && char.reaction ? char.reaction.debug() : null),
+  hit: (kind, opts) => triggerReaction(kind || 'hitChest', opts),
+  fall: (opts) => triggerReaction('fall', opts),
+  getUp: () => triggerReaction('getUp'),
+  resetReaction: () => triggerReaction('reset'),
   snapshot: () => ({
     ready: window.CHARACTER_LAB.ready,
     model: state.model, clip: state.clip, playing: state.playing, speed: state.speed,
@@ -880,7 +1064,15 @@ window.CHARACTER_LAB = {
     clipTime: +clipTime().toFixed(3), clipDuration: +clipDuration().toFixed(3),
     fps: +state.fps.toFixed(1), models: modelRows.length, clips: clipRows.length,
     audit: auditData ? { pass: auditData.pass, fail: auditData.fail } : null,
-    face: char && char.face ? char.face.summary() : null
+    face: char && char.face ? char.face.summary() : null,
+    reaction: char && char.reaction ? {
+      state: char.reaction.state, active: char.reaction.active,
+      torso: +char.reaction.torso.x.toFixed(3), head: +char.reaction.head.x.toFixed(3),
+      secondaryPeak: +char.reaction.secondaryPeak.toFixed(4),
+      fallAngle: +char.reaction.fall.angle.toFixed(3),
+      rootY: +char.reaction.rootOffset().toFixed(3),
+      clearMin: Number.isFinite(char.reaction.clearMin) ? +char.reaction.clearMin.toFixed(3) : null
+    } : null
   }),
   selectModel: (name) => selectModel(name),
   playClip: (key) => playClip(key),

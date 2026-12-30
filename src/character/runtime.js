@@ -15,6 +15,7 @@ import { WorkSystem } from './work/intelligence.js';
 import { permissionsFor } from './work/tools.js';
 import { MotionDiagnostics } from './motion-diagnostics.js';
 import { INTERACTION_SPECS, percentile95, facingVectors, yawDelta } from './interactions/smart-objects.js';
+import { ReactionPhysics, HIT_PRESETS } from './reaction-physics.js';
 import { STARTUP_ROOMS } from '../startup/building.js';
 
 /* =========================================================
@@ -549,6 +550,8 @@ export class CharacterRuntime {
     this.interactionRoot = null;
     this.interactionLog = [];
     this.interactionSeq = 0;
+    this.reactionLog = [];
+    this.reactionSeq = 0;
     this.interactionPlanner = { enabled: true, accum: 0, nextAt: 4, ticks: 0, started: 0, skipped: 0, cursor: 0 };
     this.interpolationEpoch = 0;
     this.recoveries = [];
@@ -994,6 +997,7 @@ export class CharacterRuntime {
     char.seesPlayer = false;
     char.anim = new LocomotionController(char);
     char.anim.play('Idle', 0);
+    char.reaction = new ReactionPhysics(char);
     char.actor = this.physics.addCharacter(id, { x: sx, z: sz, radius, height });
     char.group.position.set(sx, 0, sz);
     char.group.rotation.y = char.yaw;
@@ -1100,6 +1104,9 @@ export class CharacterRuntime {
   /* ---------------- behaviour helpers ---------------- */
   setAnim(ch, name, fade = 0.22) {
     if (!ch || !ch.anim) return;
+    // A fall / get-up owns the body: behaviours keep their intent, the clip
+    // change waits until the body is back on its feet.
+    if (ch.reaction && ch.reaction.blocksFootPlant()) return;
     // A smart-object interaction owns the one-shot clip while it plays; a
     // behaviour asking for a walk cancels it, any idle/work request waits.
     if (ch.smartInteraction) {
@@ -1506,6 +1513,17 @@ export class CharacterRuntime {
   _updateCharacterPresentation(ch, dt) {
     if (!ch || !ch.anim || !(dt > 0)) return;
     ch.anim.update(dt);
+    // Reaction physics (ticket 8f63c4a9): additive hit / stumble / fall
+    // offsets over the animated pose. Runs before gaze, hand IK and typing so
+    // those layers re-solve on top of the displaced torso and arms instead of
+    // fighting the springs; the legs stay with the foot plant (mask.legs = 0)
+    // except while a fall owns the body.
+    if (ch.reaction) {
+      const driven = ch.seat
+        ? { torso: 0.8, head: 1, arms: 0.5, legs: 0, props: 1 }
+        : { torso: 1, head: 1, arms: 1, legs: 0, props: 1 };
+      ch.reaction.step(dt, driven);
+    }
     if (ch.motionStats) ch.motionStats.animationUpdates++;
     if (!ch.isPlayer) {
       this._applyGaze(ch, dt);
@@ -2474,6 +2492,10 @@ export class CharacterRuntime {
       const finger = ch.bones.Bip01_R_Finger2;
       if (finger) { finger.getWorldPosition(_ixV2); _ixV.lerp(_ixV2, 0.6); }
       pr.mesh.position.set(_ixV.x, _ixV.y + 0.008, _ixV.z);
+      // Secondary-motion spring sway on the carried prop (ticket 8f63c4a9):
+      // the prop lags the hand's acceleration and settles with the body.
+      const sway = ch.reaction ? ch.reaction.propSway() : null;
+      if (sway) { pr.mesh.rotation.x = sway.x * 0.8; pr.mesh.rotation.z = -sway.z * 0.8; }
     }
   }
 
@@ -2526,6 +2548,7 @@ export class CharacterRuntime {
     const spec = INTERACTION_SPECS[kind];
     if (!ch || !spec || !ch.anim) return false;
     if (ch.smartInteraction) return false;
+    if (ch.reaction && ch.reaction.active) return false;
     if (ch.dialogueActive || ch.talking) return false;
     if (kind === 'carry') {
       const pr = opts.propId ? this.interactionProps.get(opts.propId) : null;
@@ -2705,6 +2728,7 @@ export class CharacterRuntime {
     if (!si) return;
     const spec = si.spec;
     if (!ch.anim || ch.anim.current !== spec.clip) { this.cancelInteraction(ch, 'anim-changed'); return; }
+    if (ch.reaction && ch.reaction.blocksFootPlant()) { this.cancelInteraction(ch, 'reaction', { keepAnim: true }); return; }
     si.t += dt;
     const t = si.t;
     if (!si.triggered && t >= si.triggerAt) {
@@ -2904,7 +2928,7 @@ export class CharacterRuntime {
     pl.nextAt = this.time + 3.4 + ((this.stepIndex % 6) * 0.35);
     pl.ticks++;
     if (!this.list || !this.list.length) return;
-    const cands = this.list.filter((c) => !c.isPlayer && c.anim && c.anim.current === 'Idle' && !c.smartInteraction && !c.seat && c.role !== 'walker' && !c.dialogueActive && !c.talking && !c.responding && (c.speed || 0) < 0.08 && !c.jumpState && (this.time - (c.lastInteractionAt || -999)) > 11);
+    const cands = this.list.filter((c) => !c.isPlayer && c.anim && c.anim.current === 'Idle' && !c.smartInteraction && !c.seat && c.role !== 'walker' && !c.dialogueActive && !c.talking && !c.responding && (c.speed || 0) < 0.08 && !c.jumpState && !(c.reaction && c.reaction.active) && (this.time - (c.lastInteractionAt || -999)) > 11);
     if (!cands.length) { pl.skipped++; return; }
     cands.sort((a, b) => a.id - b.id);
     let ch = null, kind = null, opts = {};
@@ -3549,6 +3573,14 @@ export class CharacterRuntime {
     if (p.warpStep) { p.warpStep = false; return; }
     const inp = this.input;
     const fIn = inp.f || 0, sIn = inp.s || 0;
+    // A fall / get-up owns the body: the capsule stays put while the reaction
+    // physics tips it over and lifts it back up; movement input resumes after.
+    if (p.reaction && p.reaction.blocksFootPlant()) {
+      p.vx = 0; p.vz = 0; p.speed = 0; p.pvx = 0; p.pvz = 0; p.prevSpeed = 0;
+      p.grounded = true;
+      if (p.anim) p.anim.setSpeed(0);
+      return;
+    }
     // A smart-object interaction owns the body while it plays: no walking or
     // jumping; movement input cancels it gracefully.
     if (p.smartInteraction) {
@@ -3755,6 +3787,7 @@ export class CharacterRuntime {
      is slowed by an obstacle or a yield. */
   _updateLocomotionClip(ch, want, h) {
     if (!ch.anim) return;
+    if (ch.reaction && ch.reaction.blocksFootPlant()) return;
     const cur = ch.anim.current;
     if (LOCO_TRANSITIONS.includes(cur)) {
       if (want && want !== 'Idle') ch.gaitTarget = want;
@@ -3810,10 +3843,17 @@ export class CharacterRuntime {
   _updateHeldTurnClip(ch, h, diff) {
     if (!ch.anim) return;
     if (ch.smartInteraction) return;
+    if (ch.reaction && ch.reaction.blocksFootPlant()) return;
     const cur = ch.anim.current;
     if (cur === 'Turn') {
       if (ch.anim.finishedOneShot()) { ch.anim.play('Idle', 0.16); ch.gait = 'Idle'; }
       ch.anim.setSpeed(0);
+      return;
+    }
+    // Any other one-shot transition on a held body (Stumble, Accel, ...) plays
+    // out at full speed and hands back to Idle when the controller finishes it.
+    if (LOCO_TRANSITIONS.includes(cur)) {
+      if (ch.anim.finishedOneShot()) { ch.anim.play('Idle', 0.18); ch.gait = 'Idle'; ch.gaitTarget = null; }
       return;
     }
     const state = ch.sm ? ch.sm.currentName : '';
@@ -3908,6 +3948,10 @@ export class CharacterRuntime {
 
   _applyCrowdMovement(ch, h) {
     if (ch.warpStep) { ch.warpStep = false; return; }
+    if (ch.reaction && ch.reaction.blocksFootPlant()) {
+      ch.speed = 0; ch.pvx = 0; ch.pvz = 0;
+      return;
+    }
     if (!ch.agent || ch.hold || !ch.goal) {
       if (ch.hold) {
         // A held body stays exactly where its behaviour put it. This includes a
@@ -4145,6 +4189,10 @@ export class CharacterRuntime {
     // Stuck detection tries a deterministic nearby reachable waypoint and keeps
     // the character visible in place when no safe replan is available. The
     // recovery is a bounded step, never a teleport; the reason names the blocker.
+    if (ch.reaction && ch.reaction.active) {
+      ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
+      return;
+    }
     if (!ch.goal || ch.hold) {
       ch.stuckTime = 0; ch.lastX = ch.x; ch.lastZ = ch.z;
       return;
@@ -4357,7 +4405,7 @@ export class CharacterRuntime {
       }
       const factor = ch.seat ? this._seatFactor(ch) : 0;
       const lift = (ch.seat && ch.seatLift) ? ch.seatLift * factor : 0;
-      let y = baseY + lift + (ch.jumpY || 0);
+      let y = baseY + lift + (ch.jumpY || 0) + (ch.reaction ? ch.reaction.rootOffset() : 0);
       ch.renderX = renderX; ch.renderZ = renderZ;
       const prevYaw = Number.isFinite(ch.previousYaw) ? ch.previousYaw : ch.yaw;
       const renderYaw = prevYaw + angleTo(prevYaw, ch.yaw) * alpha;
@@ -4407,8 +4455,8 @@ export class CharacterRuntime {
         this._releaseFootContacts(ch, 'seated');
         this._plantFeet(ch, baseY + 0.105 * (ch.scale || 1), factor);
       } else if (ch.anim) {
-        // Walking / turning contact solve (heel and toe locked in world space).
-        this._plantWalkFeet(ch, baseY);
+        if (ch.reaction && ch.reaction.blocksFootPlant()) this._releaseFootContacts(ch, 'fall');
+        else this._plantWalkFeet(ch, baseY);
       }
       if (ch.seat) {
         const occ = ch.seat.occupiedBy === ch, res = ch.seat.reservedBy === ch;
@@ -4712,6 +4760,12 @@ export class CharacterRuntime {
         locoBlend: ch.anim && ch.anim.blendInfo ? ch.anim.blendInfo() : null,
         crouched: !!ch.crouched, jumpY: +(ch.jumpY || 0).toFixed(3),
         smartInteraction: ch.smartInteraction ? this.interactionSnapshot(ch.smartInteraction) : null,
+        reaction: ch.reaction ? {
+          state: ch.reaction.state, active: ch.reaction.active,
+          torso: +ch.reaction.torso.x.toFixed(3), head: +ch.reaction.head.x.toFixed(3),
+          secondaryPeak: +ch.reaction.secondaryPeak.toFixed(4),
+          fallAngle: +ch.reaction.fall.angle.toFixed(3), rootY: +ch.reaction.rootY.toFixed(3)
+        } : null,
         interactionProp: this._carriedPropIdOf(ch),
         x: +ch.x.toFixed(2), z: +ch.z.toFixed(2),
         renderX: Number.isFinite(ch.renderX) ? +ch.renderX.toFixed(3) : null,
@@ -4917,6 +4971,84 @@ export class CharacterRuntime {
       count: rows.length,
       withMorphs: rows.filter((r) => r.morphs).length,
       speaking: rows.filter((r) => r.speaking).length,
+      rows
+    };
+  }
+
+  /* Character reaction physics (ticket 8f63c4a9): impulse-driven hit
+     reactions, stumble recovery, collision-safe ragdoll-lite fall and get-up,
+     and secondary motion springs. `hit` / `fall` / `getUp` drive one character;
+     `reactionReport` exposes every live body for QA. */
+  hit(chOrId, kind = 'hitChest', opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    const preset = HIT_PRESETS[kind];
+    if (!ch || !ch.reaction || !preset) return false;
+    if (ch.reaction.blocksFootPlant()) return false;
+    if (ch.smartInteraction) this.cancelInteraction(ch, 'hit');
+    const ok = ch.reaction.trigger(kind, opts);
+    if (!ok) return false;
+    if (preset.stumble && !ch.seat && ch.anim && ch.anim.available('Stumble')) {
+      ch.anim.play('Stumble', 0.08);
+      ch.gait = 'Stumble'; ch.gaitTarget = null;
+    }
+    this.reactionLog.push({ id: ++this.reactionSeq, kind, charId: ch.id, at: +this.time.toFixed(2), strength: +(opts.strength || 1).toFixed(2), stumble: !!preset.stumble });
+    if (this.reactionLog.length > 60) this.reactionLog.shift();
+    return true;
+  }
+
+  fall(chOrId, opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    if (!ch || !ch.reaction || ch.seat) return false;
+    if (ch.smartInteraction) this.cancelInteraction(ch, 'fall');
+    if (ch.isPlayer) { ch.vx = 0; ch.vz = 0; }
+    ch.jumpState = null; ch.jumpY = 0;
+    const ok = ch.reaction.fall(opts);
+    if (!ok) return false;
+    // Hold the standing idle pose underneath the tip-over so a walk cycle is
+    // not fighting the procedural fall; the normal clip returns after get-up.
+    if (ch.anim && ch.anim.available('Idle')) { ch.anim.play('Idle', 0.12); ch.gait = 'Idle'; ch.gaitTarget = null; }
+    this.reactionLog.push({ id: ++this.reactionSeq, kind: 'fall', charId: ch.id, at: +this.time.toFixed(2), dir: opts.dir || 'forward' });
+    if (this.reactionLog.length > 60) this.reactionLog.shift();
+    return true;
+  }
+
+  getUp(chOrId) {
+    const ch = this._resolveInteractionChar(chOrId);
+    if (!ch || !ch.reaction) return false;
+    return ch.reaction.getUp();
+  }
+
+  reactionReport() {
+    const rows = this.list.map((ch) => {
+      const d = ch.reaction ? ch.reaction.debug() : null;
+      return {
+        id: ch.id, role: ch.role, isPlayer: !!ch.isPlayer,
+        state: d ? d.state : 'none',
+        active: d ? d.active : false,
+        torso: d ? d.torso.x : 0,
+        head: d ? d.head.x : 0,
+        secondary: d ? d.secondary : null,
+        fallAngle: d ? d.fall.angle : 0,
+        rootY: d ? d.fall.rootY : 0,
+        clearMin: d ? d.clearMin : null,
+        finite: d ? d.finite : true,
+        lastHit: d ? d.lastHit : null,
+        lastFall: d ? d.lastFall : null,
+        lastRecovery: d ? d.lastRecovery : null
+      };
+    });
+    const recoveries = rows.map((r) => r.lastRecovery).filter(Boolean);
+    const falls = rows.filter((r) => r.lastFall).map((r) => ({ id: r.id, lastFall: r.lastFall }));
+    return {
+      count: rows.length,
+      active: rows.filter((r) => r.active).length,
+      hits: this.reactionLog.filter((e) => e.kind !== 'fall').length,
+      log: this.reactionLog.slice(-12),
+      recovered: recoveries.length,
+      maxRecovery: recoveries.length ? Math.max.apply(null, recoveries.map((r) => r.recoveryTime || 0)) : null,
+      penetration: rows.filter((r) => r.clearMin !== null && r.clearMin < -0.01).length,
+      finite: rows.every((r) => r.finite),
+      falls,
       rows
     };
   }

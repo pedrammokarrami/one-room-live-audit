@@ -20,7 +20,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
 
   const r = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
-    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), expressions: L.expressions(), faceTest: L.expressionTest(), snap: L.snapshot() };
+    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), expressions: L.expressions(), faceTest: L.expressionTest(), reactionTest: L.reactionTest(), reactionPresets: L.reactionPresets(), snap: L.snapshot() };
   });
   expect(pageErrors.filter(Boolean)).toEqual([]);
   expect(r.info.format).toBe('metahuman-glb');
@@ -33,7 +33,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(r.audit.checks).toBeGreaterThanOrEqual(15);
   const byId = {};
   for (const row of r.audit.rows) byId[row.id] = row;
-  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17', 'RIG-18']) {
+  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17', 'RIG-18', 'RIG-19']) {
     expect(byId[id], id + ' row').toBeTruthy();
     expect(byId[id].status, id + ': ' + byId[id].detail).toBe('PASS');
   }
@@ -118,6 +118,49 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     expect(row.pass, id + ': ' + row.detail).toBe(true);
   }
   expect(await page.locator('#clFace .cl-face-row').count()).toBe(13);
+
+  // Reaction physics (ticket 8f63c4a9): presets, automated checks and toggles.
+  expect(Object.keys(r.reactionPresets).sort()).toEqual(['hitChest', 'hitHead', 'hitShoulder', 'push', 'stumble']);
+  expect(r.reactionPresets.stumble.clip).toBe('Stumble');
+  expect(r.reactionTest.checks.length).toBeGreaterThanOrEqual(4);
+  expect(r.reactionTest.fail).toBe(0);
+  expect(r.reactionTest.pass).toBe(r.reactionTest.checks.length);
+  for (const id of ['REACT-01', 'REACT-02', 'REACT-03', 'REACT-04']) {
+    const row = r.reactionTest.checks.find((c) => c.id === id);
+    expect(row, id + ' check').toBeTruthy();
+    expect(row.pass, id + ': ' + row.detail).toBe(true);
+  }
+  expect(await page.locator('#clReaction .cl-react-row').count()).toBe(8);
+  const reactUi = await page.evaluate(() => {
+    const L = window.CHARACTER_LAB;
+    const hit = L.hit('hitChest', { strength: 1 });
+    L.advance(0.2);
+    const during = L.snapshot().reaction;
+    L.advance(3.0);
+    const after = L.snapshot().reaction;
+    const fall = L.fall({ dir: 'forward' });
+    L.advance(2.2);
+    const fallen = L.snapshot().reaction;
+    const getUp = L.getUp();
+    L.advance(3.0);
+    const stood = L.snapshot().reaction;
+    L.resetReaction();
+    const reset = L.snapshot().reaction;
+    return { hit, during, after, fall, fallen, getUp, stood, reset, full: L.reaction(), errors: L.errors.slice(0, 3) };
+  });
+  expect(reactUi.errors).toEqual([]);
+  expect(reactUi.hit).toBe(true);
+  expect(reactUi.during.state).toBe('hit');
+  expect(Math.abs(reactUi.during.torso)).toBeGreaterThan(0.02);
+  expect(reactUi.after.state).toBe('idle');
+  expect(reactUi.fall).toBe(true);
+  expect(reactUi.fallen.fallAngle).toBeGreaterThan(1.2);
+  expect(reactUi.fallen.clearMin).toBeGreaterThanOrEqual(-0.01);
+  expect(reactUi.getUp).toBe(true);
+  expect(reactUi.stood.state).toBe('idle');
+  expect(Math.abs(reactUi.stood.fallAngle)).toBeLessThan(0.02);
+  expect(reactUi.reset.rootY).toBe(0);
+  expect(reactUi.full.finite).toBe(true);
   const faceUi = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
     const ok = L.showExpression('laughing');
