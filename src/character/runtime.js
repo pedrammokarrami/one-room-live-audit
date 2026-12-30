@@ -4899,6 +4899,28 @@ export class CharacterRuntime {
     };
   }
 
+  /* Facial expression automation (ticket a0ea733b): add an additive emotion
+     layer on a character and report every live face rig (expression, layers,
+     micro-expression, gaze, blink cadence, visemes). */
+  setEmotion(chOrId, name, weight = 0.85, opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    if (!ch || !ch.face) return false;
+    return ch.face.setEmotion(name, weight, opts);
+  }
+
+  faceReport() {
+    const rows = this.list.map((ch) => Object.assign(
+      { id: ch.id, role: ch.role, isPlayer: !!ch.isPlayer },
+      ch.face ? ch.face.summary() : { morphs: false, active: 0 }
+    ));
+    return {
+      count: rows.length,
+      withMorphs: rows.filter((r) => r.morphs).length,
+      speaking: rows.filter((r) => r.speaking).length,
+      rows
+    };
+  }
+
   applyProfile(profile) {
     this.profile = profile;
     if (!profile) return;

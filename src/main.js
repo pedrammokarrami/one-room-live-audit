@@ -2992,6 +2992,9 @@ window.ONE_ROOM = {
   doors: () => runtime ? runtime.doorSnapshot() : null,
   openDoor: (id) => runtime ? runtime.updateDoor(id, true) : false,
   closeDoor: (id) => runtime ? runtime.updateDoor(id, false) : false,
+  /* Facial expression automation and live face rig report (ticket a0ea733b). */
+  setExpression: (ch, name, weight, opts) => runtime ? runtime.setEmotion(ch, name, weight, opts) : false,
+  faceReport: () => runtime ? runtime.faceReport() : null,
   get reviewDesk() { return reviewDesk ? reviewDesk.snapshot() : null; },
   addNpcSkill: (profileId, skill) => addNpcSkill(profileId, skill),
   removeNpcSkill: (profileId, skill) => removeNpcSkill(profileId, skill),

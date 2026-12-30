@@ -15,7 +15,15 @@ export const VISEME_CYCLE = [
   'AA_VI_12_I', 'AA_VI_13_O', 'AA_VI_14_U'
 ];
 
-export const EXPRESSIONS = ['neutral', 'friendly', 'happy', 'excited', 'curious', 'thinking', 'concerned', 'serious', 'sad', 'listening'];
+export const EMOTION_PRESETS = [
+  'happiness', 'sadness', 'anger', 'fear', 'surprise', 'confusion', 'disgust',
+  'pain', 'stress', 'fatigue', 'smiling', 'laughing', 'crying'
+];
+
+export const EXPRESSIONS = [
+  'neutral', 'friendly', 'happy', 'excited', 'curious', 'thinking', 'concerned', 'serious', 'sad', 'listening',
+  ...EMOTION_PRESETS
+];
 
 const VOWEL_OPEN = { AA_VI_10_aa: 0.30, AA_VI_11_E: 0.17, AA_VI_12_I: 0.11, AA_VI_13_O: 0.26, AA_VI_14_U: 0.16 };
 const SMILE = (t, k) => {
@@ -42,6 +50,46 @@ const CHEEK = (t, k) => {
   t.AK_07_CheekSquintLeft = Math.max(t.AK_07_CheekSquintLeft || 0, k);
   t.AK_08_CheekSquintRight = Math.max(t.AK_08_CheekSquintRight || 0, k);
 };
+const JAW = (t, k) => {
+  // AU_26_JawDrop carries silent emotion jaw opening; AK_25_JawOpen stays for
+  // speech so a silent listener's mouth never moves.
+  t.AU_26_JawDrop = Math.max(t.AU_26_JawDrop || 0, k);
+};
+const LID_DROOP = (t, k) => {
+  t.AU_41_LidDroop = Math.max(t.AU_41_LidDroop || 0, k);
+};
+const EYES_SQUEEZE = (t, k) => {
+  t.AU_43_L_EyeClosed = Math.max(t.AU_43_L_EyeClosed || 0, k);
+  t.AU_43_R_EyeClosed = Math.max(t.AU_43_R_EyeClosed || 0, k);
+  t.AK_07_CheekSquintLeft = Math.max(t.AK_07_CheekSquintLeft || 0, k * 0.5);
+  t.AK_08_CheekSquintRight = Math.max(t.AK_08_CheekSquintRight || 0, k * 0.5);
+};
+const LIP_PRESS = (t, k) => {
+  t.AU_24_LipPressor = Math.max(t.AU_24_LipPressor || 0, k);
+  t.AU_23_LipTightener = Math.max(t.AU_23_LipTightener || 0, k * 0.8);
+};
+const NOSE_SNEER = (t, k) => {
+  t.AK_50_NoseSneerLeft = Math.max(t.AK_50_NoseSneerLeft || 0, k);
+  t.AK_51_NoseSneerRight = Math.max(t.AK_51_NoseSneerRight || 0, k);
+  t.AU_09_NoseWrinkler = Math.max(t.AU_09_NoseWrinkler || 0, k * 0.85);
+};
+const LIP_STRETCH = (t, k) => {
+  t.AK_46_MouthStretchLeft = Math.max(t.AK_46_MouthStretchLeft || 0, k);
+  t.AK_47_MouthStretchRight = Math.max(t.AK_47_MouthStretchRight || 0, k);
+  t.AU_20_LipStretcher = Math.max(t.AU_20_LipStretcher || 0, k * 0.8);
+};
+const LIP_DEPRESS = (t, k) => {
+  t.AU_15_LipCornerDepressor = Math.max(t.AU_15_LipCornerDepressor || 0, k);
+};
+const UPPER_LIP_UP = (t, k) => {
+  t.AK_48_MouthUpperUpLeft = Math.max(t.AK_48_MouthUpperUpLeft || 0, k);
+  t.AK_49_MouthUpperUpRight = Math.max(t.AK_49_MouthUpperUpRight || 0, k);
+  t.AU_10_UpperLipRaiser = Math.max(t.AU_10_UpperLipRaiser || 0, k * 0.85);
+};
+const INNER_BROW_UP = (t, k) => {
+  t.AK_03_BrowInnerUp = Math.max(t.AK_03_BrowInnerUp || 0, k);
+  t.AU_01_InnerBrowRaiser = Math.max(t.AU_01_InnerBrowRaiser || 0, k * 0.8);
+};
 
 function expressionShape(name) {
   const t = {};
@@ -55,6 +103,20 @@ function expressionShape(name) {
     case 'serious': BROW_DOWN(t, 0.5); t.AK_36_MouthPressLeft = 0.22; t.AK_37_MouthPressRight = 0.22; FROWN(t, 0.16); SQUINT(t, 0.2); break;
     case 'sad': t.AK_03_BrowInnerUp = 0.7; FROWN(t, 0.55); BROW_DOWN(t, 0.2); SMILE(t, 0); break;
     case 'listening': BROW_UP(t, 0.14); t.AK_03_BrowInnerUp = 0.14; SMILE(t, 0.18); t.AK_21_EyeWideLeft = 0.08; t.AK_22_EyeWideRight = 0.08; break;
+    /* ---- full emotion preset set (ticket a0ea733b) ---- */
+    case 'happiness': SMILE(t, 0.82); CHEEK(t, 0.44); SQUINT(t, 0.26); t.AU_06_CheekRaiser = 0.32; UPPER_LIP_UP(t, 0.14); break;
+    case 'sadness': INNER_BROW_UP(t, 0.74); FROWN(t, 0.62); BROW_DOWN(t, 0.24); LIP_DEPRESS(t, 0.36); LID_DROOP(t, 0.2); t.AU_04_BrowLowerer = 0.24; break;
+    case 'anger': BROW_DOWN(t, 0.78); t.AU_04_BrowLowerer = 0.6; t.AK_03_BrowInnerUp = 0.2; t.AK_36_MouthPressLeft = 0.34; t.AK_37_MouthPressRight = 0.34; LIP_PRESS(t, 0.34); NOSE_SNEER(t, 0.3); SQUINT(t, 0.32); JAW(t, 0.1); FROWN(t, 0.26); t.AU_07_LidTightener = 0.34; break;
+    case 'fear': BROW_UP(t, 0.72); INNER_BROW_UP(t, 0.42); t.AK_21_EyeWideLeft = 0.56; t.AK_22_EyeWideRight = 0.56; t.AU_05_UpperLidRaiser = 0.5; LIP_STRETCH(t, 0.46); JAW(t, 0.2); SQUINT(t, 0.1); break;
+    case 'surprise': BROW_UP(t, 0.86); INNER_BROW_UP(t, 0.38); t.AK_21_EyeWideLeft = 0.72; t.AK_22_EyeWideRight = 0.72; t.AU_05_UpperLidRaiser = 0.62; JAW(t, 0.42); t.AK_42_MouthShrugLower = 0.2; t.AK_43_MouthShrugUpper = 0.16; break;
+    case 'confusion': t.AK_01_BrowDownLeft = 0.52; t.AK_05_BrowOuterUpRight = 0.58; t.AK_03_BrowInnerUp = 0.26; t.AK_21_EyeWideLeft = 0.24; t.AK_38_MouthPucker = 0.32; t.AK_33_MouthLeft = 0.24; SQUINT(t, 0.18); break;
+    case 'disgust': NOSE_SNEER(t, 0.72); UPPER_LIP_UP(t, 0.32); t.AK_36_MouthPressLeft = 0.36; t.AK_37_MouthPressRight = 0.36; BROW_DOWN(t, 0.36); SQUINT(t, 0.3); FROWN(t, 0.2); break;
+    case 'pain': t.AU_04_BrowLowerer = 0.62; INNER_BROW_UP(t, 0.48); EYES_SQUEEZE(t, 0.52); LIP_STRETCH(t, 0.5); JAW(t, 0.26); UPPER_LIP_UP(t, 0.34); t.AU_17_ChinRaiser = 0.26; break;
+    case 'stress': BROW_DOWN(t, 0.42); INNER_BROW_UP(t, 0.36); SQUINT(t, 0.3); LIP_PRESS(t, 0.34); t.AU_07_LidTightener = 0.3; JAW(t, 0.06); t.AK_36_MouthPressLeft = 0.26; t.AK_37_MouthPressRight = 0.26; break;
+    case 'fatigue': LID_DROOP(t, 0.58); t.AU_43_L_EyeClosed = 0.12; t.AU_43_R_EyeClosed = 0.12; INNER_BROW_UP(t, 0.3); FROWN(t, 0.24); JAW(t, 0.14); t.AU_25_LipsPart = 0.16; t.AK_42_MouthShrugLower = 0.2; break;
+    case 'smiling': SMILE(t, 0.58); CHEEK(t, 0.26); SQUINT(t, 0.16); t.AU_06_CheekRaiser = 0.2; break;
+    case 'laughing': SMILE(t, 0.92); CHEEK(t, 0.56); SQUINT(t, 0.4); t.AU_06_CheekRaiser = 0.52; JAW(t, 0.34); BROW_UP(t, 0.16); UPPER_LIP_UP(t, 0.18); EYES_SQUEEZE(t, 0.14); break;
+    case 'crying': INNER_BROW_UP(t, 0.82); FROWN(t, 0.72); LIP_DEPRESS(t, 0.52); EYES_SQUEEZE(t, 0.34); LID_DROOP(t, 0.36); JAW(t, 0.18); SQUINT(t, 0.42); LIP_STRETCH(t, 0.24); t.AU_17_ChinRaiser = 0.42; BROW_DOWN(t, 0.18); break;
     default: break;
   }
   return t;

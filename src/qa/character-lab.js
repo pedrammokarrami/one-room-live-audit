@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RocketboxCast } from '../character/rocketbox.js';
 import { INTERACTION_SPECS, INTERACTION_CLIPS } from '../character/interactions/smart-objects.js';
+import { EXPRESSION_SHAPES, EMOTION_PRESETS } from '../metahuman/face.js';
 
 const errors = [];
 function reportError(e) {
@@ -32,7 +33,8 @@ const ORBIT_DEFAULT = Object.assign({}, orbit);
 
 let renderer = null, scene = null, camera = null, canvas = null;
 let cast = null, char = null, skeletonHelper = null, castInfo = null;
-let auditData = null, modelRows = [], clipRows = [], interactionRows = [];
+let auditData = null, modelRows = [], clipRows = [], interactionRows = [], faceRows = [], faceTest = null;
+let labFaceCtx = null;
 let lastT = 0, frameAcc = 0, frameCount = 0;
 
 const $ = (id) => document.getElementById(id);
@@ -293,6 +295,9 @@ function buildAudit() {
   const interPresent = interClips.filter((c) => cast.clips[c + 'M'] && cast.clips[c + 'F']);
   add('RIG-17', 'Interaction clips and IK targets', interPresent.length === interClips.length && interClips.length >= 10,
     interPresent.length + '/' + interClips.length + ' derived one-shot interaction clips × M/F (' + interClips.join(', ') + '); each spec registers its anchor kind, hand IK chain and contact tolerance');
+  add('RIG-18', 'Facial expression presets and micro-animation',
+    !!(faceTest && faceTest.checks && faceTest.checks.length >= 6 && faceTest.fail === 0),
+    faceTest && faceTest.checks ? faceTest.pass + '/' + faceTest.checks.length + ' face checks (' + faceTest.checks.map((c) => c.id + '=' + (c.pass ? 'PASS' : 'FAIL')).join(', ') + ') · ' + EMOTION_PRESETS.length + ' emotion presets: ' + EMOTION_PRESETS.join(', ') : 'face test unavailable');
 
   const pass = rows.filter((r) => r.status === 'PASS').length;
   const fail = rows.filter((r) => r.status !== 'PASS').length;
@@ -406,6 +411,207 @@ function renderInteractions() {
   });
 }
 
+function ensureFaceCtx() {
+  if (!char || !char.face) return null;
+  if (!labFaceCtx) {
+    labFaceCtx = {
+      isPlayer: false, anim: { current: state.clip || 'Idle' }, sm: { currentName: 'lab' },
+      talking: false, speechTimeline: null, gazeTarget: null, dialogueActive: false,
+      brain: null, smartInteraction: null, responding: false
+    };
+  }
+  labFaceCtx.anim.current = state.clip || 'Idle';
+  return labFaceCtx;
+}
+
+function resetLabFace() {
+  if (!char || !char.face) return;
+  const f = char.face;
+  f.clearPreset(); f.clearEmotion();
+  f.microAuto = true; f.micro.name = null; f.micro.start = -1;
+  f.values = {}; f._prevKeys = new Set(); f.time = 0;
+  f.blinkLog = []; f.blinkCount = 0; f.blinkAt = 1.4; f.blinkStart = -1;
+  f.gazeX = 0; f.gazeY = 0; f.saccade.targetKey = null; f.saccade.x = 0; f.saccade.y = 0;
+  f.gaze = { x: 0, y: 0, targetYaw: 0, targetPitch: 0, saccadeX: 0, saccadeY: 0, source: 'drift', error: null, reached: false, events: 0 };
+  f._write();
+  if (labFaceCtx) {
+    labFaceCtx.talking = false; labFaceCtx.speechTimeline = null; labFaceCtx.gazeTarget = null;
+    labFaceCtx.dialogueActive = false; labFaceCtx.anim.current = state.clip || 'Idle';
+  }
+}
+
+/* Automated facial-expression test run in the lab with the real FaceRig and
+   the real cloned model's 175 blendshapes (ticket a0ea733b). */
+function runExpressionTest() {
+  if (!char || !char.face || !char.face.hasMorphs) return { checks: [], pass: 0, fail: 0, presets: [], error: 'face rig has no morphs' };
+  const face = char.face;
+  const ctx = ensureFaceCtx();
+  const prevAuto = face.microAuto;
+  const checks = [];
+  const add = (id, label, pass, detail) => checks.push({ id, label, pass: !!pass, detail: String(detail) });
+  const dict = (face.entries[0] && face.entries[0].dict) || {};
+  const step = (seconds, h = 1 / 30) => { const n = Math.max(1, Math.round(seconds / h)); for (let i = 0; i < n; i++) face.update(h, ctx); };
+  face.microAuto = false;
+
+  // 1. Every emotion preset resolves to real desired morphs and renders.
+  const rows = [];
+  let namesOk = true, peakMin = Infinity, peakMax = 0;
+  for (const name of EMOTION_PRESETS) {
+    resetLabFace(); face.microAuto = false;
+    const shape = EXPRESSION_SHAPES[name] || {};
+    const keys = Object.keys(shape);
+    const mapped = keys.filter((k) => dict[k] !== undefined).length;
+    face.setPreset(name, 1);
+    step(0.45);
+    let peak = 0, active = 0;
+    for (const k of keys) { const v = face.values[k] || 0; if (v > peak) peak = v; }
+    for (const v of Object.values(face.values)) if (v > 0.02) active++;
+    rows.push({ name, declared: keys.length, mapped, peak: +peak.toFixed(3), active });
+    if (keys.length < 3 || mapped < 3 || peak < 0.12) namesOk = false;
+    peakMin = Math.min(peakMin, peak); peakMax = Math.max(peakMax, peak);
+  }
+  resetLabFace(); face.microAuto = false;
+  add('FACE-01', 'Emotion presets resolve', namesOk && EMOTION_PRESETS.length === 13,
+    EMOTION_PRESETS.length + ' presets rendered on the model: ' + EMOTION_PRESETS.join(', ') + ' · peak influence ' + (isFinite(peakMin) ? peakMin.toFixed(2) : '0') + '–' + peakMax.toFixed(2) + ' · all mapped to model morphs');
+
+  // 2. Automatic blink cadence over 16 simulated seconds.
+  resetLabFace(); face.microAuto = false;
+  step(16, 1 / 30);
+  const bm = face.blinkMetrics();
+  const blinkOk = bm.count >= 2 && bm.count <= 14 && bm.meanInterval !== null && bm.meanInterval >= 1.2 && bm.meanInterval <= 9 && bm.lastDuration >= 0.08 && bm.lastDuration <= 0.35;
+  add('FACE-02', 'Automatic blink cadence', blinkOk,
+    bm.count + ' blinks in 16 s · mean interval ' + bm.meanInterval + ' s (' + bm.ratePerMin + '/min) · blink ' + bm.lastDuration + ' s');
+
+  // 3. Saccadic gaze reaches visible targets on both sides (and up/down).
+  resetLabFace(); face.microAuto = false;
+  ctx.gazeTarget = { yaw: 0.55, pitch: 0.16, visible: true, targetKey: 'qa-right' };
+  step(0.6);
+  const rightX = (face.values.AK_15_EyeLookOutLeft || 0) + (face.values.AK_14_EyeLookInRight || 0);
+  const upY = (face.values.AK_17_EyeLookUpLeft || 0) + (face.values.AK_18_EyeLookUpRight || 0);
+  const g1 = Object.assign({}, face.gaze);
+  resetLabFace(); face.microAuto = false;
+  ctx.gazeTarget = { yaw: -0.55, pitch: -0.16, visible: true, targetKey: 'qa-left' };
+  step(0.6);
+  const leftX = (face.values.AK_13_EyeLookInLeft || 0) + (face.values.AK_16_EyeLookOutRight || 0);
+  const downY = (face.values.AK_11_EyeLookDownLeft || 0) + (face.values.AK_12_EyeLookDownRight || 0);
+  const g2 = Object.assign({}, face.gaze);
+  const gazeOk = rightX > 0.08 && leftX > 0.08 && upY > 0.04 && downY > 0.04 && g1.reached && g2.reached && g1.error <= 0.16 && g2.error <= 0.16;
+  add('FACE-03', 'Saccadic gaze reaches target', gazeOk,
+    'yaw +0.55: eye look ' + rightX.toFixed(2) + ' (error ' + g1.error + ' rad, up ' + upY.toFixed(2) + ') · yaw -0.55: ' + leftX.toFixed(2) + ' (error ' + g2.error + ' rad, down ' + downY.toFixed(2) + ') · ' + face.saccade.events + ' saccades');
+
+  // 4. Micro-expressions and continuous eyebrow / jaw / lip micro-movements.
+  resetLabFace(); face.microAuto = true; face.microAt = face.time + 0.1; face.microGap = 1.2;
+  let microFrames = 0, microPeak = 0, browMax = 0, jawMax = 0, lipMax = 0;
+  for (let i = 0; i < 150; i++) {
+    face.update(1 / 30, ctx);
+    if (face.micro.name) { microFrames++; microPeak = Math.max(microPeak, face.micro.weightNow || 0); }
+    browMax = Math.max(browMax, face.microMotion.brow); jawMax = Math.max(jawMax, face.microMotion.jaw); lipMax = Math.max(lipMax, face.microMotion.lip);
+  }
+  face.microAuto = false;
+  const microOk = microFrames > 2 && microPeak > 0.05 && browMax > 0.004 && jawMax > 0.004 && lipMax > 0.004 && browMax < 0.09 && jawMax < 0.06 && lipMax < 0.08;
+  add('FACE-04', 'Micro-expressions and micro-movements', microOk,
+    'auto flash ' + microFrames + ' frames (peak ' + microPeak.toFixed(2) + ') · brow ' + browMax.toFixed(3) + ' / jaw ' + jawMax.toFixed(3) + ' / lip ' + lipMax.toFixed(3) + ' micro-motion peaks');
+
+  // 5. Timed viseme lip-sync follows the utterance; a silent mouth stays closed.
+  resetLabFace(); face.microAuto = false;
+  ctx.talking = true;
+  const visemes = ['AA_VI_10_aa', 'AA_VI_02_FF', 'AA_VI_11_E', 'AA_VI_13_O', 'AA_VI_07_SS'];
+  const segments = visemes.map((v, i) => ({ start: i * 0.28, end: (i + 1) * 0.28, viseme: v }));
+  ctx.speechTimeline = { segments, duration: segments.length * 0.28, startedAt: 0, delay: 0 };
+  let matched = 0, jawPeak = 0;
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  for (let i = 0; i < segments.length; i++) {
+    const mid = i * 0.28 + 0.14;
+    ctx.speechTimeline.startedAt = nowMs() - mid * 1000;
+    face.update(0.14, ctx);
+    if ((face.values[visemes[i]] || 0) > 0.12) matched++;
+    jawPeak = Math.max(jawPeak, face.values.AK_25_JawOpen || 0);
+  }
+  ctx.talking = false; ctx.speechTimeline = null;
+  for (let i = 0; i < 40; i++) face.update(1 / 30, ctx);
+  const mouthRx = /viseme|_aa_|_E_|_I_|_O_|_U_|JawOpen/i;
+  const mouthOpen = Object.keys(face.values).filter((k) => mouthRx.test(k) && face.values[k] > 0.02);
+  const lipOk = matched === segments.length && jawPeak > 0.05 && mouthOpen.length === 0;
+  add('FACE-05', 'Viseme lip-sync and silent mouth', lipOk,
+    matched + '/' + segments.length + ' timed visemes matched the utterance (jaw ' + jawPeak.toFixed(2) + ') · silent mouth keys above 0.02: ' + (mouthOpen.length ? mouthOpen.join(',') : 'none'));
+
+  // 6. Additive explicit emotion over dialogue (viseme + smile together) with duration expiry.
+  resetLabFace(); face.microAuto = false;
+  ctx.anim.current = 'Talk'; ctx.talking = true;
+  ctx.speechTimeline = { segments: [{ start: 0, end: 1.2, viseme: 'AA_VI_10_aa' }], duration: 1.2, startedAt: nowMs() - 300, delay: 0 };
+  face.setEmotion('happiness', 0.9, { duration: 0.8 });
+  let both = 0;
+  for (let i = 0; i < 25; i++) {
+    face.update(1 / 30, ctx);
+    if ((face.values.AA_VI_10_aa || 0) > 0.08 && (face.values.AK_44_MouthSmileLeft || 0) > 0.1) both++;
+  }
+  for (let i = 0; i < 70; i++) face.update(1 / 30, ctx);
+  const layerGone = !face.emotionLayers.some((l) => l.id === 'emotion:happiness');
+  add('FACE-06', 'Additive emotions over dialogue and movement', both >= 2 && layerGone,
+    both + ' frames with viseme + smile together · temporary happiness layer ' + (layerGone ? 'expired cleanly' : 'still active'));
+
+  resetLabFace(); face.microAuto = prevAuto;
+  const pass = checks.filter((c) => c.pass).length;
+  return { checks, pass, fail: checks.length - pass, presets: rows };
+}
+
+function buildFaceRows() {
+  const testBy = {};
+  for (const r of (faceTest && faceTest.presets) || []) testBy[r.name] = r;
+  return EMOTION_PRESETS.map((name) => {
+    const shape = EXPRESSION_SHAPES[name] || {};
+    const keys = Object.keys(shape);
+    const tr = testBy[name];
+    return { name, shapes: keys.length, mapped: tr ? tr.mapped : 0, peak: tr ? tr.peak : null, active: tr ? tr.active : 0 };
+  });
+}
+
+function renderFace() {
+  const host = byId('clFace');
+  if (!host) return;
+  const head = '<tr><th>Preset</th><th>Shapes</th><th>Mapped</th><th>Peak influence</th><th>Active morphs</th><th>Show</th></tr>';
+  const rows = faceRows.map((r) =>
+    '<tr class="cl-face-row" data-cl-emo="' + esc(r.name) + '">' +
+    '<td><b>' + esc(r.name) + '</b></td>' +
+    '<td class="num">' + r.shapes + '</td><td class="num">' + r.mapped + '</td>' +
+    '<td class="num">' + (r.peak != null ? r.peak.toFixed(2) : '—') + '</td>' +
+    '<td class="num">' + r.active + '</td>' +
+    '<td class="cl-play-cell"><button class="lab-btn" type="button" data-cl-emo-play="' + esc(r.name) + '">Show</button></td></tr>').join('');
+  host.innerHTML = '<table class="dash-table"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
+  const meta = byId('clFaceMeta');
+  if (meta) meta.textContent = faceRows.length + ' presets · ' + (faceTest ? faceTest.pass + '/' + faceTest.checks.length + ' face checks pass' : 'face test pending') + ' · micro-expressions, saccadic gaze, blink cadence, timed visemes';
+  host.querySelectorAll('[data-cl-emo-play]').forEach((btn) => {
+    btn.addEventListener('click', () => showExpression(btn.getAttribute('data-cl-emo-play')));
+  });
+}
+
+function showExpression(name, weight = 1) {
+  if (!char || !char.face) return false;
+  const face = char.face;
+  const ok = face.setPreset(name, Math.max(0.05, Math.min(1, Number(weight) || 1)));
+  if (!ok) return false;
+  face.clearEmotion();
+  face.micro.name = null; face.micro.start = -1;
+  const ctx = ensureFaceCtx();
+  if (ctx) {
+    ctx.talking = false; ctx.speechTimeline = null; ctx.gazeTarget = null;
+    for (let i = 0; i < 14; i++) face.update(1 / 30, ctx);
+  }
+  if (scene && camera && renderer) renderer.render(scene, camera);
+  return true;
+}
+
+function clearExpression() {
+  if (!char || !char.face) return false;
+  char.face.clearPreset();
+  char.face.clearEmotion();
+  char.face.micro.name = null; char.face.micro.start = -1;
+  char.face.values = {}; char.face._prevKeys = new Set();
+  char.face._write();
+  if (scene && camera && renderer) renderer.render(scene, camera);
+  return true;
+}
+
 function renderModels() {
   const host = byId('clModels');
   if (!host) return;
@@ -448,6 +654,7 @@ function renderControls() {
   const clipSel = byId('clClipSel');
   if (clipSel) {
     clipSel.innerHTML = clipRows.map((c) => '<option value="' + esc(c.key) + '">' + esc(c.key) + ' · ' + c.duration.toFixed(2) + ' s</option>').join('');
+    if (state.clip) clipSel.value = state.clip;
     clipSel.addEventListener('change', () => playClip(clipSel.value));
   }
   const play = byId('clPlay');
@@ -468,6 +675,7 @@ function clearCharacter() {
     if (char.group && char.group.parent) char.group.parent.remove(char.group);
     char = null;
   }
+  labFaceCtx = null;
   state.clip = null; state.playing = false;
 }
 
@@ -585,6 +793,10 @@ function tick(now) {
   if (char && char.mixer) {
     try { char.mixer.update(dt); } catch (e) { reportError(e); }
   }
+  if (char && char.face && char.face.hasMorphs) {
+    const ctx = ensureFaceCtx();
+    if (ctx) { try { char.face.update(dt, ctx); } catch (e) { reportError(e); } }
+  }
   if (scene && camera && renderer) renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
@@ -592,6 +804,13 @@ function tick(now) {
 function advance(seconds) {
   const s = Math.max(0, Number(seconds) || 0);
   if (char && char.mixer) char.mixer.update(s);
+  if (char && char.face && char.face.hasMorphs) {
+    const ctx = ensureFaceCtx();
+    if (ctx) {
+      let left = s;
+      while (left > 1e-6) { const step = Math.min(0.1, left); char.face.update(step, ctx); left -= step; }
+    }
+  }
   if (scene && camera && renderer) { scene.updateMatrixWorld(true); renderer.render(scene, camera); }
   updateReadouts();
   return clipTime();
@@ -610,12 +829,15 @@ async function boot() {
     if (meta) meta.textContent = (label || 'Loading the cast') + ' · ' + Math.round((p || 0) * 100) + '%';
   });
   castInfo = info;
+  selectModel(cast.protos[0].name);
+  faceTest = runExpressionTest();
+  resetLabFace();
   auditData = buildAudit();
   modelRows = buildModelRows();
   clipRows = buildClipInventory();
   interactionRows = buildInteractionRows();
-  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderControls();
-  selectModel(cast.protos[0].name);
+  faceRows = buildFaceRows();
+  renderAudit(); renderModels(); renderClips(); renderInteractions(); renderFace(); renderControls();
   setSpeed(1);
   syncPlayButton();
   lastT = performance.now() / 1000;
@@ -646,13 +868,19 @@ window.CHARACTER_LAB = {
   clips: () => clipRows.slice(),
   interactions: () => interactionRows.slice(),
   interactionSpecs: () => Object.fromEntries(Object.entries(INTERACTION_SPECS).map(([k, s]) => [k, Object.assign({}, s)])),
+  expressions: () => faceRows.slice(),
+  expressionTest: () => faceTest,
+  showExpression: (name, weight) => showExpression(name, weight),
+  clearExpression: () => clearExpression(),
+  face: () => (char && char.face ? char.face.summary() : null),
   snapshot: () => ({
     ready: window.CHARACTER_LAB.ready,
     model: state.model, clip: state.clip, playing: state.playing, speed: state.speed,
     skeleton: state.skeleton, skeletonVisible: !!(skeletonHelper && skeletonHelper.parent),
     clipTime: +clipTime().toFixed(3), clipDuration: +clipDuration().toFixed(3),
     fps: +state.fps.toFixed(1), models: modelRows.length, clips: clipRows.length,
-    audit: auditData ? { pass: auditData.pass, fail: auditData.fail } : null
+    audit: auditData ? { pass: auditData.pass, fail: auditData.fail } : null,
+    face: char && char.face ? char.face.summary() : null
   }),
   selectModel: (name) => selectModel(name),
   playClip: (key) => playClip(key),

@@ -20,7 +20,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
 
   const r = await page.evaluate(() => {
     const L = window.CHARACTER_LAB;
-    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), snap: L.snapshot() };
+    return { info: L.info(), audit: L.audit(), models: L.models(), clips: L.clips(), interactions: L.interactions(), specs: L.interactionSpecs(), expressions: L.expressions(), faceTest: L.expressionTest(), snap: L.snapshot() };
   });
   expect(pageErrors.filter(Boolean)).toEqual([]);
   expect(r.info.format).toBe('metahuman-glb');
@@ -33,7 +33,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(r.audit.checks).toBeGreaterThanOrEqual(15);
   const byId = {};
   for (const row of r.audit.rows) byId[row.id] = row;
-  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17']) {
+  for (const id of ['RIG-01', 'RIG-02', 'RIG-03', 'RIG-04', 'RIG-05', 'RIG-06', 'RIG-07', 'RIG-08', 'RIG-09', 'RIG-10', 'RIG-11', 'RIG-12', 'RIG-13', 'RIG-15', 'RIG-17', 'RIG-18']) {
     expect(byId[id], id + ' row').toBeTruthy();
     expect(byId[id].status, id + ': ' + byId[id].detail).toBe('PASS');
   }
@@ -100,6 +100,42 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(r.specs.openDoor.anchorKind).toBe('doorHandle');
   expect(r.specs.phone.anchorKind).toBe('selfHead');
   expect(r.specs.handshake.contactTolerance).toBeLessThanOrEqual(0.05);
+
+  // Facial expression system (ticket a0ea733b): 13 presets + automated checks.
+  expect(r.expressions.length).toBe(13);
+  for (const e of r.expressions) {
+    expect(e.shapes, e.name + ' preset shapes').toBeGreaterThanOrEqual(3);
+    expect(e.mapped, e.name + ' mapped morphs').toBe(e.shapes);
+    expect(e.peak, e.name + ' peak influence').toBeGreaterThan(0.12);
+    expect(e.active, e.name + ' active morphs').toBeGreaterThan(0);
+  }
+  expect(r.faceTest.checks.length).toBeGreaterThanOrEqual(6);
+  expect(r.faceTest.fail).toBe(0);
+  expect(r.faceTest.pass).toBe(r.faceTest.checks.length);
+  for (const id of ['FACE-01', 'FACE-02', 'FACE-03', 'FACE-04', 'FACE-05', 'FACE-06']) {
+    const row = r.faceTest.checks.find((c) => c.id === id);
+    expect(row, id + ' check').toBeTruthy();
+    expect(row.pass, id + ': ' + row.detail).toBe(true);
+  }
+  expect(await page.locator('#clFace .cl-face-row').count()).toBe(13);
+  const faceUi = await page.evaluate(() => {
+    const L = window.CHARACTER_LAB;
+    const ok = L.showExpression('laughing');
+    const s1 = L.snapshot();
+    const bad = L.showExpression('not-a-preset');
+    L.clearExpression();
+    const s2 = L.snapshot();
+    const t = L.expressionTest();
+    return { ok, bad, preset: s1.face && s1.face.preset, active: s1.face && s1.face.active, cleared: s2.face && s2.face.preset, tPass: t.pass, tFail: t.fail, tChecks: t.checks.length, errors: L.errors.slice(0, 3) };
+  });
+  expect(faceUi.errors).toEqual([]);
+  expect(faceUi.ok).toBe(true);
+  expect(faceUi.bad).toBe(false);
+  expect(faceUi.preset).toBe('laughing');
+  expect(faceUi.active).toBeGreaterThan(3);
+  expect(faceUi.cleared).toBeNull();
+  expect(faceUi.tFail).toBe(0);
+  expect(faceUi.tPass).toBe(faceUi.tChecks);
 
   // Playback: model swap, clip switch, mixer advance, speed, pause, skeleton overlay.
   const p = await page.evaluate(() => {
