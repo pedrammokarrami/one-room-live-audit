@@ -132,6 +132,7 @@ Measured on the loaded cast (`Business_Male_01`; the other nine GLBs verified id
 - Exposes `window.CHARACTER_LAB` (`ready`, `info()`, `audit()`, `models()`, `clips()`, `snapshot()`, `selectModel(name)`, `playClip(key)`, `setPlaying`, `setSpeed`, `setSkeleton`, `setOrbit`, `advance(seconds)`, `errors`) for tests and automation.
 - Linked from the room's help sheet (**Character lab**) and `ONE_ROOM.openCharacterLab()`; never imported by `src/main.js`.
 - Covered by `tests/e2e/character-lab.spec.js` (rig audit rows, ten models, 34 clips, model swap + clip playback + mixer advance + speed + pause + skeleton overlay, help-sheet link).
+- Live preview check (`character-lab.html?ci=1`): page READY with `info.format: metahuman-glb`, 10 chars, 81 bones, 34 clips; audit **16 checks / 15 PASS / 1 FAIL** (`RIG-14` IK helper bones); `Business_Male_01` playing `IdleM` at ~60 FPS in the lab renderer, zero runtime errors.
 
 ## 9. Why these systems were not replaced
 

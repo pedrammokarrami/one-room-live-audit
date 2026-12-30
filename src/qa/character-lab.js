@@ -26,7 +26,7 @@ const state = {
   model: null, clip: null, speed: 1, playing: false, skeleton: false,
   fps: 0, frameMs: 0, booted: false, loadProgress: 0, loadLabel: ''
 };
-const orbit = { yaw: 0.5, pitch: 0.16, dist: 2.9, targetY: 0.96 };
+const orbit = { yaw: 0.5, pitch: 0.14, dist: 3.1, targetY: 1.0 };
 const ORBIT_DEFAULT = Object.assign({}, orbit);
 
 let renderer = null, scene = null, camera = null, canvas = null;
