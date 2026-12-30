@@ -4,7 +4,9 @@ name: Animation clip pack
 # Rocketbox clips using the app's own loader in headless Chromium (or, once the
 # pack is committed, from the cached tracks the pack loader writes back), then
 # commits the gzipped pack + manifest back to the branch when they changed so
-# the app can serve them from assets/anim-pack/.
+# the app can serve them from assets/anim-pack/. The runtime file is
+# rocketbox-clips.v1.pack carrying the gzip stream (the publish host rejects
+# .gz files); the loader inflates it when it sees the gzip magic.
 
 on:
   workflow_dispatch:
@@ -38,7 +40,7 @@ jobs:
         with:
           name: rocketbox-clip-pack
           path: |
-            assets/anim-pack/rocketbox-clips.v1.pack.gz
+            assets/anim-pack/rocketbox-clips.v1.pack
             assets/anim-pack/rocketbox-clips.v1.manifest.json
           if-no-files-found: error
       - name: Commit clip pack when it changed
@@ -46,7 +48,7 @@ jobs:
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/anim-pack/rocketbox-clips.v1.pack.gz assets/anim-pack/rocketbox-clips.v1.manifest.json
+          git add assets/anim-pack/rocketbox-clips.v1.pack assets/anim-pack/rocketbox-clips.v1.manifest.json
           if git diff --cached --quiet; then
             echo "clip pack unchanged"
             exit 0

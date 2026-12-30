@@ -41,7 +41,9 @@ const GLB_ROOT = 'assets/metahuman/';
 const BASIS_PATH = 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/libs/basis/';
 // Compact animation clip pack (ticket ec823052): built by
 // tools/build-clip-pack.mjs and preferred over the 32 Rocketbox FBX files.
-const CLIP_PACK_URL = 'assets/anim-pack/rocketbox-clips.v1.pack.gz';
+// The file holds the gzip stream under a .pack name (the publish host rejects
+// .gz files); fetchClipPack inflates it when it sees the gzip magic.
+const CLIP_PACK_URL = 'assets/anim-pack/rocketbox-clips.v1.pack';
 const CLIP_PACK_FORMAT = 'one-room-clip-pack';
 const CLIP_PACK_VERSION = 1;
 // IndexedDB cache version of the adapted tracks. The GLB cast moves to 2 so a
@@ -323,28 +325,24 @@ function deserializeClip(obj) {
 }
 
 /* Fetch an FBX asset and parse it. The Rocketbox animation clips are stored
-   gzipped in the repository (*.fbx.gz, 15 MB instead of 80 MB) to keep the
-   published site under its size limit; a plain *.fbx is still accepted when
-   the gzip is absent. The response is inflated only when it carries the gzip
-   magic, so a host that sets Content-Encoding: gzip also works. */
+   gzip-compressed inside their *.max.fbx files (15 MB instead of 80 MB) to
+   keep the published site under its size limit — the publish host rejects .gz
+   files, so the gzip stream keeps the original name. A plain uncompressed FBX
+   is accepted too: the buffer is inflated only when it carries the gzip
+   magic, and a host that sets Content-Encoding: gzip (serve.mjs no longer does
+   for .fbx) also works because the browser has then already inflated it. */
 async function loadFbxAsset(loader, url) {
-  const fetchBuffer = async (u) => {
-    const res = await fetch(u);
-    if (!res.ok) throw new Error('FBX ' + u + ': HTTP ' + res.status);
-    const buffer = await res.arrayBuffer();
-    const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
-    if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
-      if (typeof DecompressionStream === 'undefined') throw new Error('gzip DecompressionStream unavailable');
-      const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
-      return await new Response(stream).arrayBuffer();
-    }
-    return buffer;
-  };
-  let buffer;
-  try { buffer = await fetchBuffer(url + '.gz'); }
-  catch (e) { buffer = await fetchBuffer(url); }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('FBX ' + url + ': HTTP ' + res.status);
+  let buffer = await res.arrayBuffer();
+  const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+  if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('gzip DecompressionStream unavailable');
+    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+    buffer = await new Response(stream).arrayBuffer();
+  }
   const base = url.slice(0, url.lastIndexOf('/') + 1);
-  return new Promise((res, rej) => loader.parse(buffer, base, res, (err) => rej(new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err)))));
+  return new Promise((res2, rej) => loader.parse(buffer, base, res2, (err) => rej(new Error('FBX ' + url + ': ' + (err && err.message ? err.message : err)))));
 }
 
 /* ---------- compact clip pack (assets/anim-pack) ---------- */
@@ -353,8 +351,8 @@ async function fetchClipPack(url) {
   if (!res.ok) throw new Error('clip pack HTTP ' + res.status);
   const buffer = await res.arrayBuffer();
   const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
-  // Served as a raw .gz file; a host that sends Content-Encoding: gzip has
-  // already inflated it, so decode only when the gzip magic is present.
+  // The pack filename carries the gzip stream (the publish host rejects .gz);
+  // decode only when the gzip magic is present (raw pack / pre-inflated host).
   if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
     if (typeof DecompressionStream === 'undefined') throw new Error('gzip DecompressionStream unavailable');
     const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));

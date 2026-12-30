@@ -12,7 +12,8 @@ and in the script).
 |---|---|---|---|---|---|
 | `assets/metahuman/mobile/business-{male-01..06,female-01..04}.glb` | Microsoft Rocketbox → CodePawl PBR GLB conversion (`codepawl/rocketbox-avatars-glb`) | MIT | Yes | Microsoft Rocketbox (MIT); CodePawl conversion (MIT) | published |
 | `assets/metahuman/business-female-02*.glb` (4 LODs) | same | MIT | Yes | same | published |
-| `assets/rocketbox/anim/*.max.fbx` (32 files) | Microsoft Rocketbox (`microsoft/Microsoft-Rocketbox`) | MIT | Yes | Microsoft Rocketbox (MIT) | published |
+| `assets/rocketbox/anim/*.max.fbx` (32 files, stored gzip-compressed in place) | Microsoft Rocketbox (`microsoft/Microsoft-Rocketbox`) | MIT | Yes | Microsoft Rocketbox (MIT) | published (fallback path) |
+| `assets/anim-pack/rocketbox-clips.v1.pack` (compact clip pack, gzip stream in the .pack file) | Microsoft Rocketbox (`microsoft/Microsoft-Rocketbox`) | MIT | Yes | Microsoft Rocketbox (MIT) | published (preferred clip source) |
 | `assets/hdr/venice_sunset_1k.hdr` | Poly Haven (via three.js examples) | CC0 | Yes | Optional credit: Poly Haven | published |
 | `assets/models/avatar.glb` | Ready Player Me sample (via three.js examples) | Ready Player Me sample terms | Yes | Ready Player Me via three.js | published |
 | `assets/models/rig_source.glb` | Mixamo / Adobe (via three.js examples) | Adobe Mixamo terms | **No** (reference only, not loaded) | Mixamo / Adobe terms | published (review flagged) — removed in Phase 1 to stay under the 100 MB site limit |

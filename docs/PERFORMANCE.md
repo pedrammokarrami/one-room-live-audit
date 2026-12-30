@@ -50,7 +50,7 @@ Any IndexedDB failure falls back to the network path; the cache record is
 versioned (`clips-v1:glb:mobile`).
 
 **Compact clip pack (ticket ec823052).** The GLB cast now boots from one
-gzipped clip pack (`assets/anim-pack/rocketbox-clips.v1.pack.gz`, built by
+gzipped clip pack (`assets/anim-pack/rocketbox-clips.v1.pack`, built by
 `tools/build-clip-pack.mjs` in the `Animation clip pack` workflow) instead of
 downloading and parsing the 32 Rocketbox animation FBX files (83.3 MB
 committed). The pack is 19.19 MiB (20.12 MB) decoded, **7.19 MiB (7.54 MB)
@@ -62,9 +62,13 @@ writes the adapted tracks to IndexedDB under the bumped key
 `clips-v2:glb:mobile` (v1 records are refreshed; the FBX fallback path keeps
 `clips-v1:fbx:fbx`), and falls back to the FBX path unchanged when the pack is
 missing or fails validation (`cast.clipSource` reports `pack`, `cache` or
-`fbx`; `cast.clipPackError` holds the reason for a fallback). The FBX files
-stay committed as that fallback for now; removing them from the published
-payload is the follow-up (tickets da04aa75/5662894e).
+`fbx`; `cast.clipPackError` holds the reason for a fallback). The FBX sources
+stay in the repository as that fallback, stored gzip-compressed in place inside
+their `*.max.fbx` files (83.3 MB → about 15.5 MB; the publish host rejects
+`.gz` files, so the loader sniffs the gzip magic; `tools/compress-anim-fbx.mjs`
+and `.github/workflows/compress-anim.yml` do the conversion and verify the round
+trip byte for byte), which brings the published site from 105.2 MB (over the
+100 MB limit with the pack added) back well under the limit.
 
 **Self-hosted engine (same pass).** three.js r164.1 and every `three/addons`
 module the room imports now load from `vendor/three/` (minified core,

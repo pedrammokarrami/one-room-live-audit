@@ -25,7 +25,10 @@ const MIME = {
    animation FBX files. They are served uncompressed today, so the first visit
    spends ~28 s on the network alone. Compress static payloads on the way out
    (cached per file mtime) and leave already-compressed formats alone. */
-const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.fbx', '.glb', '.gltf', '.svg', '.hdr', '.wasm']);
+/* The .fbx animation sources are stored gzip-compressed already (ticket
+   ec823052), so they are served as-is; gzipping them again on the way out
+   would only inflate them twice. */
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.glb', '.gltf', '.svg', '.hdr', '.wasm']);
 const gzipCache = new Map();
 function gzipFor(file, stat) {
   const key = file + ':' + stat.mtimeMs + ':' + stat.size;

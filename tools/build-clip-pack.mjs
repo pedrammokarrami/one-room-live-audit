@@ -21,8 +21,11 @@
             key times are identical (verified by value);
           · track type is derived from the value/time ratio (4 = quaternion,
             3 = vector) instead of the minified constructor name.
-     4. Saves the pack, gzips it, validates names/durations/keys/root motion,
-        writes <name>.manifest.json and prints + logs a per-clip table.
+     4. Saves the uncompressed build as <name>.raw.pack, gzips it to
+        <name>.pack (the publish host rejects .gz files, so the runtime file
+        keeps the gzip stream under the .pack name), validates
+        names/durations/keys/root motion, writes <name>.manifest.json and
+        prints + logs a per-clip table.
 
    The committed pack is also a valid source (ticket ec823052): when the app
    boots from assets/anim-pack/ it writes the same tracks to the IndexedDB
@@ -285,14 +288,14 @@ async function main() {
       })
     ]);
 
-    const rawPath = path.join(OUT_DIR, BASE_NAME + '.pack');
+    const rawPath = path.join(OUT_DIR, BASE_NAME + '.raw.pack');
     await download.saveAs(rawPath);
     const raw = fs.readFileSync(rawPath);
     const headerLen = raw.readUInt32LE(0);
     const manifest = JSON.parse(raw.toString('utf8', 4, 4 + headerLen));
     manifest.headerBytes = headerLen;
     manifest.bytes = raw.length;
-    manifest.file = path.basename(rawPath) + '.gz';
+    manifest.file = BASE_NAME + '.pack';
     manifest.sha256 = crypto.createHash('sha256').update(raw).digest('hex');
 
     /* ---------- validations ---------- */
@@ -336,7 +339,7 @@ async function main() {
     if (pageErrors.length) failures.push('page errors: ' + pageErrors.slice(0, 3).join(' | '));
 
     const gz = zlib.gzipSync(raw, { level: 9 });
-    const gzPath = path.join(OUT_DIR, BASE_NAME + '.pack.gz');
+    const gzPath = path.join(OUT_DIR, BASE_NAME + '.pack');
     fs.writeFileSync(gzPath, gz);
     manifest.gzipBytes = gz.length;
     manifest.gzipTargetBytes = TARGET_GZIP_BYTES;

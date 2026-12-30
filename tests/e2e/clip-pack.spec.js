@@ -64,7 +64,7 @@ test('clip pack: first boot loads all 34 clips from the compact pack and caches 
       req.onerror = () => resolve([]);
     });
     const res = performance.getEntriesByType('resource');
-    const pack = res.find((e) => /rocketbox-clips\.v1\.pack\.gz/.test(e.name));
+    const pack = res.find((e) => /rocketbox-clips\.v1\.pack/.test(e.name));
     return {
       clipSource: rb.clipSource,
       castClipSource: R.charactersInfo.cast.clipSource,
