@@ -1298,64 +1298,73 @@ function orbitDesired() {
   return new THREE.Vector3(x, y, z);
 }
 
-/* Pull the orbit camera in front of walls and furniture, then — when something
-   forces it in very close — nudge it to the side and a little up so the frame
-   stays an over-shoulder view of the room instead of the avatar's back or the
-   floor alone. */
-function resolveOrbitPosition(target, desired, knownFactor) {
-  const safe = runtime ? runtime.cameraClearance(target, desired) : desired;
-  const goal = new THREE.Vector3(
-    safe && safe.x !== undefined ? safe.x : desired.x,
-    safe && safe.y !== undefined ? safe.y : desired.y,
-    safe && safe.z !== undefined ? safe.z : desired.z
-  );
-  // Ceilings, soffits, partitions and glass panes are visual meshes, not physics
-  // colliders: cast the shot against the real geometry too, so the camera never
-  // ends up above a dropped ceiling or behind a glass wall.
-  const pull = (factor) => {
-    if (!(factor < 1)) return;
-    goal.x = target.x + (goal.x - target.x) * factor;
-    goal.y = target.y + (goal.y - target.y) * factor;
-    goal.z = target.z + (goal.z - target.z) * factor;
-  };
-  pull(knownFactor !== undefined ? knownFactor : sceneCameraFactor(target, goal));
-  const horiz = Math.hypot(goal.x - target.x, goal.z - target.z);
-  if (horiz < 2.2) {
-    const k = Math.min(1, (2.2 - horiz) / 2.2);
-    const dx = target.x - goal.x, dz = target.z - goal.z;
-    const dl = Math.hypot(dx, dz) || 1;
-    goal.x += (-dz / dl) * k * 0.45;
-    goal.z += (dx / dl) * k * 0.45;
-    goal.y = Math.min(3.2, goal.y + 0.15 + k * 0.3);
-    const again = runtime ? runtime.cameraClearance(target, goal) : null;
-    if (again && again.x !== undefined) { goal.x = again.x; goal.y = again.y; goal.z = again.z; }
-    // The nudge must not poke the camera through a ceiling panel or pane either.
-    pull(sceneCameraFactor(target, goal));
+/* Pull the orbit camera in front of walls and furniture without ever letting
+   the shot collapse onto the visitor: a jammed camera (a metre or less from the
+   look target) used to end up inside the avatar's own body, filling the frame
+   with its suit or hair. Every candidate heading is measured against the
+   physics colliders and the visual occluder boxes together, and when the
+   requested heading is blocked the shot swings to the nearest one that clears —
+   or rises over low furniture when no eye-level heading is free. */
+function shotClearance(target, desired) {
+  const dx = desired.x - target.x, dy = desired.y - target.y, dz = desired.z - target.z;
+  const full = Math.hypot(dx, dy, dz);
+  if (full < 0.25) return { full, factor: 1, dist: full };
+  let factor = sceneCameraFactor(target, desired);
+  if (runtime) {
+    const safe = runtime.cameraClearance(target, desired);
+    if (safe && Number.isFinite(safe.fraction)) factor = Math.min(factor, safe.fraction);
   }
-  return goal;
+  factor = Math.max(0.05, Math.min(1, factor));
+  // Keep a margin in front of the blocker so the near plane never clips into it.
+  const margin = factor < 1 ? Math.min(0.34, 0.14 + full * 0.02) : 0;
+  return { full, factor, dist: Math.max(0.2, full * factor - margin) };
 }
 
-/* The orbit shot: the requested orbit, or — when the requested heading points
-   the camera into a wall/glass/ceiling (less than half the shot clear) — the
-   nearest heading around the player that has a clear view. The visitor's own
-   orbit yaw is not changed; only this frame's shot swings. */
+/* Shortest shot still worth taking: closer than this the frame is floor and
+   feet, which is exactly the "broken render" a tight corner used to produce. */
+const MIN_SHOT_DIST = 2.1;
+
+/* The orbit shot: the requested orbit when it clears, otherwise the nearest
+   heading (and, if needed, a higher three-quarter angle) whose shot is clear.
+   The visitor's own orbit yaw and pitch are never changed; only this frame's
+   shot swings. */
+const shotCache = { at: -1e9, key: '', from: new THREE.Vector3(), goal: null };
 function orbitShotFor(target) {
-  let desired = orbitDesired();
-  let factor = sceneCameraFactor(target, desired);
-  if (factor < 0.5) {
-    const savedYaw = orbit.yaw;
-    let bestFactor = factor, best = desired;
-    for (const delta of [0.75, -0.75, 1.35, -1.35, 2.0, -2.0]) {
-      orbit.yaw = savedYaw + delta;
-      const alt = orbitDesired();
-      const f = sceneCameraFactor(target, alt);
-      if (f > bestFactor + 0.2) { bestFactor = f; best = alt; }
-      if (bestFactor >= 0.85) break;
-    }
-    orbit.yaw = savedYaw;
-    desired = best; factor = bestFactor;
+  const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const key = orbit.yaw.toFixed(3) + ',' + orbit.pitch.toFixed(3) + ',' + orbit.dist.toFixed(2) + '|' + cameraBoxes.length;
+  if (shotCache.goal && now - shotCache.at < 90 && shotCache.key === key && shotCache.from.distanceToSquared(target) < 0.03) {
+    return shotCache.goal.clone();
   }
-  return resolveOrbitPosition(target, desired, factor);
+  const baseYaw = orbit.yaw, basePitch = orbit.pitch, baseDist = orbit.dist;
+  const desired = orbitDesired();
+  let best = { desired, clear: shotClearance(target, desired) };
+  const want = Math.min(baseDist * 0.9, 3.6);
+  if (best.clear.factor < 0.999 && best.clear.dist < Math.min(MIN_SHOT_DIST, baseDist * 0.85)) {
+    const yawOffsets = [0.55, -0.55, 1.05, -1.05, 1.55, -1.55, 2.1, -2.1, Math.PI];
+    const pitches = [basePitch, Math.min(1.02, basePitch + 0.34), Math.min(1.06, basePitch + 0.66)];
+    let done = false;
+    for (let pi = 0; pi < pitches.length && !done; pi++) {
+      for (let yi = 0; yi < yawOffsets.length; yi++) {
+        if (pi === 0 && yi === 0) continue;
+        orbit.yaw = baseYaw + yawOffsets[yi];
+        orbit.pitch = pitches[pi];
+        const alt = orbitDesired();
+        const clear = shotClearance(target, alt);
+        if (clear.dist > best.clear.dist + (pi === 0 ? 0.25 : 0.5)) best = { desired: alt, clear };
+        if (best.clear.dist >= want) { done = true; break; }
+      }
+    }
+    orbit.yaw = baseYaw; orbit.pitch = basePitch;
+  }
+  const full = best.clear.full || 0;
+  const k = full > 0 ? Math.max(0.1, Math.min(1, best.clear.dist / full)) : 1;
+  const goal = new THREE.Vector3(
+    target.x + (best.desired.x - target.x) * k,
+    target.y + (best.desired.y - target.y) * k,
+    target.z + (best.desired.z - target.z) * k
+  );
+  shotCache.at = now; shotCache.key = key; shotCache.from.copy(target); shotCache.goal = goal.clone();
+  return goal;
 }
 
 /* Visual occluders for the camera shot: world-space boxes of the static scene
@@ -1503,6 +1512,13 @@ function updateOrbitCamera(dt) {
   camera.lookAt(camLook);
   const fov = baseFov();
   if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  // In a corner where even the best shot is at arm's length, hide the visitor's
+  // own avatar instead of filling the frame with the inside of its body.
+  const pg = runtime && runtime.player ? runtime.player.group : null;
+  if (pg && !dbg.still) {
+    const inside = Math.hypot(camera.position.x - player.x, camera.position.z - player.z) < 0.55;
+    if (pg.visible === inside) pg.visible = !inside;
+  }
 }
 const _tmpLook = new THREE.Vector3();
 
@@ -3255,7 +3271,8 @@ window.ONE_ROOM = {
           desired: [+desired.x.toFixed(2), +desired.y.toFixed(2), +desired.z.toFixed(2)],
           goal: [+g.x.toFixed(2), +g.y.toFixed(2), +g.z.toFixed(2)],
           cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)],
-          target: [+target.x.toFixed(2), +target.y.toFixed(2), +target.z.toFixed(2)]
+          target: [+target.x.toFixed(2), +target.y.toFixed(2), +target.z.toFixed(2)],
+          dist: +target.distanceTo(g).toFixed(2)
         };
       },
       benchmark: () => dbg.benchResult,
