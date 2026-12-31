@@ -269,6 +269,14 @@ async function init() {
 
   arch = buildArchitecture(scene, mats, renderer, { profile, realism });
   mark('architecture');
+  // Static architecture boxes never change: collect them once.
+  archCameraBoxes.length = 0;
+  scene.updateMatrixWorld(true);
+  const archSkip = new Set();
+  if (arch && arch.sky) archSkip.add(arch.sky);
+  if (arch && arch.cityGroup) archSkip.add(arch.cityGroup);
+  collectCameraBoxes(arch && arch.group, archCameraBoxes, archSkip);
+  rebuildCameraOccluders(null);
   ui.setLoading(0.23, 'Lighting the sky');
   await nextFrame();
   await loadEnvironment();
@@ -535,6 +543,9 @@ function createLayout(identity, deptId) {
   }
   const npcRoot = runtime && runtime.npcRoot ? runtime.npcRoot : new THREE.Group();
   furnRoot.updateMatrixWorld(true);
+  // Per-piece camera boxes must be taken before the static merge collapses the
+  // layout into a few room-sized batches (a merged batch's box hides nothing).
+  rebuildCameraOccluders(furnRoot);
   // Contact occlusion is measured from the un-merged meshes: per-piece bounds are
   // still available here, and it costs one instanced draw call afterwards.
   if (realism) realism.buildLayoutContactShadows(furnRoot);
@@ -656,6 +667,7 @@ function removeActiveLayout() {
     activeLayout = null;
   } else if (runtime) runtime.clearLayout();
   activeInteractions = []; promptTarget = null; promptId = null; hidePrompt();
+  cameraBoxes.length = 0;
 }
 
 function activateInitialLayout(identity, deptId) {
@@ -693,11 +705,11 @@ function orbitLookTarget(out) {
 }
 function snapOrbitCamera() {
   resetOrbit(activeLayout);
-  const desired = orbitDesired();
   orbitLookTarget(camLook);
   // Same clearance rule as live orbit: a wall/column between the look target
-  // and camera pulls the shot forward instead of hiding the subject.
-  const safe = resolveOrbitPosition(camLook, desired);
+  // and camera pulls the shot forward (or swings it clear) instead of hiding
+  // the subject.
+  const safe = orbitShotFor(camLook);
   camera.position.set(safe.x, safe.y, safe.z);
   camera.fov = baseFov(); camera.updateProjectionMatrix();
   camera.lookAt(camLook);
@@ -1254,28 +1266,146 @@ function orbitDesired() {
   return new THREE.Vector3(x, y, z);
 }
 
-/* Pull the orbit camera in front of walls and furniture, then — when a wall
-   forces it in very close — lift and offset it into an over-shoulder frame so
-   the avatar's back never fills the screen and the room stays in view. */
-function resolveOrbitPosition(target, desired) {
+/* Pull the orbit camera in front of walls and furniture, then — when something
+   forces it in very close — nudge it to the side and a little up so the frame
+   stays an over-shoulder view of the room instead of the avatar's back or the
+   floor alone. */
+function resolveOrbitPosition(target, desired, knownFactor) {
   const safe = runtime ? runtime.cameraClearance(target, desired) : desired;
   const goal = new THREE.Vector3(
     safe && safe.x !== undefined ? safe.x : desired.x,
     safe && safe.y !== undefined ? safe.y : desired.y,
     safe && safe.z !== undefined ? safe.z : desired.z
   );
+  // Ceilings, soffits, partitions and glass panes are visual meshes, not physics
+  // colliders: cast the shot against the real geometry too, so the camera never
+  // ends up above a dropped ceiling or behind a glass wall.
+  const pull = (factor) => {
+    if (!(factor < 1)) return;
+    goal.x = target.x + (goal.x - target.x) * factor;
+    goal.y = target.y + (goal.y - target.y) * factor;
+    goal.z = target.z + (goal.z - target.z) * factor;
+  };
+  pull(knownFactor !== undefined ? knownFactor : sceneCameraFactor(target, goal));
   const horiz = Math.hypot(goal.x - target.x, goal.z - target.z);
-  if (horiz < 2.4) {
-    const k = Math.min(1, (2.4 - horiz) / 2.4);
+  if (horiz < 2.2) {
+    const k = Math.min(1, (2.2 - horiz) / 2.2);
     const dx = target.x - goal.x, dz = target.z - goal.z;
     const dl = Math.hypot(dx, dz) || 1;
-    goal.x += (-dz / dl) * k * 0.6;
-    goal.z += (dx / dl) * k * 0.6;
-    goal.y = Math.min(3.8, goal.y + 0.5 + k * 0.7);
+    goal.x += (-dz / dl) * k * 0.45;
+    goal.z += (dx / dl) * k * 0.45;
+    goal.y = Math.min(3.2, goal.y + 0.15 + k * 0.3);
     const again = runtime ? runtime.cameraClearance(target, goal) : null;
     if (again && again.x !== undefined) { goal.x = again.x; goal.y = again.y; goal.z = again.z; }
+    // The nudge must not poke the camera through a ceiling panel or pane either.
+    pull(sceneCameraFactor(target, goal));
   }
   return goal;
+}
+
+/* The orbit shot: the requested orbit, or — when the requested heading points
+   the camera into a wall/glass/ceiling (less than half the shot clear) — the
+   nearest heading around the player that has a clear view. The visitor's own
+   orbit yaw is not changed; only this frame's shot swings. */
+function orbitShotFor(target) {
+  let desired = orbitDesired();
+  let factor = sceneCameraFactor(target, desired);
+  if (factor < 0.5) {
+    const savedYaw = orbit.yaw;
+    let bestFactor = factor, best = desired;
+    for (const delta of [0.75, -0.75, 1.35, -1.35, 2.0, -2.0]) {
+      orbit.yaw = savedYaw + delta;
+      const alt = orbitDesired();
+      const f = sceneCameraFactor(target, alt);
+      if (f > bestFactor + 0.2) { bestFactor = f; best = alt; }
+      if (bestFactor >= 0.85) break;
+    }
+    orbit.yaw = savedYaw;
+    desired = best; factor = bestFactor;
+  }
+  return resolveOrbitPosition(target, desired, factor);
+}
+
+/* Visual occluders for the camera shot: world-space boxes of the static scene
+   pieces that have no physics collider — dropped ceilings, soffits, wall and
+   glass panels, big screens, interaction vitrines — which used to swallow half
+   the frame when the camera ended up behind or above one. Boxes are cheap slab
+   tests, so the cast runs on the phone too (a triangle raycast over the merged
+   batches cost ~40 ms here). The sky, city backdrop and characters are skipped.
+   Rebuilt whenever a layout changes. */
+const cameraBoxes = [];
+const archCameraBoxes = [];
+const CAMERA_OCCLUDER_SKIP_NAMES = new Set(['CitySkyline', 'LayoutPeople', 'Human_main']);
+function collectCameraBoxes(root, out, skip) {
+  if (!root || !root.traverse) return;
+  root.traverse((o) => {
+    if (!o.isMesh || o.isSkinnedMesh) return;
+    for (let p = o; p; p = p.parent) {
+      if ((skip && skip.has(p)) || (p.name && CAMERA_OCCLUDER_SKIP_NAMES.has(p.name))) return;
+    }
+    const g = o.geometry;
+    if (!g) return;
+    if (!g.boundingBox) { try { g.computeBoundingBox(); } catch (e) { return; } }
+    if (!g.boundingBox) return;
+    const bb = g.boundingBox.clone().applyMatrix4(o.matrixWorld);
+    const sx = bb.max.x - bb.min.x, sy = bb.max.y - bb.min.y, sz = bb.max.z - bb.min.z;
+    if (Math.max(sx, sy, sz) < 0.55) return; // a mug or a keyboard never blinds the camera
+    if (!Number.isFinite(bb.min.x + bb.max.x + bb.min.y + bb.max.y + bb.min.z + bb.max.z)) return;
+    out.push({ minX: bb.min.x, maxX: bb.max.x, minY: bb.min.y, maxY: bb.max.y, minZ: bb.min.z, maxZ: bb.max.z });
+  });
+}
+function rebuildCameraOccluders(furnRoot) {
+  cameraBoxes.length = 0;
+  if (!scene) return;
+  for (const b of archCameraBoxes) cameraBoxes.push(b);
+  if (furnRoot) collectCameraBoxes(furnRoot, cameraBoxes, null);
+  if (runtime && runtime.interactionRoot) {
+    runtime.interactionRoot.updateMatrixWorld(true);
+    collectCameraBoxes(runtime.interactionRoot, cameraBoxes, null);
+  }
+}
+
+/* Entry distance (0..1 along the shot) of the first blocker box, or -1. Boxes
+   that contain the look target itself (the room shell, a merged floor span)
+   are ignored: they are what the camera is in, not what blocks it. */
+function cameraBoxEntry(ox, oy, oz, dx, dy, dz, b) {
+  let lo = 0, hi = 1;
+  for (let axis = 0; axis < 3; axis++) {
+    const p = axis === 0 ? ox : (axis === 1 ? oy : oz);
+    const v = axis === 0 ? dx : (axis === 1 ? dy : dz);
+    const mn = axis === 0 ? b.minX : (axis === 1 ? b.minY : b.minZ);
+    const mx = axis === 0 ? b.maxX : (axis === 1 ? b.maxY : b.maxZ);
+    if (Math.abs(v) < 1e-9) { if (p < mn || p > mx) return -1; continue; }
+    let t0 = (mn - p) / v, t1 = (mx - p) / v;
+    if (t0 > t1) { const q = t0; t0 = t1; t1 = q; }
+    lo = Math.max(lo, t0); hi = Math.min(hi, t1);
+    if (lo > hi) return -1;
+  }
+  return (lo > 0.04 && lo < 1) ? lo : -1;
+}
+
+const _camRayFrom = new THREE.Vector3();
+const _camRayTo = new THREE.Vector3();
+let camRayAt = -1e9, camRayFactor = 1;
+/* Fraction of the target→desired shot that is clear of visual geometry. The
+   result is cached for a few frames and a small camera move, so the cast costs
+   nothing while the camera is still. */
+function sceneCameraFactor(target, desired) {
+  if (!cameraBoxes.length) return 1;
+  const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  if (now - camRayAt < 70 && _camRayFrom.distanceToSquared(target) < 0.02 && _camRayTo.distanceToSquared(desired) < 0.02) return camRayFactor;
+  camRayAt = now;
+  _camRayFrom.copy(target); _camRayTo.copy(desired);
+  const dx = desired.x - target.x, dy = desired.y - target.y, dz = desired.z - target.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist < 0.08) { camRayFactor = 1; return 1; }
+  let nearest = 1;
+  for (let i = 0; i < cameraBoxes.length; i++) {
+    const t = cameraBoxEntry(target.x, target.y, target.z, dx, dy, dz, cameraBoxes[i]);
+    if (t > 0 && t < nearest) nearest = t;
+  }
+  camRayFactor = nearest >= 1 ? 1 : Math.max(0.14, nearest - 0.12 / dist);
+  return camRayFactor;
 }
 
 function toggleDebug() {
@@ -1331,11 +1461,10 @@ function updatePlayerControl() {
 }
 
 function updateOrbitCamera(dt) {
-  const desired = orbitDesired();
   const target = orbitLookTarget(_tmpLook);
-  // Keep the camera out of furniture, walls and columns: pull the desired point
-  // toward the look target along the real static boxes before smoothing it.
-  const goal = resolveOrbitPosition(target, desired);
+  // Keep the camera out of furniture, walls, ceilings and glass: pull the shot
+  // in front of them, or swing it to a clear heading, before smoothing it.
+  const goal = orbitShotFor(target);
   const posK = 1 - Math.exp(-8.5 * dt);
   camera.position.lerp(goal, posK);
   camLook.lerp(target, 1 - Math.exp(-10 * dt));
@@ -3060,6 +3189,26 @@ window.ONE_ROOM = {
       textureReport: (limit = 12) => (realism ? realism.textureReport(limit) : null),
       whiteFraction: () => requestWhiteProbe(),
       uiOverlaps: () => motionUiRectReport(),
+      cameraClear: () => {
+        const target = orbitLookTarget(new THREE.Vector3());
+        const desired = orbitDesired();
+        const t0 = performance.now();
+        camRayAt = -1e9;
+        const g = orbitShotFor(target);
+        const ms = +(performance.now() - t0).toFixed(2);
+        let inside = 0;
+        for (let i = 0; i < cameraBoxes.length; i++) {
+          const b = cameraBoxes[i];
+          if (g.x > b.minX + 0.05 && g.x < b.maxX - 0.05 && g.y > b.minY + 0.05 && g.y < b.maxY - 0.05 && g.z > b.minZ + 0.05 && g.z < b.maxZ - 0.05) inside++;
+        }
+        return {
+          boxes: cameraBoxes.length, castMs: ms, inside,
+          desired: [+desired.x.toFixed(2), +desired.y.toFixed(2), +desired.z.toFixed(2)],
+          goal: [+g.x.toFixed(2), +g.y.toFixed(2), +g.z.toFixed(2)],
+          cam: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)],
+          target: [+target.x.toFixed(2), +target.y.toFixed(2), +target.z.toFixed(2)]
+        };
+      },
       benchmark: () => dbg.benchResult,
       startBenchmark: (opts = {}) => {
         const warmup = opts.warmup !== undefined ? +opts.warmup : 30;
