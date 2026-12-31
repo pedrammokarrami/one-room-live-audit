@@ -72,6 +72,48 @@ export class UI {
     this.mobile = m;
     document.body.classList.toggle('mobile', m);
     if (this.promptSpec) this.setPrompt(this.promptSpec);
+    this._syncTopbarMetrics();
+    this._syncDockEdges();
+  }
+
+  /* The Command Center pill floats under the top bar; on a phone the top bar can
+     change height (wrapped controls, font scaling), so its offset is measured
+     from the real bar instead of a fixed number and can never cover the
+     identity rail. */
+  _syncTopbarMetrics() {
+    try {
+      const tb = document.querySelector('.topbar');
+      if (!tb) return;
+      const bottom = Math.round(tb.getBoundingClientRect().bottom);
+      if (bottom > 0) document.documentElement.style.setProperty('--hud-topbar-bottom', bottom + 'px');
+    } catch (e) { /* noop */ }
+  }
+
+  /* Edge fades on the department strip tell the visitor there is more to the
+     right or left instead of letting a button be cut in half. */
+  _syncDockEdges() {
+    const list = this.el && this.el.deptList;
+    if (!list) return;
+    const overflow = list.scrollWidth - list.clientWidth > 3;
+    const left = overflow && list.scrollLeft > 3;
+    const right = overflow && list.scrollLeft < list.scrollWidth - list.clientWidth - 3;
+    list.classList.toggle('is-overflow-left', left);
+    list.classList.toggle('is-overflow-right', right);
+  }
+
+  _revealDock(active, smooth) {
+    const list = this.el && this.el.deptList;
+    if (!list || !active) return;
+    const lr = list.getBoundingClientRect(), ar = active.getBoundingClientRect();
+    const pad = 14;
+    let delta = 0;
+    if (ar.right > lr.right - 8) delta = ar.right - lr.right + pad;
+    else if (ar.left < lr.left + 8) delta = ar.left - lr.left - pad;
+    if (delta && list.scrollTo) {
+      try { list.scrollTo({ left: Math.max(0, list.scrollLeft + delta), behavior: smooth ? 'smooth' : 'auto' }); }
+      catch (e) { list.scrollLeft = Math.max(0, list.scrollLeft + delta); }
+    }
+    this._syncDockEdges();
   }
 
   /* ---------- Gate & loading ---------- */
@@ -127,10 +169,11 @@ export class UI {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'identity-btn'; b.dataset.id = id.id;
       b.setAttribute('aria-label', 'Switch to ' + id.name);
-      b.innerHTML = `<span class="id-roman">${id.roman}</span><span>${id.navLabel}</span>`;
+      b.innerHTML = `<span class="id-roman">${id.roman}</span><span class="id-name">${id.navLabel}</span>`;
       b.addEventListener('click', () => { if (this.cb.onIdentity) this.cb.onIdentity(id.id); });
       nav.appendChild(b);
     });
+    this._syncTopbarMetrics();
   }
 
   _applyTheme(identity) {
@@ -152,6 +195,7 @@ export class UI {
     this.el.dockHint.textContent = 'Select a destination to transform the room';
     this._buildDock(identity, this.deptId);
     this.setChapter(identity, this.deptId === 'all' ? null : identity.depts.find(d => d.id === this.deptId));
+    this._syncTopbarMetrics();
   }
 
   _buildDock(identity, activeId) {
@@ -169,6 +213,11 @@ export class UI {
     };
     add('all', '00', 'All', identity.allTitle + ' — see every ' + identity.deptWord.replace(/s$/, ''));
     identity.depts.forEach(d => add(d.id, d.num, d.short, `${d.name} — ${d.tagline}`));
+    if (!this._dockScrollBound) {
+      this._dockScrollBound = true;
+      list.addEventListener('scroll', () => this._syncDockEdges(), { passive: true });
+    }
+    this._revealDock(list.querySelector('.is-active'), false);
   }
 
   setActiveDepartment(deptId) {
@@ -178,8 +227,7 @@ export class UI {
     const identity = this.identity;
     const dept = this.deptId === 'all' ? null : identity.depts.find(d => d.id === this.deptId);
     this.setChapter(identity, dept);
-    const active = list.querySelector('.is-active');
-    if (active && active.scrollIntoView) { try { active.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (e) { /* noop */ } }
+    this._revealDock(list.querySelector('.is-active'), true);
   }
 
   setChapter(identity, dept) {

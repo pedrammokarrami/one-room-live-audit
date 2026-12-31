@@ -433,8 +433,8 @@
   .os-goal-item > summary > .os-badge { display: none; }
   .os-stage-grid { grid-template-columns: 1fr; }
   .os-dept-grid { grid-template-columns: 1fr; }
-  .os-pill { right: 12px; top: calc(74px + var(--safe-top, env(safe-area-inset-top))); height: 40px; padding: 0 12px 0 10px; max-width: 190px; }
-  .os-pill.is-world { top: calc(128px + var(--safe-top, env(safe-area-inset-top))); }
+  .os-pill { right: 12px; top: calc(var(--hud-topbar-bottom, 96px) + 8px); height: 40px; padding: 0 12px 0 10px; max-width: 190px; }
+  .os-pill.is-world { top: calc(var(--hud-topbar-bottom, 96px) + 8px); }
   .os-pill-text b { font-size: 12.5px; }
   .os-pill-text i { max-width: 140px; font-size: 8px; }
   .os-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }

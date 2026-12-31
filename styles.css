@@ -192,6 +192,11 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   padding-bottom: 1px;
 }
 .dock-list::-webkit-scrollbar { display: none; }
+/* Scroll hints: fade the edge the strip continues past, so a destination is
+   never simply cut in half (ui._syncDockEdges toggles the classes). */
+.dock-list.is-overflow-right { -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%); mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%); }
+.dock-list.is-overflow-left { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 24px, #000 100%); mask-image: linear-gradient(90deg, transparent 0, #000 24px, #000 100%); }
+.dock-list.is-overflow-left.is-overflow-right { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%); }
 .dept-btn {
   flex: 1 0 auto; min-width: 82px;
   display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px;
@@ -516,6 +521,34 @@ body.is-inspecting .joystick { opacity: 0; pointer-events: none; }
   .gate-content { padding: 24px 16px; }
 }
 
+/* ---------- Phone top bar: no overlaps, compact identity rail ---------- */
+@media (max-width: 600px) {
+  /* One-line masthead: the wordmark owns the left of the first row and the
+     controls keep their own widths instead of squeezing it to 35 px. */
+  .topbar { top: calc(10px + var(--safe-top)); left: 12px; right: 12px; gap: 8px; align-items: center; }
+  .brand { flex: 1 1 auto; min-width: 0; }
+  .brand-mark { font-size: 16px; letter-spacing: 0.1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-sub { display: none; }
+  .top-actions { flex: none; gap: 5px; }
+  /* The clock readout lives in Scene controls and the debug overlay is a QA
+     tool; neither earns a slot on a 393 px bar. */
+  .scene-chip .scene-clock { display: none; }
+  .scene-chip { padding: 0 10px; }
+  #debugBtn { display: none; }
+  .top-actions .icon-btn, .quality-chip { height: 34px; }
+  .quality-chip { padding: 0 10px 0 8px; }
+  .quality-chip .quality-text { display: inline; font-size: 8.5px; letter-spacing: 0.04em; }
+  /* The identity rail collapses to its roman segments (the full name is in the
+     dock header and the chapter card) so all five fit without a cut label. */
+  .identity-nav { flex: 0 0 auto; width: auto; gap: 2px; padding: 3px; border-radius: 14px; overflow: visible; }
+  .identity-btn { flex: 0 0 auto; width: 34px; height: 36px; padding: 0; gap: 0; justify-content: center; }
+  .identity-btn .id-name { display: none; }
+  .identity-btn .id-roman { width: 26px; height: 26px; font-size: 9px; }
+  /* The Command Center pill floats just under the measured top bar
+     (ui._syncTopbarMetrics) instead of over the identity rail. */
+  .os-pill { top: calc(var(--hud-topbar-bottom, 96px) + 8px); }
+}
+
 @media (max-width: 390px) {
   .chapter-sub { display: none; }
   .chapter { top: calc(186px + var(--safe-top)); }
@@ -607,19 +640,20 @@ body.is-inspecting .joystick { opacity: 0; pointer-events: none; }
 @media (max-width: 820px) {
   /* Quality/interaction messages sit under the top bar instead of over the
      joystick and the prompt, so feet and the floor stay visible. */
-  .toast { top: calc(146px + var(--safe-top)); bottom: auto; z-index: 18; }
+  .toast { top: calc(152px + var(--safe-top)); bottom: auto; z-index: 18; }
   body.mobile .joystick { bottom: calc(126px + var(--safe-bottom)); }
   .interact-prompt { bottom: calc(128px + var(--safe-bottom)); }
   .chapter { top: calc(186px + var(--safe-top)); }
 }
 @media (max-width: 390px) {
-  .toast { top: calc(146px + var(--safe-top)); bottom: auto; max-width: calc(100% - 20px); }
-  .brand-sub, .quality-chip .quality-text { display: none; }
+  .toast { top: calc(152px + var(--safe-top)); bottom: auto; max-width: calc(100% - 20px); }
+  .brand-sub { display: none; }
   .top-actions { gap: 5px; }
 }
 @media (max-width: 340px) {
   .topbar { left: 8px; right: 8px; gap: 5px; }
-  .brand-mark { font-size: 17px; }
+  .brand-mark { font-size: 14px; }
+  .quality-chip .quality-text { display: none; }
   .top-actions .icon-btn { padding: 0 7px; height: 32px; }
   .top-actions .icon-btn span, .scene-chip b { display: none; }
   .chapter { left: 8px; max-width: 205px; padding: 8px 22px 8px 10px; }

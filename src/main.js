@@ -697,9 +697,8 @@ function snapOrbitCamera() {
   orbitLookTarget(camLook);
   // Same clearance rule as live orbit: a wall/column between the look target
   // and camera pulls the shot forward instead of hiding the subject.
-  const safe = runtime ? runtime.cameraClearance(camLook, desired) : desired;
-  if (safe && safe.x !== undefined) camera.position.set(safe.x, safe.y, safe.z);
-  else camera.position.copy(desired);
+  const safe = resolveOrbitPosition(camLook, desired);
+  camera.position.set(safe.x, safe.y, safe.z);
   camera.fov = baseFov(); camera.updateProjectionMatrix();
   camera.lookAt(camLook);
 }
@@ -1247,10 +1246,36 @@ function orbitDesired() {
   let x = anchor.x + Math.sin(orbit.yaw) * d * cp;
   let y = 1.36 + Math.sin(orbit.pitch) * d; if (y < 0.7) y = 0.7;
   let z = anchor.z + Math.cos(orbit.yaw) * d * cp;
-  x = clamp(x, -13.2, 13.2);
-  z = clamp(z, -8.1, 8.46);
-  y = clamp(y, 0.6, 5.9);
+  x = clamp(x, -12.95, 12.95);
+  // Stay clear of the wall planes themselves, not just the physics bounds: a
+  // camera parked on the glazing renders the wall slab instead of the room.
+  z = clamp(z, -8.0, 8.2);
+  y = clamp(y, 0.6, 5.7);
   return new THREE.Vector3(x, y, z);
+}
+
+/* Pull the orbit camera in front of walls and furniture, then — when a wall
+   forces it in very close — lift and offset it into an over-shoulder frame so
+   the avatar's back never fills the screen and the room stays in view. */
+function resolveOrbitPosition(target, desired) {
+  const safe = runtime ? runtime.cameraClearance(target, desired) : desired;
+  const goal = new THREE.Vector3(
+    safe && safe.x !== undefined ? safe.x : desired.x,
+    safe && safe.y !== undefined ? safe.y : desired.y,
+    safe && safe.z !== undefined ? safe.z : desired.z
+  );
+  const horiz = Math.hypot(goal.x - target.x, goal.z - target.z);
+  if (horiz < 2.4) {
+    const k = Math.min(1, (2.4 - horiz) / 2.4);
+    const dx = target.x - goal.x, dz = target.z - goal.z;
+    const dl = Math.hypot(dx, dz) || 1;
+    goal.x += (-dz / dl) * k * 0.6;
+    goal.z += (dx / dl) * k * 0.6;
+    goal.y = Math.min(3.8, goal.y + 0.5 + k * 0.7);
+    const again = runtime ? runtime.cameraClearance(target, goal) : null;
+    if (again && again.x !== undefined) { goal.x = again.x; goal.y = again.y; goal.z = again.z; }
+  }
+  return goal;
 }
 
 function toggleDebug() {
@@ -1310,8 +1335,7 @@ function updateOrbitCamera(dt) {
   const target = orbitLookTarget(_tmpLook);
   // Keep the camera out of furniture, walls and columns: pull the desired point
   // toward the look target along the real static boxes before smoothing it.
-  const safe = runtime ? runtime.cameraClearance(target, desired) : desired;
-  const goal = safe && safe.x !== undefined ? new THREE.Vector3(safe.x, safe.y, safe.z) : desired;
+  const goal = resolveOrbitPosition(target, desired);
   const posK = 1 - Math.exp(-8.5 * dt);
   camera.position.lerp(goal, posK);
   camLook.lerp(target, 1 - Math.exp(-10 * dt));
@@ -2150,11 +2174,29 @@ function motionUiRectReport() {
     const iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
     if (ix > 2 && iy > 2) overlaps.push({ a: a.name, b: b.name, area: ix * iy, overlap: [ix, iy] });
   }
+  const rectOf = (sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return null;
+    const r = el.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 ? r : null;
+  };
+  const hits = (a, b) => !!(a && b) && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
+  const brandBox = rectOf('.brand-mark'), actionsBox = rectOf('.top-actions');
+  const navEl = document.getElementById('identityNav');
+  const navBox = navEl && getComputedStyle(navEl).display !== 'none' ? navEl.getBoundingClientRect() : null;
+  const pillBox = rectOf('#osPill');
   return {
     viewport: { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio || 1, splitView: window.innerWidth > window.innerHeight && window.innerHeight <= 540 },
     items, overlaps,
     safe: { topbarClearOfToast: !overlaps.some(o => (o.a === 'topbar' && o.b === 'toast') || (o.a === 'toast' && o.b === 'topbar')),
-      toastClearOfControls: !overlaps.some(o => ['toast', 'prompt', 'joystick', 'dock'].includes(o.a) && ['toast', 'prompt', 'joystick', 'dock'].includes(o.b)) }
+      toastClearOfControls: !overlaps.some(o => ['toast', 'prompt', 'joystick', 'dock'].includes(o.a) && ['toast', 'prompt', 'joystick', 'dock'].includes(o.b)),
+      // The wordmark must not run under the controls, the Command Center pill
+      // must not sit on the identity rail, and no identity tab may be cut off.
+      brandClearOfActions: !brandBox || !actionsBox || brandBox.right <= actionsBox.left + 1,
+      pillClearOfNav: !hits(navBox, pillBox),
+      navTabsFit: !navEl || navEl.scrollWidth <= navEl.clientWidth + 2 }
   };
 }
 function updateCharacterDetail(now) {

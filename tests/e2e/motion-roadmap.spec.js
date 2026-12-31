@@ -600,6 +600,9 @@ test('12 mobile and split-view UI rect report keeps toast clear of controls', as
     expect(r.report.viewport.w).toBe(r.w);
     expect(r.report.safe.topbarClearOfToast, r.w + 'x' + r.h + ' overlaps ' + JSON.stringify(r.report.overlaps)).toBe(true);
     expect(r.report.safe.toastClearOfControls, r.w + 'x' + r.h + ' overlaps ' + JSON.stringify(r.report.overlaps)).toBe(true);
+    expect(r.report.safe.brandClearOfActions, r.w + 'x' + r.h + ' wordmark runs under the top-bar controls').toBe(true);
+    expect(r.report.safe.pillClearOfNav, r.w + 'x' + r.h + ' Command Center pill covers the identity rail').toBe(true);
+    expect(r.report.safe.navTabsFit, r.w + 'x' + r.h + ' identity tab is cut off').toBe(true);
   }
 });
 
