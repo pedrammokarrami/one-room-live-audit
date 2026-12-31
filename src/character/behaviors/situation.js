@@ -88,6 +88,10 @@ export function makeSituationBehavior(rt, ch, initial = 'go') {
       enter(rt2, c) {
         const s = sense();
         c.hold = false;
+        // Greeting is a pause in place: the greeter turns to the visitor where
+        // it stands, waves, and hands the body straight back to its own
+        // behaviour (no walk to the visitor, no walk home).
+        if (s.kind === 'greet') { c.situation.walking = false; return; }
         if (s.kind === 'follow') {
           const p = followPoint(rt2, c);
           if (p) walkTo(rt2, c, p.x, p.z, 1.5);
@@ -117,6 +121,7 @@ export function makeSituationBehavior(rt, ch, initial = 'go') {
       },
       next(rt2, c, t) {
         const s = sense();
+        if (s.kind === 'greet') return 'react';
         if (s.kind === 'follow') return null;
         if (s.kind === 'shelter' && !rt2.hazard) return 'back';
         if (s.kind === 'alert' && !rt2.hazard && !s.forceAlert) return 'back';

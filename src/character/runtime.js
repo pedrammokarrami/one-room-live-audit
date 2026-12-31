@@ -409,16 +409,31 @@ function makePatrolBehavior(rt, ch) {
   ch.patrolDir = ch.patrolDir || 1;
   ch.patrolIndex = ch.patrolIndex || 1;
   ch.wps = wps;
+  const requestLeg = (rt2, c) => {
+    const wp = wps[c.patrolIndex];
+    c.patrolTarget = wp;
+    rt2.requestGoal(c, wp.x, wp.z, { tol: 0.36, speed: 1.14 });
+  };
   const goNext = (rt2, c) => {
     let next = c.patrolIndex + c.patrolDir;
     if (next >= wps.length) { c.patrolDir = -1; next = c.patrolIndex - 1; }
     else if (next < 0) { c.patrolDir = 1; next = 1; }
     c.patrolIndex = Math.max(0, Math.min(wps.length - 1, next));
-    rt2.requestGoal(c, wps[c.patrolIndex].x, wps[c.patrolIndex].z, { tol: 0.36, speed: 1.14 });
+    requestLeg(rt2, c);
   };
   return new StateMachine(rt, ch, {
     patrol: {
-      enter(rt2, c) { rt2.setAnim(c, 'Walk'); goNext(rt2, c); },
+      enter(rt2, c) {
+        rt2.setAnim(c, 'Walk');
+        // Continue the current leg after an interruption (a greeting, a pause, a
+        // situation) instead of advancing the route: re-entering the state used
+        // to step to the next waypoint and so reverse a two-point patrol.
+        const wp = wps[c.patrolIndex];
+        const leg = c.patrolTarget;
+        const atWp = !wp || Math.hypot(c.x - wp.x, c.z - wp.z) <= 0.5;
+        const sameLeg = !!(leg && wp && Math.hypot(leg.x - wp.x, leg.z - wp.z) < 0.05);
+        if (sameLeg && !atWp) requestLeg(rt2, c); else goNext(rt2, c);
+      },
       update(rt2, c) { rt2.setAnim(c, 'Walk'); },
       next(rt2, c, t) {
         if (c.recovered) return 'patrol';
@@ -5449,6 +5464,8 @@ export class CharacterRuntime {
       const state = ch.sm ? ch.sm.currentName : '';
       const standing = !(ch.seat && ch.seat.occupiedBy === ch) && !['sitDown', 'standUp', 'turnToSeat'].includes(state);
       const restPose = ch.anim && !/^(Sit|StandUp)/.test(ch.anim.current);
+      // Greeting is a brief pause in place (see _planSituation), so a passer-by
+      // can acknowledge the visitor and carry on without leaving its route.
       if (standing && restPose) {
         u.cooldowns.greet = time + 16;
         this.triggerSituation(ch, 'greet', {});
@@ -5507,7 +5524,18 @@ export class CharacterRuntime {
         }
       }
       if (!other || other === ch) return null;
-      base.targetCharId = other.id; base.target = { x: other.x, z: other.z }; base.anim = 'Point'; base.duration = 1.4;
+      // Walk to a clear spot next to the colleague, not into their capsule: the
+      // alerter has to be able to arrive (0.3 m tolerance) at a standing person.
+      const adx = ch.x - other.x, adz = ch.z - other.z;
+      const adl = Math.hypot(adx, adz) || 1;
+      const pt = { x: other.x + (adx / adl) * 0.95, z: other.z + (adz / adl) * 0.95 };
+      const an = this.nav && this.nav.nearestPoint ? this.nav.nearestPoint(pt.x, pt.z) : null;
+      base.targetCharId = other.id;
+      base.target = an && an.success ? { x: an.point.x, z: an.point.z } : pt;
+      base.anim = 'Point'; base.duration = 1.4;
+      // An alert started by hand (no hazard in the room) still has to reach the
+      // colleague; one started by a live hazard is abandoned when it clears.
+      base.forceAlert = base.forceAlert || !this.hazard;
       return base;
     }
     if (kind === 'follow') {
@@ -5520,19 +5548,10 @@ export class CharacterRuntime {
       return base;
     }
     if (kind === 'greet') {
-      const nearPlayer = this.player && Math.hypot(this.player.x - ch.x, this.player.z - ch.z) <= 4;
-      let tx = opts.x ?? (nearPlayer ? this.player.x : ch.x + Math.sin(ch.yaw) * 1.1);
-      let tz = opts.z ?? (nearPlayer ? this.player.z : ch.z + Math.cos(ch.yaw) * 1.1);
-      // Walk to a clear spot ~0.8 m from the greeter, not into their capsule.
-      if (opts.x === undefined && opts.z === undefined) {
-        const ref = nearPlayer ? this.player : { x: ch.x + Math.sin(ch.yaw) * 1.2, z: ch.z + Math.cos(ch.yaw) * 1.2 };
-        const dx = ch.x - ref.x, dz = ch.z - ref.z;
-        const dl = Math.hypot(dx, dz);
-        if (dl > 0.15 && dl < 4) { tx = ref.x + (dx / dl) * 0.8; tz = ref.z + (dz / dl) * 0.8; }
-        const n = this.nav && this.nav.nearestPoint ? this.nav.nearestPoint(tx, tz) : null;
-        if (n && n.success) { tx = n.point.x; tz = n.point.z; }
-      }
-      base.target = { x: tx, z: tz }; base.anim = 'Wave'; base.duration = 1.3;
+      // Greeting is a pause in place (docs/UTILITY_AI.md): the greeter stops,
+      // faces the visitor, waves and resumes its own behaviour from where it
+      // stands — it never walks to the visitor or back to a home point.
+      base.target = { x: ch.x, z: ch.z }; base.anim = 'Wave'; base.duration = 1.3;
       return base;
     }
     if (kind === 'obstacle') {
@@ -5575,6 +5594,7 @@ export class CharacterRuntime {
   _situationReactDone(ch) {
     const s = ch.situation;
     if (!s) return 'back';
+    if (s.kind === 'greet') return 'finish';
     if (s.kind === 'alert') {
       const other = s.targetCharId !== undefined && s.targetCharId !== null ? this.byId.get(s.targetCharId) : null;
       if (other && other.brain && other.spawned !== false) {
@@ -5593,7 +5613,9 @@ export class CharacterRuntime {
           return 'go';
         }
       }
-      return 'back';
+      // The colleague has been alerted; hand the body straight back so the
+      // alerter resumes its own behaviour from here (no walk home first).
+      return 'finish';
     }
     if (s.kind === 'follow') return null;
     return 'back';

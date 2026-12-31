@@ -28,6 +28,7 @@ export const PHYS = {
 export class PhysicsWorld {
   constructor() {
     this.ready = false;
+    this.bounds = PHYS.bounds;
     this.statics = [];
     this.dynamics = [];
     this.actors = new Map();

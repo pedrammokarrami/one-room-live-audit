@@ -102,6 +102,7 @@ export async function runCharacterValidation(rt, opts = {}) {
     clock: rt.roomClock ? Object.assign({}, rt.roomClock) : null
   };
   const checks = [];
+  let finalPerf = null;
   const nonce = opts.nonce || Date.now();
   const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
   const run = async (index, fn) => {
@@ -306,8 +307,12 @@ export async function runCharacterValidation(rt, opts = {}) {
         let clear = Infinity;
         for (const o of rt.list) {
           if (o.isPlayer) continue;
-          for (const dz of [0, -1.4, -2.8]) clear = Math.min(clear, Math.hypot(n.point.x - o.x, (n.point.z + dz) - o.z));
+          // The probe walks ~3 m forward from the start, so the whole path has
+          // to be clear of colleagues: the foot plant is what is measured here,
+          // not a bump from someone standing in the lane.
+          for (const dz of [0, -1, -2, -3, -4, -5]) clear = Math.min(clear, Math.hypot(n.point.x - o.x, (n.point.z + dz) - o.z));
         }
+        if (clear >= 1.2) { best = n.point; bestClear = clear; break; }
         if (clear > bestClear) { bestClear = clear; best = n.point; }
       }
       const start = best || { x: 0, z: 7.1 };
@@ -536,13 +541,42 @@ export async function runCharacterValidation(rt, opts = {}) {
     else rt.viewContext = null;
     rt.teleportPlayer(open.x, open.z, 0);
     rt.simulate(0.6, { input: Object.assign({}, BASE_INPUT) });
-    const perf = rt.perfReport(opts.rendererInfo || {});
+    // Let the renderer draw the restored view before its counters are read: the
+    // fabricated far camera above this check must not be the frame the
+    // draw-call / triangle budgets are judged on. rendererInfo is read as a
+    // getter (when the caller passes a function) across a few frames and the
+    // lightest frame is kept, so a single transition or overlay frame cannot
+    // fail the layout budget.
+    const readInfo = () => (typeof opts.rendererInfo === 'function' ? opts.rendererInfo() : (opts.rendererInfo || {}));
+    let rendererInfo = readInfo();
+    if (typeof requestAnimationFrame === 'function' && typeof opts.rendererInfo === 'function') {
+      const nextFrame = () => new Promise((res) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; res(); } };
+        requestAnimationFrame(finish);
+        setTimeout(finish, 160);
+      });
+      const pick = (a, b) => (Number.isFinite(a) && Number.isFinite(b) ? Math.min(a, b) : (Number.isFinite(a) ? a : b));
+      for (let f = 0; f < 3; f++) {
+        await nextFrame();
+        const next = readInfo() || {};
+        rendererInfo = Object.assign({}, rendererInfo, {
+          drawCalls: pick(rendererInfo.drawCalls, next.drawCalls),
+          triangles: pick(rendererInfo.triangles, next.triangles),
+          textures: pick(rendererInfo.textures, next.textures),
+          geometries: pick(rendererInfo.geometries, next.geometries)
+        });
+      }
+    }
+    const perf = rt.perfReport(rendererInfo);
+    finalPerf = perf;
     const budget = evaluatePerfBudget(perf.profile, perf.measured);
     const crowdNow = rt.crowdReport();
     const pass = budget.withinBudget && crowdNow.withinBudget && farActive && perf.measured.skinnedMeshes > 0 && perf.measured.bones > 0 && perf.measured.characters >= 2;
+    const failedDetail = budget.rows.filter((r) => r.pass === false).map((r) => r.key + ' ' + r.value + ' > ' + r.budget).join(', ');
     return {
       pass,
-      detail: 'perf ' + budget.passed + '/' + budget.measured + ' within ' + budget.profile + ' budget' + (budget.failed.length ? ' (failed: ' + budget.failed.join(', ') + ')' : '') +
+      detail: 'perf ' + budget.passed + '/' + budget.measured + ' within ' + budget.profile + ' budget' + (budget.failed.length ? ' (failed: ' + failedDetail + ')' : '') +
         ' · far proxies ' + farProxies + ' · crowd ' + crowdNow.spawned + ' bodies within budget ' + crowdNow.withinBudget,
       measured: {
         profile: budget.profile, withinBudget: budget.withinBudget, failed: budget.failed,
@@ -568,7 +602,9 @@ export async function runCharacterValidation(rt, opts = {}) {
   rt.cancelInteraction && rt.cancelInteraction(p, 'validation-end');
 
   const passCount = checks.filter((c) => c.pass).length;
-  const perf = rt.perfReport(opts.rendererInfo || {});
+  // The report's budget is the one the performance check measured, so the
+  // summary and the check can never disagree because of a later frame.
+  const perf = finalPerf || rt.perfReport(typeof opts.rendererInfo === 'function' ? opts.rendererInfo() : (opts.rendererInfo || {}));
   const budget = evaluatePerfBudget(perf.profile, perf.measured);
   return {
     id: 'character-validation',

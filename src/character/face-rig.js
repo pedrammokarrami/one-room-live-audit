@@ -175,9 +175,14 @@ export class FaceRig {
     const log = this.blinkLog.slice();
     const intervals = [];
     for (let i = 1; i < log.length; i++) intervals.push(+(log[i] - log[i - 1]).toFixed(3));
-    const mean = intervals.length ? +(intervals.reduce((a, b) => a + b, 0) / intervals.length).toFixed(3) : null;
+    // Cadence is the gap between separate blinks: an authored double blink is
+    // one blink gesture (second lid close ~0.27 s later), not a 4 blinks/second
+    // rate, so those gaps are reported separately and kept out of the mean.
+    const doubles = intervals.filter((v) => v < 1).length;
+    const primary = intervals.filter((v) => v >= 1);
+    const mean = primary.length ? +(primary.reduce((a, b) => a + b, 0) / primary.length).toFixed(3) : null;
     return {
-      count: this.blinkCount, recent: log.length, intervals,
+      count: this.blinkCount, recent: log.length, intervals, doubles,
       meanInterval: mean, lastAt: log.length ? +log[log.length - 1].toFixed(2) : null,
       lastDuration: +this.lastBlinkDuration.toFixed(3),
       ratePerMin: mean ? +(60 / mean).toFixed(1) : null

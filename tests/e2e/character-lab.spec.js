@@ -63,7 +63,10 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   for (const k of INTERACTION_KEYS) expect(r.clips.find((c) => c.key === k), k + ' clip row').toBeTruthy();
   for (const c of r.clips) {
     expect(c.duration, c.key + ' duration').toBeGreaterThan(0.1);
-    if (LOCO_KEYS.includes(c.key)) expect(c.tracks, c.key + ' tracks').toBeGreaterThanOrEqual(40);
+    // Rocketbox clips carry the full 81-bone rig (200+ tracks); clips captured or
+    // derived from the Quaternius locomotion pack carry its 54 tracks (PickUp and
+    // PutDown are slices of CrouchIdle), so only a floor applies to those.
+    if (LOCO_KEYS.includes(c.key) || c.derived) expect(c.tracks, c.key + ' tracks').toBeGreaterThanOrEqual(40);
     else expect(c.tracks, c.key + ' tracks').toBeGreaterThan(100);
   }
   // Interactive derived clips are marked combined with their source slice.

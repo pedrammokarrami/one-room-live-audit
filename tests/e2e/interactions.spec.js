@@ -46,7 +46,7 @@ test('smart-object interactions: anchors, IK contact, body alignment, doors, pro
       seatApproachOk: !!(ap && Math.abs(ap.x - firstSeat.approach.x) < 1e-3 && Math.abs(ap.z - firstSeat.approach.z) < 1e-3),
       seatExitOk: !!(ex && Math.abs(ex.x - firstSeat.exit.x) < 1e-3 && Math.abs(ex.z - firstSeat.exit.z) < 1e-3),
       doorStandFinite: !!(stand && Number.isFinite(stand.x) && Number.isFinite(stand.z) && Number.isFinite(stand.yaw)),
-      specs: Object.keys(R.interactions().specs),
+      specs: R.interactions().specs.slice(),
       errors: R.errors.slice(0, 5)
     };
   });

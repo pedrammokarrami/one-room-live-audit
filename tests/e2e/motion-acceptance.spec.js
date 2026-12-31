@@ -183,6 +183,11 @@ test('08 twenty head-on corridor passes keep bounded steps and zero overlap', as
     R.switchInstant('startup', 'all');
     const rt = R.runtime;
     R.simulate(1);
+    // Park the visitor clear of the measured corridor: this scenario measures a
+    // head-on pass between two colleagues, and a visitor standing in the lane
+    // (a greeting pause, a capsule to walk around) is a third body in the test.
+    R.teleport(-10.5, 7.2);
+    R.simulate(0.3);
     const cols = R.snapshot.colliders.filter(c => c.tag === 'furniture' || c.tag === 'column');
     const clear = (x, z, m) => {
       for (const c of cols) {

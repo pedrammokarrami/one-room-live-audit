@@ -2853,16 +2853,22 @@ async function runCharacterValidationOnRoom(opts = {}) {
   const prev = { identity: state.identityId, dept: state.deptId };
   let switched = false;
   if (prev.identity !== 'startup' || prev.dept !== 'all') {
-    switched = switchInstant('startup', 'all');
+    switched = instantSwitch('startup', 'all');
   }
-  const report = await runCharacterValidation(runtime, Object.assign({}, opts, { rendererInfo: rendererPerfInfo() }));
-  if (switched) { try { switchInstant(prev.identity, prev.dept); } catch (e) { /* noop */ } }
-  report.evidenceFiles = [];
-  report.savedAt = new Date().toISOString();
-  if (switched) report.restoredLayout = prev;
-  lastValidation = report;
-  try { localStorage.setItem('character.validation.v1', JSON.stringify(report)); } catch (e) { /* storage full */ }
-  return report;
+  try {
+    const report = await runCharacterValidation(runtime, Object.assign({}, opts, { rendererInfo: rendererPerfInfo }));
+    if (switched) { try { instantSwitch(prev.identity, prev.dept); } catch (e) { /* noop */ } }
+    report.evidenceFiles = [];
+    report.savedAt = new Date().toISOString();
+    if (switched) report.restoredLayout = prev;
+    lastValidation = report;
+    try { localStorage.setItem('character.validation.v1', JSON.stringify(report)); } catch (e) { /* storage full */ }
+    return report;
+  } catch (e) {
+    // Never leave the room on the validation layout if a check throws.
+    if (switched) { try { instantSwitch(prev.identity, prev.dept); } catch (e2) { /* noop */ } }
+    throw e;
+  }
 }
 
 async function runPerfProfileSweep() {
