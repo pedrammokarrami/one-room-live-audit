@@ -23,6 +23,27 @@ import { getProfile, PROFILE_IDS, applyPixelRatioBudget } from './quality.js';
    Everything here is profile driven; see src/quality.js.
    ========================================================= */
 
+/* Neutral-grey ACES filmic (three's ACESFilmicToneMapping) and its inverse,
+   with the sRGB transfer: the exposure meter reads raw linear scene colour from
+   a render target, where the renderer applies neither tone map nor transfer. */
+function srgbToLinear(c) {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+function linearToSrgb(c) {
+  const v = Math.max(0, Math.min(1, c));
+  return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+}
+function acesFit(v) {
+  return (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081);
+}
+function acesFitInverse(y) {
+  const A = y * 0.983729 - 1;
+  const B = y * 0.432951 - 0.0245786;
+  const C = y * 0.238081 + 0.000090537;
+  const disc = Math.max(0, B * B - 4 * A * C);
+  return Math.max((-B + Math.sqrt(disc)) / (2 * A), (-B - Math.sqrt(disc)) / (2 * A));
+}
+
 /* Display-referred editorial grade. Runs AFTER OutputPass, so it receives the
    tone-mapped sRGB frame instead of raw HDR: no clamp before ACES, no crushed
    highlights. Shadows are cooled and highlights warmed slightly (split toning),
@@ -112,6 +133,16 @@ export class RealismEngine {
     this.envKey = null;
     this.contact = { static: null, npc: null, texture: null, count: 0 };
     this.exposureBase = 1;
+    // Eye adaptation (auto-exposure) state: a factor on the identity's authored
+    // exposure that eases toward the factor the frame's mid-tones ask for,
+    // bounded to about ±0.3 stops around the authored grade. The meter renders
+    // raw linear scene colour, so the controller converts through the renderer's
+    // own tone map + sRGB curve (see displayLuminance) before comparing with the
+    // display-referred median target.
+    this.eye = {
+      enabled: true, factor: 1, target: 1, p99: null, p50: null, display: null, samples: 0,
+      min: 0.82, max: 1.22, medianTarget: 0.18, upRate: 0.5, downRate: 1.4, meterAt: 0
+    };
     this.toneMapping = THREE.ACESFilmicToneMapping;
     this.frameTimes = new Float32Array(180);
     this.frameIndex = 0;
@@ -344,26 +375,15 @@ export class RealismEngine {
 
   setExposure(v) {
     this.exposureBase = v;
+    // A new identity sets a fresh baseline: eye adaptation restarts from it
+    // instead of inheriting the previous room's factor.
+    if (this.eye) { this.eye.factor = 1; this.eye.target = 1; this.eye.p99 = null; this.eye.meterAt = 0; }
     this.renderer.toneMappingExposure = v;
   }
 
-  /* ---------------- measured exposure ----------------
-
-     Hand-tuning four identities against one exposure is what caused the early
-     clipped floors: a value that is right for a dusk HQ blows a sunlit office.
-     Instead of guessing per room, the engine measures a low-resolution render of
-     the frame and stops the exposure down until the *bright end of the image*
-     sits where filmic tone mapping expects it (a small, deliberate amount of
-     highlight headroom rather than a hard clip).
-
-     Sampling happens on demand (identity change / quality change / ?still), never
-     per frame, and the correction is clamped so it can only make a bounded
-     adjustment to the identity's authored exposure. */
-  calibrateExposure(opts = {}) {
-    const targetHigh = opts.targetHigh ?? 0.86;   // 99th-percentile luminance goal
-    const maxStops = opts.maxStops ?? 1.1;        // never more than ~1.1 stops of correction
-    const maxGain = opts.maxGain ?? 1.12;         // 1 = highlight guard: stop down only
-    const base = this.exposureBase || 1;
+  /* Low-resolution meter of the current frame: the 50th and 99th percentile
+     luminance (0..1) of a 64 px render, or null when the read fails. */
+  measureFrame() {
     const w = 64, h = Math.max(32, Math.round(64 * (this._size.h / Math.max(1, this._size.w))));
     if (!this.meterTarget) {
       this.meterTarget = new THREE.WebGLRenderTarget(w, h, { type: THREE.UnsignedByteType });
@@ -383,7 +403,7 @@ export class RealismEngine {
     } finally {
       this.renderer.setPixelRatio(prevRatio);
     }
-    // Build a luminance histogram and read its high percentile.
+    // Build a luminance histogram and read its middle and high percentiles.
     const lum = new Float32Array(w * h);
     let n = 0;
     for (let i = 0; i < w * h; i++) {
@@ -391,8 +411,105 @@ export class RealismEngine {
       lum[n++] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     }
     const sorted = lum.subarray(0, n).slice().sort();
-    const p99 = sorted[Math.min(n - 1, Math.floor(n * 0.99))];
-    const p50 = sorted[Math.floor(n * 0.5)];
+    return { p99: sorted[Math.min(n - 1, Math.floor(n * 0.99))], p50: sorted[Math.floor(n * 0.5)] };
+  }
+
+  /* ---------------- eye adaptation (auto-exposure) ----------------
+
+     The eye does not snap to a new brightness, it adapts. The meter above is
+     sampled about once a second, a target factor on the identity's authored
+     exposure is chosen inside bounded stops, and the exposure eases toward it:
+     quickly when the scene gets brighter (stopping down), slowly when it gets
+     darker (dark adaptation) — the asymmetry of a real pupil. calibrateExposure
+     still runs at boot / on profile change; eye adaptation then keeps the frame
+     settled while the room is lived in. */
+  setEyeAdaptation(on) {
+    if (!this.eye) return null;
+    this.eye.enabled = !!on;
+    if (!this.eye.enabled) {
+      this.eye.factor = 1; this.eye.target = 1;
+      this.renderer.toneMappingExposure = this.exposureBase || 1;
+    }
+    return this.eyeAdaptationState();
+  }
+
+  eyeAdaptationState() {
+    const e = this.eye || {};
+    return {
+      enabled: !!e.enabled, factor: +(e.factor || 1).toFixed(3), target: +(e.target || 1).toFixed(3),
+      p99: e.p99 === null || e.p99 === undefined ? null : +e.p99.toFixed(3),
+      p50: e.p50 === null || e.p50 === undefined ? null : +e.p50.toFixed(3),
+      display: e.display === null || e.display === undefined ? null : +e.display.toFixed(3),
+      min: e.min, max: e.max, medianTarget: e.medianTarget, samples: e.samples || 0,
+      exposure: +(this.renderer ? this.renderer.toneMappingExposure : 1).toFixed(3),
+      base: +(this.exposureBase || 1).toFixed(3)
+    };
+  }
+
+  /* Neutral-grey ACES filmic (the renderer's tone map) and its inverse, plus the
+     sRGB transfer, so the raw linear meter can be compared with what the screen
+     actually shows. The ACES matrices leave neutral grey unchanged, so the
+     scalar fit is exact for a luminance median. */
+  displayLuminance(v, exposure) {
+    return linearToSrgb(acesFit(v * exposure / 0.6));
+  }
+
+  /* One meter sample, choosing the absolute exposure factor that puts the frame's
+     median where the eye expects it (the live loop eases toward the same target
+     in stepEyeAdaptation). */
+  sampleEyeAdaptation() {
+    const e = this.eye;
+    if (!e || !e.enabled) return this.eyeAdaptationState();
+    const m = this.measureFrame();
+    if (m && m.p50 > 0.004) {
+      e.p99 = +m.p99.toFixed(3); e.p50 = +m.p50.toFixed(3);
+      const base = this.exposureBase || 1;
+      const want = acesFitInverse(srgbToLinear(e.medianTarget));   // scene level the target needs
+      const desiredExposure = want * 0.6 / m.p50;
+      e.target = Math.max(e.min, Math.min(e.max, desiredExposure / base));
+      e.display = +this.displayLuminance(m.p50, base * e.factor).toFixed(3);
+      e.samples = (e.samples || 0) + 1;
+    }
+    return this.eyeAdaptationState();
+  }
+
+  stepEyeAdaptation(dt, now) {
+    const e = this.eye;
+    if (!e || !e.enabled) return e;
+    if (now >= (e.meterAt || 0)) {
+      e.meterAt = now + 1.1;
+      this.sampleEyeAdaptation();
+    }
+    if (Math.abs(e.target - e.factor) > 0.0005) {
+      const rate = e.target < e.factor ? e.downRate : e.upRate;
+      const k = 1 - Math.exp(-rate * Math.max(0, Math.min(0.1, dt)));
+      e.factor += (e.target - e.factor) * k;
+      this.renderer.toneMappingExposure = (this.exposureBase || 1) * e.factor;
+    }
+    return e;
+  }
+
+  /* ---------------- measured exposure ----------------
+
+     Hand-tuning four identities against one exposure is what caused the early
+     clipped floors: a value that is right for a dusk HQ blows a sunlit office.
+     Instead of guessing per room, the engine measures a low-resolution render of
+     the frame and stops the exposure down until the *bright end of the image*
+     sits where filmic tone mapping expects it (a small, deliberate amount of
+     highlight headroom rather than a hard clip).
+
+     Sampling happens on demand (identity change / quality change / ?still);
+     eye adaptation reuses the same meter while the room is lived in, and the
+     correction is clamped so it can only make a bounded adjustment to the
+     identity's authored exposure. */
+  calibrateExposure(opts = {}) {
+    const targetHigh = opts.targetHigh ?? 0.86;   // 99th-percentile luminance goal
+    const maxStops = opts.maxStops ?? 1.1;        // never more than ~1.1 stops of correction
+    const maxGain = opts.maxGain ?? 1.12;         // 1 = highlight guard: stop down only
+    const base = this.exposureBase || 1;
+    const m = this.measureFrame();
+    if (!m) return null;
+    const p99 = m.p99, p50 = m.p50;
     if (!(p99 > 0.001)) return null;
     // Stop down freely, open up only a little: opening up is what a lighting
     // mistake looks like, while stopping down is what a clipped frame needs.
@@ -401,6 +518,13 @@ export class RealismEngine {
     this.renderer.toneMappingExposure = applied;
     this.calibrated = { base: +base.toFixed(3), p99: +p99.toFixed(3), p50: +p50.toFixed(3), gain: +gain.toFixed(3), applied: +applied.toFixed(3) };
     this.notes.push('exposure ' + applied.toFixed(2) + ' (p99 ' + p99.toFixed(2) + ')');
+    if (this.eye) {
+      this.eye.factor = Math.max(this.eye.min, Math.min(this.eye.max, applied / base));
+      this.eye.target = this.eye.factor;
+      this.eye.p99 = +p99.toFixed(3);
+      this.eye.p50 = +p50.toFixed(3);
+      this.eye.display = +this.displayLuminance(p50, applied).toFixed(3);
+    }
     return this.calibrated;
   }
 

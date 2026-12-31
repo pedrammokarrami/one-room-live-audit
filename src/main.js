@@ -151,6 +151,8 @@ const ui = new UI({
   onHelpClose: () => { state.helpOpen = false; },
   onDebug: () => { toggleDebug(); },
   onTimeChange: (hour) => setRoomTime(hour),
+  onBulletTime: () => { toggleBulletTime(); },
+  onEyeAdapt: () => { toggleEyeAdaptation(); },
   onVolume: (v) => { roomAudio.setVolume(v); ui.setAudioUI(roomAudio.snapshot()); },
   onMuteToggle: () => { roomAudio.setMuted(!roomAudio.muted); ui.setAudioUI(roomAudio.snapshot()); },
   onPresetSave: (name) => { saveRoomPreset(name); },
@@ -1027,6 +1029,36 @@ function updateTour(dt) {
       applyTourStop(tourState.index + 1, false);
     }
   }
+}
+
+/* =========================================================
+   BULLET TIME & EYE ADAPTATION (AAA NPC pass)
+   ========================================================= */
+const BULLET_TIME_SCALE = 0.3;
+let bulletTimeOn = false;
+function setBulletTime(on) {
+  if (!runtime) return false;
+  bulletTimeOn = !!on;
+  const scale = bulletTimeOn ? BULLET_TIME_SCALE : 1;
+  runtime.setTimeScale(scale);
+  if (ui) {
+    ui.setBulletTime(bulletTimeOn);
+    ui.toast(bulletTimeOn
+      ? 'Bullet time <b>×' + BULLET_TIME_SCALE.toFixed(2) + '</b> — the room slows, the camera stays real time'
+      : 'Bullet time off — real time', 2400);
+  }
+  return bulletTimeOn;
+}
+function toggleBulletTime() { return setBulletTime(!bulletTimeOn); }
+function toggleEyeAdaptation() {
+  if (!realism) return false;
+  const next = !realism.eyeAdaptationState().enabled;
+  const st = realism.setEyeAdaptation(next);
+  if (ui) {
+    ui.setEyeAdapt(st.enabled);
+    ui.toast(st.enabled ? 'Eye adaptation on — exposure follows the room' : 'Eye adaptation off — fixed exposure', 2400);
+  }
+  return st.enabled;
 }
 
 /* =========================================================
@@ -2430,6 +2462,10 @@ function tickInner(ts) {
     });
     runtime.update(measuredRawDt, measuredRawDt);
     updateCharacterDetail(now);
+    // Eye adaptation: once the visitor is in the room the exposure follows the
+    // measured frame brightness (paused in ?still captures and in benchmarks
+    // so evidence frames stay comparable).
+    if (realism && state.entered && !dbg.still && !dbg.bench) realism.stepEyeAdaptation(dt, now);
   }
   // 11C: footsteps follow real movement and stay silent while standing still.
   if (state.entered && roomAudio.ctx) {
@@ -3111,6 +3147,15 @@ window.ONE_ROOM = {
   setTimeHour: (h) => setRoomTime(h),
   get timeOfDay() { return arch ? arch.timeOfDay : null; },
   get timeHour() { return arch ? arch.timeHour : 12; },
+  /* AAA NPC pass: bullet time, eye adaptation, NPC motion warping and jumps. */
+  setTimeScale: (v) => (runtime ? runtime.setTimeScale(v) : null),
+  get timeScale() { return runtime ? runtime.timeScale : 1; },
+  bulletTime: (on) => setBulletTime(on),
+  jump: (ch, opts) => (runtime ? runtime.requestJump(ch, opts || {}) : false),
+  warpChar: (ch, opts) => (runtime ? runtime.warpChar(ch, opts || {}) : false),
+  directionReport: () => (runtime ? runtime.directionReport() : null),
+  eyeAdaptation: () => (realism ? realism.eyeAdaptationState() : null),
+  setEyeAdaptation: (on) => (realism ? realism.setEyeAdaptation(on) : null),
   setAmbience: (identityId, roomId) => { roomAudio.setScene(identityId, roomId); return roomAudio.snapshot(); },
   get tour() {
     return {
@@ -3189,6 +3234,10 @@ window.ONE_ROOM = {
       textureReport: (limit = 12) => (realism ? realism.textureReport(limit) : null),
       whiteFraction: () => requestWhiteProbe(),
       uiOverlaps: () => motionUiRectReport(),
+      eyeAdapt: () => (realism ? realism.sampleEyeAdaptation() : null),
+      direction: () => (runtime ? runtime.directionReport() : null),
+      warpLog: () => (runtime ? runtime.warpLog.slice(-8) : []),
+      jumpLog: () => (runtime ? runtime.jumpLog.slice(-8) : []),
       cameraClear: () => {
         const target = orbitLookTarget(new THREE.Vector3());
         const desired = orbitDesired();

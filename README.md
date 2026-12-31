@@ -189,6 +189,11 @@ ONE_ROOM.commandCenter        // { mounted, open, tab, setTab }
 ONE_ROOM.allIdentities        // all five identities (the public identities list stays the original four)
 ONE_ROOM.setPlanner(fn)       // optional async high-level planner; never required
 ONE_ROOM.timing               // load marks in ms (materials, architecture, ... ready)
+ONE_ROOM.jump(ch, { x, z })   // three-part NPC jump (JumpStart/JumpAir/JumpLand), warped landing (see docs/AAA_NPC_MOTION_PASS.md)
+ONE_ROOM.warpChar(ch, { x, z, duration }) // eased motion-warp path to an exact standing point
+ONE_ROOM.setTimeScale(0.3)    // bullet time: scale the simulation clock (ONE_ROOM.bulletTime(true) = ×0.30)
+ONE_ROOM.eyeAdaptation()      // median auto-exposure state; setEyeAdaptation(false) restores the authored exposure
+ONE_ROOM.directionReport()    // forward-vector audit: every moving body vs the way it faces
 ```
 
 `?still=1` (on `index.html?...`) skips the gate and the intro, hides the HUD and pins the camera to

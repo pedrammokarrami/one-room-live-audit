@@ -17,7 +17,7 @@ export class UI {
 
   _cache() {
     const ids = ['hud', 'gate', 'enterBtn', 'loadBar', 'loadStatus', 'gateCopy', 'identityNav', 'brandSub', 'cinematicBtn', 'helpBtn', 'debugBtn', 'debugOverlay', 'debugStats', 'qualityBtn', 'qualityLabel', 'chapter', 'chapterIndex', 'chapterKicker', 'chapterTitle', 'chapterSub', 'inspector', 'inspectorClose', 'inspectorKicker', 'inspectorTitle', 'inspectorDesc', 'inspectorMetrics', 'inspectorStatus', 'engageBtn', 'inspectCloseBtn', 'interactPrompt', 'interactBtn', 'promptKey', 'promptLabel', 'promptVerb', 'toast', 'dockOverline', 'dockCount', 'dockHint', 'deptList', 'moveHint', 'joystick', 'joystickKnob', 'lookTip', 'crosshair', 'veil', 'veilKicker', 'veilTitle', 'veilSub', 'veilBar', 'helpPanel', 'helpClose', 'helpDone', 'fatalError',
-      'sceneBtn', 'sceneClock', 'studioPanel', 'studioClose', 'timeRange', 'timeClock', 'timeQuick', 'volumeRange', 'audioState', 'muteBtn', 'presetName', 'presetSave', 'shareLink', 'presetList', 'helpTourBtn', 'helpReviewBtn', 'helpCharacterLabBtn', 'helpValidationBtn',
+      'sceneBtn', 'sceneClock', 'studioPanel', 'studioClose', 'timeRange', 'timeClock', 'timeQuick', 'volumeRange', 'audioState', 'muteBtn', 'presetName', 'presetSave', 'shareLink', 'presetList', 'bulletTimeBtn', 'eyeAdaptBtn', 'helpTourBtn', 'helpReviewBtn', 'helpCharacterLabBtn', 'helpValidationBtn',
       'tourHud', 'tourKicker', 'tourTitle', 'tourSub', 'tourPrev', 'tourNext', 'tourExit', 'tourDots'];
     for (const id of ids) this.el[id] = document.getElementById(id);
   }
@@ -38,6 +38,8 @@ export class UI {
     if (e.helpValidationBtn) e.helpValidationBtn.addEventListener('click', () => { this.closeHelp(); if (this.cb.onValidation) this.cb.onValidation(); });
     if (e.sceneBtn) e.sceneBtn.addEventListener('click', () => this.toggleStudio());
     if (e.studioClose) e.studioClose.addEventListener('click', () => this.closeStudio());
+    if (e.bulletTimeBtn) e.bulletTimeBtn.addEventListener('click', () => { if (this.cb.onBulletTime) this.cb.onBulletTime(); });
+    if (e.eyeAdaptBtn) e.eyeAdaptBtn.addEventListener('click', () => { if (this.cb.onEyeAdapt) this.cb.onEyeAdapt(); });
     if (e.timeRange) e.timeRange.addEventListener('input', () => { if (this.cb.onTimeChange) this.cb.onTimeChange(parseFloat(e.timeRange.value)); });
     if (e.timeQuick) e.timeQuick.addEventListener('click', (ev) => {
       const b = ev.target && ev.target.closest ? ev.target.closest('button[data-hour]') : null;
@@ -259,6 +261,20 @@ export class UI {
   }
 
   /* ---------- Scene controls: time, ambience, presets ---------- */
+  setBulletTime(on) {
+    this.bulletOn = !!on;
+    if (this.el.bulletTimeBtn) {
+      this.el.bulletTimeBtn.classList.toggle('is-on', this.bulletOn);
+      this.el.bulletTimeBtn.setAttribute('aria-pressed', this.bulletOn ? 'true' : 'false');
+    }
+  }
+  setEyeAdapt(on) {
+    this.eyeOn = !!on;
+    if (this.el.eyeAdaptBtn) {
+      this.el.eyeAdaptBtn.classList.toggle('is-on', this.eyeOn);
+      this.el.eyeAdaptBtn.setAttribute('aria-pressed', this.eyeOn ? 'true' : 'false');
+    }
+  }
   toggleStudio() { this.setStudioOpen(!this.studioOpen); }
   setStudioOpen(open) {
     this.studioOpen = !!open;

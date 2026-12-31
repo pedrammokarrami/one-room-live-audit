@@ -608,6 +608,11 @@ export class CharacterRuntime {
     this.situationLog = [];
     this.situationSeq = 0;
     this.roomClock = { startHour: 9, secondsPerSecond: 20, offsetHours: 0 };
+    // Bullet time: simulation clock multiplier for the whole character system
+    // (1 = real time). The camera, HUD and input stay on real time.
+    this.timeScale = 1;
+    this.warpLog = []; this.warpSeq = 0;
+    this.jumpLog = []; this.jumpSeq = 0;
     // Character subsystem performance samples (ticket 8575b17e).
     this.perfSamples = { step: [], anim: [], physics: [], crowd: [], ai: [], facial: [] };
     this.perfCap = 240;
@@ -1196,6 +1201,9 @@ export class CharacterRuntime {
   /* ---------------- behaviour helpers ---------------- */
   setAnim(ch, name, fade = 0.22) {
     if (!ch || !ch.anim) return;
+    // A jump owns the three-part clip timeline (JumpStart → JumpAir → JumpLand);
+    // behaviour requests wait until the body is back on the ground.
+    if (ch.jumpState) return;
     // A fall / get-up owns the body: behaviours keep their intent, the clip
     // change waits until the body is back on its feet.
     if (ch.reaction && ch.reaction.blocksFootPlant()) return;
@@ -1361,6 +1369,163 @@ export class CharacterRuntime {
     if (ch.actor) this.physics.teleportCharacter(ch.actor, x, PHYS.groundOffset + 0.002, z);
     if (ch.group) ch.group.position.set(x, 0, z);
     ch.warpStep = true;
+  }
+
+  /* ---------------- motion warping, NPC jumps, bullet time ----------------
+     Motion warping (AAA "motion warp"): a short action re-aims the body along
+     an eased path to an exact standing point instead of asking the navmesh and
+     letting the residual error show. Used by the three-part NPC jump (which
+     warps through the air onto its landing point) and available directly for
+     hops aside and landing corrections. The capsule is placed on the path each
+     fixed step (no teleport), the nav agent is re-seated at the end, and every
+     warp is logged for QA. */
+  warpChar(chOrId, opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    if (!ch || !ch.anim || ch.spawned === false) return false;
+    if (ch.seat && ch.seat.occupiedBy === ch) return false;
+    if (ch.reaction && ch.reaction.active) return false;
+    if (ch.jumpState) return false;
+    const tx = +opts.x, tz = +opts.z;
+    if (!Number.isFinite(tx) || !Number.isFinite(tz)) return false;
+    const dx = tx - ch.x, dz = tz - ch.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.01) return false;
+    const maxDist = Number.isFinite(opts.maxDist) ? Math.max(0, opts.maxDist) : 1.8;
+    const k = dist > maxDist ? maxDist / dist : 1;
+    const wantX = ch.x + dx * k, wantZ = ch.z + dz * k;
+    const n = this.nav && this.nav.nearestPoint ? this.nav.nearestPoint(wantX, wantZ) : null;
+    const ex = n && n.success ? n.point.x : wantX;
+    const ez = n && n.success ? n.point.z : wantZ;
+    const dur = Math.max(0.12, Number.isFinite(opts.duration) ? opts.duration : 0.45);
+    if (ch.smartInteraction) this.cancelInteraction(ch, 'warp');
+    ch.motionWarp = {
+      x0: ch.x, z0: ch.z, x1: ex, z1: ez, t: 0, dur,
+      yaw0: ch.yaw, yaw1: Number.isFinite(opts.yaw) ? opts.yaw : ch.yaw, reason: opts.reason || 'warp'
+    };
+    return true;
+  }
+
+  _advanceWarp(ch, h) {
+    const w = ch.motionWarp;
+    if (!w) return;
+    w.t += h;
+    const u = Math.max(0, Math.min(1, w.t / w.dur));
+    const e = u * u * (3 - 2 * u);
+    const x = w.x0 + (w.x1 - w.x0) * e;
+    const z = w.z0 + (w.z1 - w.z0) * e;
+    this.glideChar(ch, x, z);
+    if (Math.abs(angleTo(w.yaw0, w.yaw1)) > 0.001) {
+      const yaw = w.yaw0 + angleTo(w.yaw0, w.yaw1) * e;
+      ch.yaw = yaw; ch.wantYaw = yaw;
+      if (ch.group) ch.group.rotation.y = yaw;
+    }
+    ch.speed = 0; ch.pvx = 0; ch.pvz = 0;
+    if (u >= 1) {
+      ch.motionWarp = null;
+      ch.lastWarp = { x: +ch.x.toFixed(3), z: +ch.z.toFixed(3), at: +this.time.toFixed(2), reason: w.reason };
+      if (ch.agent) this._placeAgent(ch);
+      this.warpLog.push({
+        id: ++this.warpSeq, charId: ch.id, reason: w.reason, at: +this.time.toFixed(2),
+        from: [+w.x0.toFixed(2), +w.z0.toFixed(2)], to: [+w.x1.toFixed(2), +w.z1.toFixed(2)], dur: w.dur
+      });
+      if (this.warpLog.length > 40) this.warpLog.shift();
+    }
+  }
+
+  /* Three-part jump for any character: JumpStart (take-off) → JumpAir (bounded
+     arc, with an optional motion warp onto a landing point) → JumpLand, then
+     the body's own behaviour resumes on the ground. The player keeps its own
+     input-driven jump in _movePlayer; this is the NPC/API path. */
+  requestJump(chOrId, opts = {}) {
+    const ch = this._resolveInteractionChar(chOrId);
+    if (!ch || !ch.anim || ch.spawned === false) return false;
+    if (ch.jumpState) return false;
+    if (ch.reaction && ch.reaction.active) return false;
+    if (ch.seat && ch.seat.occupiedBy === ch) return false;
+    if (ch.smartInteraction) this.cancelInteraction(ch, 'jump');
+    ch.jumpState = { t: 0 };
+    ch.jumpY = 0;
+    ch.crouched = false;
+    ch.hold = false;
+    ch.anim.play('JumpStart', 0.08);
+    ch.gait = 'JumpStart'; ch.gaitTarget = null;
+    if (opts.x !== undefined && opts.z !== undefined) {
+      const tx = +opts.x, tz = +opts.z;
+      if (Number.isFinite(tx) && Number.isFinite(tz)) {
+        const dx = tx - ch.x, dz = tz - ch.z;
+        const dist = Math.hypot(dx, dz);
+        const maxDist = Number.isFinite(opts.maxDist) ? opts.maxDist : 1.6;
+        if (dist > 0.05) {
+          const k = dist > maxDist ? maxDist / dist : 1;
+          const wx = ch.x + dx * k, wz = ch.z + dz * k;
+          const n = this.nav && this.nav.nearestPoint ? this.nav.nearestPoint(wx, wz) : null;
+          const ex = n && n.success ? n.point.x : wx;
+          const ez = n && n.success ? n.point.z : wz;
+          ch.motionWarp = {
+            x0: ch.x, z0: ch.z, x1: ex, z1: ez,
+            t: -JUMP_TAKEOFF, dur: JUMP_AIR,      // the horizontal travel starts at take-off
+            yaw0: ch.yaw,
+            yaw1: Math.abs(ex - ch.x) + Math.abs(ez - ch.z) > 0.05 ? Math.atan2(ex - ch.x, ez - ch.z) : ch.yaw,
+            reason: 'jump'
+          };
+        }
+      }
+    }
+    this.jumpLog.push({
+      id: ++this.jumpSeq, charId: ch.id, at: +this.time.toFixed(2),
+      to: ch.motionWarp ? [+ch.motionWarp.x1.toFixed(2), +ch.motionWarp.z1.toFixed(2)] : null
+    });
+    if (this.jumpLog.length > 40) this.jumpLog.shift();
+    return true;
+  }
+
+  _stepJump(ch, h) {
+    const js = ch.jumpState;
+    if (!js) return;
+    js.t += h;
+    const t = js.t;
+    const v0 = JUMP_G * JUMP_AIR / 2;
+    if (t < JUMP_TAKEOFF) {
+      ch.jumpY = 0;
+    } else if (t < JUMP_TAKEOFF + JUMP_AIR) {
+      const ta = t - JUMP_TAKEOFF;
+      ch.jumpY = Math.max(0, v0 * ta - 0.5 * JUMP_G * ta * ta);
+      if (ch.anim.current !== 'JumpAir') { ch.anim.play('JumpAir', 0.12); ch.gait = 'JumpAir'; }
+    } else if (t < JUMP_TAKEOFF + JUMP_AIR + JUMP_LAND) {
+      ch.jumpY = 0;
+      if (ch.anim.current !== 'JumpLand') { ch.anim.play('JumpLand', 0.1); ch.gait = 'JumpLand'; }
+    } else {
+      ch.jumpY = 0; ch.jumpState = null;
+      ch.lastJump = { at: +this.time.toFixed(2), x: +ch.x.toFixed(2), z: +ch.z.toFixed(2) };
+      if (ch.anim && ch.anim.current !== 'Idle') { ch.anim.play('Idle', 0.18); ch.gait = 'Idle'; ch.gaitTarget = null; }
+    }
+  }
+
+  /* Bullet time: scales the simulation clock (fixed steps, animation, physics,
+     AI, crowds) for every character at once. 1 = real time. */
+  setTimeScale(v) {
+    const n = Number.isFinite(+v) ? +v : 1;
+    this.timeScale = Math.max(0.05, Math.min(2, n));
+    return this.timeScale;
+  }
+
+  /* Forward-vector audit for every body: a walking character must face where
+     it moves (cosine between the velocity and its own forward axis (sin,cos)
+     of yaw). Returns the worst alignment among moving bodies. */
+  directionReport() {
+    const rows = this.list.map((ch) => {
+      const vx = ch.pvx || 0, vz = ch.pvz || 0;
+      const sp = Math.hypot(vx, vz);
+      const fx = Math.sin(ch.yaw || 0), fz = Math.cos(ch.yaw || 0);
+      const dot = sp > 0.05 ? (vx * fx + vz * fz) / sp : 1;
+      return { id: ch.id, isPlayer: !!ch.isPlayer, speed: +sp.toFixed(2), align: +dot.toFixed(3) };
+    });
+    const moving = rows.filter((r) => r.speed > 0.3);
+    return {
+      count: rows.length, moving: moving.length,
+      worstAlign: moving.length ? +Math.min(...moving.map((r) => r.align)).toFixed(3) : 1,
+      rows
+    };
   }
   arrived(ch) {
     if (!ch.goal) return true;
@@ -1563,7 +1728,10 @@ export class CharacterRuntime {
       this._syncVisuals();
       return;
     }
-    this._advanceFrame(dt, rawFrameDt, true);
+    // Bullet time scales the simulation clock only: fixed steps, animation,
+    // physics, AI and crowds slow down, the render loop stays at real time.
+    const scaled = dt * (this.timeScale || 1);
+    this._advanceFrame(scaled, rawFrameDt, true);
   }
 
   _advanceFrame(dt, rawFrameDt, record) {
@@ -3693,6 +3861,13 @@ export class CharacterRuntime {
     const perfCrowd0 = perfNow();
     if (p) this._movePlayer(h);
     if (this.crowd) this.crowd.update(h);
+    // Motion warps (jump arcs, hops, landing corrections) and NPC three-part
+    // jumps advance before the crowd steering, which stands down while either
+    // owns the body.
+    for (const ch of this.list) {
+      if (ch.motionWarp) this._advanceWarp(ch, h);
+      if (ch.jumpState && !ch.isPlayer) this._stepJump(ch, h);
+    }
     for (const ch of this.list) if (!ch.isPlayer && ch.spawned !== false) this._applyCrowdMovement(ch, h);
     const perfPhys0 = perfNow();
     this.physics.step();
@@ -4191,6 +4366,7 @@ export class CharacterRuntime {
   }
 
   _applyCrowdMovement(ch, h) {
+    if (ch.motionWarp || ch.jumpState) { ch.speed = 0; ch.pvx = 0; ch.pvz = 0; return; }
     if (ch.warpStep) { ch.warpStep = false; return; }
     if (ch.spawned === false) return;
     if (ch.reaction && ch.reaction.blocksFootPlant()) {
