@@ -134,8 +134,10 @@ test('character validation: 20 mission checks pass with evidence and performance
   expect(sweep.report.scalability.map((p) => p.id)).toEqual(['low', 'medium', 'high']);
   expect(sweep.report.scalability[0].farProxy).toBe(true);
   expect(sweep.report.scalability[0].maxNpc).toBeLessThan(sweep.report.scalability[2].maxNpc);
-  expect(sweep.report.budgets.low.maxNpc).toBe(16);
-  expect(sweep.report.budgets.high.maxNpc).toBe(30);
+  // The population ceilings live with the scalability profiles (crowd budgets),
+  // not in the character timing budget table.
+  expect(sweep.report.scalability[0].maxNpc).toBe(16);
+  expect(sweep.report.scalability[2].maxNpc).toBe(30);
 
   // Dashboard page renders the saved validation report and the profile budgets.
   const dashErrors = [];

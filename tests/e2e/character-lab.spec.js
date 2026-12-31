@@ -259,6 +259,8 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     const ti = L.advance(0.25);
     const si = L.snapshot();
     L.playClip('WalkF');
+    L.setSpeed(1);
+    const v1 = L.advance(0.25);
     L.setSpeed(2);
     const t2 = L.advance(0.25);
     L.setSkeleton(true);
@@ -268,7 +270,7 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
     const pausedT = L.advance(0.4);
     const playing = L.setPlaying(true);
     const sEnd = L.snapshot();
-    return { okModel, okClip, t0, s1, okInter, ti, si, t2, sk, stopped, pausedT, playing, sEnd, errors: L.errors.slice(0, 5) };
+    return { okModel, okClip, t0, s1, okInter, ti, si, v1, t2, sk, stopped, pausedT, playing, sEnd, errors: L.errors.slice(0, 5) };
   });
   expect(p.errors).toEqual([]);
   expect(p.okModel).toBe(true);
@@ -280,7 +282,12 @@ test('Character Lab: rig audit validates the Rocketbox cast and plays clips on a
   expect(p.okInter).toBe(true);
   expect(p.si.clip).toBe('WaveF');
   expect(Number.isFinite(p.ti)).toBe(true);
-  expect(p.t2).toBeGreaterThan(p.t0 + 0.4);   // speed 2 doubles the mixer advance
+  // 0.25 s at speed 1 advances the mixer by ~0.25 s; 0.25 s at speed 2 by ~0.5 s.
+  const advSlow = p.v1;
+  const advFast = p.t2 - p.v1;
+  expect(advSlow, 'speed 1 mixer advance').toBeGreaterThan(0.2);
+  expect(advFast, 'speed 2 doubles the mixer advance').toBeGreaterThan(advSlow * 1.7);
+  expect(advFast, 'speed 2 doubles the mixer advance').toBeLessThan(advSlow * 2.3);
   expect(p.sk.skeleton).toBe(true);
   expect(p.sk.skeletonVisible).toBe(true);
   expect(p.stopped).toBe(false);

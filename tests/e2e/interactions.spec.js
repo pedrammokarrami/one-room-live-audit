@@ -153,12 +153,14 @@ test('smart-object interactions: anchors, IK contact, body alignment, doors, pro
     R.teleport(a.standX, a.standZ); R.simulate(0.25, { input: base });
     const put = run('putDown', 1.7);
     const homeErr = Math.hypot(pr.mesh.position.x - pr.home.x, pr.mesh.position.y - pr.home.y, pr.mesh.position.z - pr.home.z);
+    // Read the prop's state before the carry check below picks it up again.
+    const carriedAfterPut = pr.carriedBy;
     const carryOk = rt.startInteraction(p, 'carry', { propId: pr.id });
     const carriedByCarry = pr.carriedBy === p.id;
     const report = rt.interactionReport();
     return {
       pick, carriedAfterPick, handDelta: +handDelta.toFixed(3), carriedWhileWalking,
-      put, homeErr: +homeErr.toFixed(3), carriedAfterPut: pr.carriedBy,
+      put, homeErr: +homeErr.toFixed(3), carriedAfterPut,
       carryOk, carriedByCarry, carryEntry: rt.interactionLog[rt.interactionLog.length - 1],
       summary: report.summary, errors: R.errors.slice(0, 5)
     };

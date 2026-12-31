@@ -62,8 +62,9 @@ test('a walker patrols its route and turns back at the end', async ({ page }) =>
   for (const s of res.samples) { minZ = Math.min(minZ, s.z); maxZ = Math.max(maxZ, s.z); minX = Math.min(minX, s.x); maxX = Math.max(maxX, s.x); }
   const span = Math.hypot(maxX - minX, maxZ - minZ);
   expect(span, 'walker only covered ' + span.toFixed(2) + ' m: ' + JSON.stringify(res.samples)).toBeGreaterThan(4);
-  // It walks with the Walk clip the whole time.
-  expect(res.samples.every(s => s.anim === 'Walk' || s.state === 'pause')).toBe(true);
+  // It walks with the Walk clip the whole time, apart from the pauses at the
+  // ends of the route and a greeting wave when the visitor is close.
+  expect(res.samples.every(s => s.anim === 'Walk' || s.state === 'pause' || s.anim === 'Wave')).toBe(true);
 });
 
 test('a sitter sits down, stays seated, stands up and walks away', async ({ page }) => {
